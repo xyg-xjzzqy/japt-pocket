@@ -52,12 +52,14 @@ class PortalOverviewParserTest {
         assertEquals("14:30 - 15:30", sched?.first()?.timeText)
 
         val notices = PortalOverviewParser.notices(
-            parse("""{"list":[{"infoId":"99","infoTitle":"关于放假的通知","publishTime":"2026-10-01 09:00"}]}"""),
+            parse("""{"list":[{"infoId":"99","infoTitle":"关于放假的通知","publishTime":"2026-10-01 09:00","infoUrl":"https://www.japt.com.cn/info/1001/99.htm"},{"infoId":"100","infoTitle":"非法链接过滤","publishTime":"2026-10-02","infoUrl":"javascript:alert(1)"}]}"""),
             fallbackColumn = "学院要闻",
         )
-        assertEquals(1, notices?.size)
+        assertEquals(2, notices?.size)
         assertEquals("学院要闻", notices?.first()?.column)
         assertEquals("2026-10-01", notices?.first()?.publishedDate)
+        assertEquals("https://www.japt.com.cn/info/1001/99.htm", notices?.first()?.url)
+        assertEquals("", notices?.last()?.url)
     }
 
     @Test

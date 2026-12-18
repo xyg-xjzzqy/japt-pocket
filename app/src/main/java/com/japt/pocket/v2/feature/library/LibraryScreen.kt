@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.library
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -95,6 +96,7 @@ import com.japt.pocket.v2.data.library.SearchField
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -169,6 +171,8 @@ class LibraryViewModel @Inject constructor(
     private var lastDiscoverCode: String? = null
     private var lastCasVersion: Long = Long.MIN_VALUE
     private var initialDelayDone = false
+    private var searchJob: Job? = null
+    private val renewingKeys = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -266,13 +270,19 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun renew(loan: LibLoan) {
+        val key = loan.barcode.ifBlank { loan.title }
+        if (!renewingKeys.add(key)) return
         viewModelScope.launch {
-            runCatching { libClient.renew(loan) }
-                .onSuccess { res ->
-                    volatile.update { it.copy(message = res.message) }
-                    if (res.ok == true) refreshLoans()
-                }
-                .onFailure { e -> volatile.update { it.copy(message = e.toUserMessage()) } }
+            try {
+                runCatching { libClient.renew(loan) }
+                    .onSuccess { res ->
+                        volatile.update { it.copy(message = res.message) }
+                        if (res.ok == true) refreshLoans()
+                    }
+                    .onFailure { e -> volatile.update { it.copy(message = e.toUserMessage()) } }
+            } finally {
+                renewingKeys.remove(key)
+            }
         }
     }
 
@@ -282,35 +292,48 @@ class LibraryViewModel @Inject constructor(
             clearSearch()
             return
         }
+        if (page == 1) {
+            searchJob?.cancel()
+        } else if (searchJob?.isActive == true) {
+            return
+        }
         val spec = volatile.value.searchSpec.copy(keyword = trimmed, field = field, page = page)
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             volatile.update { it.copy(searchSpec = spec, searchLoading = true, searchError = null) }
             try {
                 val res = libClient.search(spec)
                 volatile.update { cur ->
-                    val merged = if (page == 1) res.hits else cur.searchHits + res.hits
-                    cur.copy(
-                        searchLoading = false,
-                        searchHits = merged,
-                        searchTotal = res.totalCount,
-                        searchHasMore = res.hasMore,
-                    )
+                    if (cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
+                        cur
+                    } else {
+                        val merged = if (page == 1) res.hits else cur.searchHits + res.hits
+                        cur.copy(
+                            searchLoading = false,
+                            searchHits = merged,
+                            searchTotal = res.totalCount,
+                            searchHasMore = res.hasMore,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(searchLoading = false, searchError = e.toUserMessage()) }
+                volatile.update { cur ->
+                    if (cur.searchSpec.keyword != trimmed) cur else cur.copy(searchLoading = false, searchError = e.toUserMessage())
+                }
             }
         }
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
         volatile.update {
             it.copy(
                 searchSpec = it.searchSpec.copy(keyword = "", page = 1),
                 searchHits = emptyList(),
                 searchTotal = 0,
                 searchHasMore = false,
+                searchLoading = false,
                 searchError = null,
             )
         }
@@ -391,6 +414,11 @@ fun LibraryScreen(
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchField by remember { mutableStateOf(SearchField.ANY) }
+
+    BackHandler(enabled = tabIndex == 1 && (query.isNotBlank() || state.searchSpec.keyword.isNotBlank())) {
+        query = ""
+        viewModel.clearSearch()
+    }
 
     fun copyCallNo(callNo: String) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

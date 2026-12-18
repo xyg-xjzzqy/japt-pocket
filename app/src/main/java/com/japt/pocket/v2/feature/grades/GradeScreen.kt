@@ -197,11 +197,13 @@ class GradeViewModel @Inject constructor(
     }
 
     fun selectSemester(option: ZfSemesterOption) {
-        _state.update { it.copy(selected = option, error = null, requiresZfLogin = false) }
+        if (_state.value.selected == option) return
+        syncJob?.cancel()
+        _state.update { it.copy(selected = option, loading = false, syncHint = null, error = null, requiresZfLogin = false) }
         viewModelScope.launch {
             loadCachedFor(option)
             if (authSession.isConnected(AuthKind.ZF)) {
-                refreshSelected(option)
+                if (option.isAll) autoCrawlGrades() else refreshSelected(option)
             }
         }
     }
@@ -349,7 +351,7 @@ class GradeViewModel @Inject constructor(
     }
 
     private fun refreshSelected(target: ZfSemesterOption) {
-        if (syncJob?.isActive == true) return
+        syncJob?.cancel()
         syncJob = viewModelScope.launch {
             _state.update {
                 it.copy(
@@ -368,33 +370,45 @@ class GradeViewModel @Inject constructor(
                 if (parsed.isNotEmpty()) {
                     cacheStore.put(KEY_LATEST, AuthKind.ZF, snap, GradeSnapshot.serializer(), now)
                 }
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        syncHint = null,
-                        grades = parsed,
-                        stats = ZfGradeParser.stats(parsed),
-                        updatedAtMillis = now,
-                    )
+                _state.update { cur ->
+                    if (cur.selected != target) {
+                        cur.copy(loading = false, syncHint = null)
+                    } else {
+                        cur.copy(
+                            loading = false,
+                            syncHint = null,
+                            grades = parsed,
+                            stats = ZfGradeParser.stats(parsed),
+                            updatedAtMillis = now,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        syncHint = null,
-                        error = e.toUserMessage(),
-                        requiresZfLogin = true,
-                    )
+                _state.update { cur ->
+                    if (cur.selected != target) {
+                        cur
+                    } else {
+                        cur.copy(
+                            loading = false,
+                            syncHint = null,
+                            error = e.toUserMessage(),
+                            requiresZfLogin = true,
+                        )
+                    }
                 }
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        syncHint = null,
-                        error = e.toUserMessage(),
-                    )
+                _state.update { cur ->
+                    if (cur.selected != target) {
+                        cur
+                    } else {
+                        cur.copy(
+                            loading = false,
+                            syncHint = null,
+                            error = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }

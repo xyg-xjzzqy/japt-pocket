@@ -23,11 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,7 +38,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +72,7 @@ import com.japt.pocket.v2.domain.schedule.CourseSession
 import com.japt.pocket.v2.domain.schedule.NextCourseResolver
 import com.japt.pocket.v2.feature.navigation.AppDestination
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
@@ -84,29 +90,39 @@ fun HomeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    var inspectingWeather by remember { mutableStateOf<PortalWeather?>(null) }
 
-    LifecycleResumeEffect(state.casConnected, state.wanxiaoCardConnected) {
-        if (state.casConnected || state.wanxiaoCardConnected) viewModel.ensureLoaded()
+    LifecycleResumeEffect(state.casConnected, state.wanxiaoCardConnected, state.electricity?.config?.isConfigured) {
+        viewModel.syncClock()
+        if (state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true) {
+            viewModel.ensureLoaded()
+        }
         onPauseOrDispose { }
     }
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
     }
-    LaunchedEffect(state.casConnected, state.wanxiaoCardConnected) {
-        if (state.casConnected || state.wanxiaoCardConnected) viewModel.ensureLoaded()
+    LaunchedEffect(state.globalError) {
+        val err = state.globalError ?: return@LaunchedEffect
+        snackbar.showSnackbar(err)
+        viewModel.consumeGlobalError()
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         HyperPullToRefreshBox(
             loading = state.refreshing,
             onRefresh = {
-                if (state.casConnected || state.wanxiaoCardConnected) {
+                viewModel.syncClock()
+                if (state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true) {
                     viewModel.refreshOverview()
                 } else {
-                    onOpenLogin(AuthKind.CAS)
+                    scope.launch { snackbar.showSnackbar("请先连接校园账号后再刷新同步") }
                 }
             },
             modifier = Modifier
@@ -127,11 +143,12 @@ fun HomeScreen(
                         state = state,
                         onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
                         onOpenMessages = { onOpenDestination(AppDestination.MessageCenter) },
+                        onInspectWeather = { inspectingWeather = it },
                     )
                 }
 
-                // 2. 极简未连接单行提示条（仅在未完全连接时出现）
-                if (!state.casConnected || !state.zfConnected || state.requiresCasLogin) {
+                // 2. 极简未连接单行提示条（等待本地密钥就绪后再显示，避免冷启动首帧闪跳）
+                if (state.authReady && (!state.casConnected || !state.zfConnected || state.requiresCasLogin)) {
                     item(key = "auth_banner") {
                         MinimalAuthBar(
                             casConnected = state.casConnected && !state.requiresCasLogin,
@@ -203,6 +220,7 @@ fun HomeScreen(
                     item(key = "today_timeline") {
                         TodayTimelineCard(
                             sessions = state.courseFocus.todaySessions,
+                            clockTickMillis = state.clockTickMillis,
                             onOpenSchedule = onOpenSchedule,
                         )
                     }
@@ -214,13 +232,55 @@ fun HomeScreen(
                     item(key = "notices") {
                         MinimalNoticesCard(
                             notices = noticesList.take(4),
+                            onOpenNotice = { notice ->
+                                if (notice.url.startsWith("http://", true) || notice.url.startsWith("https://", true)) {
+                                    onOpenDestination(AppDestination.NoticeDetail(notice.url, notice.title))
+                                } else {
+                                    onOpenDestination(AppDestination.Notice())
+                                }
+                            },
                             onOpenAll = { onOpenDestination(AppDestination.Notice()) },
-                            onOpenTools = onOpenTools,
                         )
                     }
                 }
             }
         }
+    }
+
+    inspectingWeather?.let { w ->
+        AlertDialog(
+            onDismissRequest = { inspectingWeather = null },
+            title = { Text("校园今日天气") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val tempLine = listOfNotNull(
+                        w.condition.takeIf { it.isNotBlank() },
+                        w.temperature?.let { "当前 ${it.toInt()}°C" },
+                    ).joinToString(" · ")
+                    if (tempLine.isNotBlank()) {
+                        Text(tempLine, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (w.minTemperature != null && w.maxTemperature != null) {
+                        Text(
+                            text = "气温范围：${w.minTemperature.toInt()}°C ~ ${w.maxTemperature.toInt()}°C",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val windLine = listOf(w.wind, w.windLevel).filter { it.isNotBlank() }.joinToString(" ")
+                    if (windLine.isNotBlank()) {
+                        Text(
+                            text = "风力风向：$windLine",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { inspectingWeather = null }) { Text("知道了") }
+            },
+        )
     }
 }
 
@@ -229,8 +289,9 @@ private fun MinimalTodayHeader(
     state: HomeUiState,
     onOpenAcademic: () -> Unit,
     onOpenMessages: () -> Unit,
+    onInspectWeather: (PortalWeather) -> Unit,
 ) {
-    val today = remember { LocalDate.now() }
+    val today = remember(state.clockTickMillis / 60_000L) { LocalDate.now() }
     val dateText = remember(today) {
         today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE))
     }
@@ -297,7 +358,7 @@ private fun MinimalTodayHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             state.overview.weather?.let { w ->
-                WeatherMiniPill(weather = w)
+                WeatherMiniPill(weather = w, onClick = { onInspectWeather(w) })
             }
             val pendingCount = (state.overview.todo?.total ?: 0) + (state.overview.mail?.unread ?: 0)
             Surface(
@@ -331,9 +392,13 @@ private fun MinimalTodayHeader(
 }
 
 @Composable
-private fun WeatherMiniPill(weather: PortalWeather) {
+private fun WeatherMiniPill(
+    weather: PortalWeather,
+    onClick: () -> Unit,
+) {
     val temp = weather.temperature?.let { "${it.toInt()}°" } ?: weather.condition.take(2)
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -865,9 +930,10 @@ private fun MinimalQuickRow(
 @Composable
 private fun TodayTimelineCard(
     sessions: List<CourseSession>,
+    clockTickMillis: Long,
     onOpenSchedule: () -> Unit,
 ) {
-    val now = LocalTime.now()
+    val now = remember(clockTickMillis / 60_000L) { LocalTime.now() }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1044,8 +1110,8 @@ private fun DormElectricityHomeStrip(
 @Composable
 private fun MinimalNoticesCard(
     notices: List<PortalNotice>,
+    onOpenNotice: (PortalNotice) -> Unit,
     onOpenAll: () -> Unit,
-    onOpenTools: () -> Unit,
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -1081,7 +1147,7 @@ private fun MinimalNoticesCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenAll)
+                        .clickable { onOpenNotice(notice) }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

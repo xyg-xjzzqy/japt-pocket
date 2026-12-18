@@ -23,6 +23,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 data class AuthAccountInfo(
+    val initialized: Boolean = false,
     val casConnected: Boolean = false,
     val casAccountHint: String? = null,
     val casIssuedAt: Long = 0L,
@@ -149,7 +150,7 @@ class AuthSessionController @Inject constructor(
         if (rememberCredentials) {
             tokenStore.casSavedPassword = password
         } else {
-            tokenStore.clearSavedCredentials()
+            tokenStore.casSavedPassword = null
         }
         portalCookieJar.clear()
         libCookieJar.clear()
@@ -301,6 +302,8 @@ class AuthSessionController @Inject constructor(
             tokenStore.autoReloginEnabled = rememberCredentials
             if (rememberCredentials) {
                 tokenStore.zfSavedPassword = password
+            } else {
+                tokenStore.zfSavedPassword = null
             }
             _zfSessionVersion.value += 1L
             publish()
@@ -397,6 +400,7 @@ class AuthSessionController @Inject constructor(
     }
 
     private fun snapshot(): AuthAccountInfo = AuthAccountInfo(
+        initialized = true,
         casConnected = CasTokenPolicy.isUsable(tokenStore.casTgt),
         casAccountHint = tokenStore.casAccountHint,
         casIssuedAt = tokenStore.casTgtIssuedAt,

@@ -48,6 +48,7 @@ data class PortalNotice(
     val title: String,
     val publishedDate: String,
     val column: String,
+    val url: String = "",
 )
 
 @Serializable

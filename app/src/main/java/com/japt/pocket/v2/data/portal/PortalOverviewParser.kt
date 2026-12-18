@@ -155,11 +155,14 @@ object PortalOverviewParser {
     fun notices(root: JsonElement?, fallbackColumn: String): List<PortalNotice>? {
         val rows = rowsOrNull(root) ?: return null
         return rows.mapIndexed { index, item ->
+            val rawUrl = item.textOf("infoUrl", "url", "linkUrl", "detailUrl", "href").orEmpty().trim()
+            val safeUrl = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else ""
             PortalNotice(
                 id = item.textOf("infoId", "id") ?: "notice-$fallbackColumn-$index",
                 title = cleanText(item.textOf("infoTitle", "title").orEmpty()).ifBlank { "未命名通知" },
                 publishedDate = normalizeDate(item.textOf("publishTime", "date").orEmpty()),
                 column = cleanText(item.textOf("columnTitle").orEmpty()).ifBlank { fallbackColumn },
+                url = safeUrl,
             )
         }
     }

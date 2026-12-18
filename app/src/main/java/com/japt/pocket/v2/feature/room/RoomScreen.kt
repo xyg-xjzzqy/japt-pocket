@@ -76,6 +76,7 @@ import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -138,11 +139,14 @@ class RoomViewModel @Inject constructor(
     private var lastAutoVersion: Long = Long.MIN_VALUE
     private var liveTermCache: Pair<String, String>? = null
     private var optionsLoaded = false
+    private var maxWeek: Int = 20
+    private var queryJob: Job? = null
 
     init {
         viewModelScope.launch {
             val sem = scheduleRepository.activeSemester.firstOrNull()
             if (sem != null) {
+                maxWeek = sem.totalWeeks.coerceIn(1, 30)
                 _state.update { it.copy(week = WeekCalculator.currentWeek(sem)) }
             }
             if (authSession.isConnected(AuthKind.ZF)) {
@@ -189,17 +193,17 @@ class RoomViewModel @Inject constructor(
         }
     }
 
-    fun setWeek(week: Int) = _state.update { it.copy(week = week.coerceIn(1, 20)) }
+    fun setWeek(week: Int) = _state.update { it.copy(week = week.coerceIn(1, maxWeek)) }
     fun setDay(day: Int) = _state.update { it.copy(dayOfWeek = day.coerceIn(1, 7)) }
     fun setCampus(code: String) {
         if (_state.value.selectedCampusCode == code) return
         _state.update { it.copy(selectedCampusCode = code) }
-        if (authSession.isConnected(AuthKind.ZF)) query()
+        if (authSession.isConnected(AuthKind.ZF)) query(cancelPrevious = true)
     }
     fun setBuilding(code: String) {
         if (_state.value.selectedBuildingCode == code) return
         _state.update { it.copy(selectedBuildingCode = code) }
-        if (authSession.isConnected(AuthKind.ZF)) query()
+        if (authSession.isConnected(AuthKind.ZF)) query(cancelPrevious = true)
     }
     fun applyQuickPreset(sections: Set<Int>, resetToToday: Boolean = false) {
         _state.update { cur ->
@@ -208,7 +212,7 @@ class RoomViewModel @Inject constructor(
                 selectedSections = sections,
             )
         }
-        if (authSession.isConnected(AuthKind.ZF)) query()
+        if (authSession.isConnected(AuthKind.ZF)) query(cancelPrevious = true)
     }
     fun toggleSection(section: Int) = _state.update { cur ->
         val next = if (section in cur.selectedSections) {
@@ -219,10 +223,14 @@ class RoomViewModel @Inject constructor(
         cur.copy(selectedSections = next)
     }
 
-    fun query() {
+    fun query(cancelPrevious: Boolean = false) {
+        if (cancelPrevious) {
+            queryJob?.cancel()
+        } else if (queryJob?.isActive == true) {
+            return
+        }
         val cur = _state.value
-        if (cur.loading) return
-        viewModelScope.launch {
+        queryJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, requiresZfLogin = false) }
             try {
                 val sem = scheduleRepository.activeSemester.firstOrNull()

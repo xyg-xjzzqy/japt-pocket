@@ -169,7 +169,7 @@ fun MeScreen(
 
             SectionLabel("校园账号连接")
 
-            if (!account.casConnected && !account.zfConnected) {
+            if (account.initialized && !account.casConnected && !account.zfConnected) {
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = MaterialTheme.colorScheme.primaryContainer,

@@ -154,8 +154,14 @@ fun QrScanScreen(
     }
 
     val executor = remember { Executors.newSingleThreadExecutor() }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val disposed = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            disposed.set(true)
+            runCatching { cameraProvider?.unbindAll() }
+            executor.shutdown()
+        }
     }
 
     Box(
@@ -175,8 +181,11 @@ fun QrScanScreen(
                         val providerFuture = ProcessCameraProvider.getInstance(ctx)
                         providerFuture.addListener(
                             {
+                                if (disposed.get()) return@addListener
                                 runCatching {
                                     val provider = providerFuture.get()
+                                    if (disposed.get()) return@runCatching
+                                    cameraProvider = provider
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = surfaceProvider
                                     }
@@ -185,7 +194,7 @@ fun QrScanScreen(
                                         .build()
                                     analysis.setAnalyzer(executor) { imageProxy ->
                                         try {
-                                            if (delivered.get()) return@setAnalyzer
+                                            if (delivered.get() || disposed.get()) return@setAnalyzer
                                             val plane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
                                             val buf = plane.buffer
                                             val bytes = ByteArray(buf.remaining())
@@ -197,9 +206,11 @@ fun QrScanScreen(
                                                 rowStride = plane.rowStride,
                                                 rotationDegrees = imageProxy.imageInfo.rotationDegrees,
                                             )
-                                            if (!text.isNullOrBlank()) {
+                                            if (!text.isNullOrBlank() && !disposed.get()) {
                                                 scope.launch(Dispatchers.Main) { deliver(text) }
                                             }
+                                        } catch (_: Throwable) {
+                                            // 退出释放瞬间忽略尾帧异常
                                         } finally {
                                             imageProxy.close()
                                         }

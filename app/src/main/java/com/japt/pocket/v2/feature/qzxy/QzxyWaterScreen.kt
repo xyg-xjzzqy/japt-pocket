@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -187,6 +189,7 @@ class QzxyWaterViewModel @Inject constructor(
     fun dismissDryerPicker() = volatile.update { it.copy(dryerPickerDevice = null, dryerModes = emptyList()) }
 
     fun sendSms(phone: String, onSent: () -> Unit) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -202,6 +205,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun loginSms(phone: String, code: String) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -217,6 +221,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun loginPassword(phone: String, password: String) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -336,6 +341,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun stopActive() {
+        if (volatile.value.busy) return
         val active = volatile.value.activeOrder ?: return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
@@ -361,6 +367,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun generateCandidateCode() {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -377,6 +384,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun commitCandidateCode() {
+        if (volatile.value.busy) return
         val code = volatile.value.candidateUseCode ?: return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
@@ -393,6 +401,7 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun toggleUseCode(enable: Boolean) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -424,6 +433,16 @@ fun QzxyWaterScreen(
     var showUseCodeSheet by remember { mutableStateOf(false) }
     var pendingBleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var showActiveExitDialog by remember { mutableStateOf(false) }
+
+    fun attemptBack() {
+        if (state.activeOrder != null) showActiveExitDialog = true else onBack()
+    }
+
+    BackHandler(enabled = state.activeOrder != null) {
+        showActiveExitDialog = true
+    }
 
     LifecycleResumeEffect(pendingRechargeRefresh) {
         if (pendingRechargeRefresh) {
@@ -476,6 +495,48 @@ fun QzxyWaterScreen(
         onDispose { viewModel.stopBleScan() }
     }
 
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("退出趣智校园账号？") },
+            text = { Text("将清除本地保存的趣智登录状态，下次使用热水需要重新登录。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        viewModel.logout()
+                    },
+                ) {
+                    Text("确认退出")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showActiveExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showActiveExitDialog = false },
+            title = { Text("当前正在出水计费中") },
+            text = { Text("直接离开页面可能会丢失当前设备的关闭与结算按钮，建议先结束出水再返回。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showActiveExitDialog = false
+                        onBack()
+                    },
+                ) {
+                    Text("仍要离开")
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showActiveExitDialog = false }) { Text("留在此页") }
+            },
+        )
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -483,7 +544,7 @@ fun QzxyWaterScreen(
             TopAppBar(
                 title = { Text("趣智热水") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = ::attemptBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -492,7 +553,7 @@ fun QzxyWaterScreen(
                         IconButton(onClick = onOpenScan) {
                             Icon(AppIcons.QrCodeScanner, contentDescription = "扫码绑定设备")
                         }
-                        TextButton(onClick = viewModel::logout) { Text("退出") }
+                        TextButton(onClick = { showLogoutDialog = true }) { Text("退出") }
                     }
                 },
             )

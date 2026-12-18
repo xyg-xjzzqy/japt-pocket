@@ -156,7 +156,7 @@ fun AboutScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
+                            text = "v${BuildConfig.VERSION_NAME} · 作者：笑一个",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

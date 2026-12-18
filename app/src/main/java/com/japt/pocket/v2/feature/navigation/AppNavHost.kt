@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.navigation
 
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -30,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -37,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -101,6 +106,7 @@ fun AppNavHost(
     startTab: StartTabPref = StartTabPref.HOME,
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
@@ -108,12 +114,24 @@ fun AppNavHost(
         currentDest?.hierarchy?.any { it.hasRoute(tab.destination::class) } == true
     }
     var homeScrollTopTick by remember { mutableIntStateOf(0) }
+    var scheduleJumpCurrentWeekTick by remember { mutableIntStateOf(0) }
     var toolsScrollTopTick by remember { mutableIntStateOf(0) }
     var meScrollTopTick by remember { mutableIntStateOf(0) }
+    var lastBackPressedAt by remember { mutableLongStateOf(0L) }
     val initialRoute = remember {
         when (startTab) {
             StartTabPref.HOME -> AppDestination.Home
             StartTabPref.SCHEDULE -> AppDestination.Schedule
+        }
+    }
+    val onStartDestination = currentDest?.hierarchy?.any { it.hasRoute(initialRoute::class) } == true
+    BackHandler(enabled = onStartDestination) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressedAt < 2_000L) {
+            (context as? Activity)?.finish()
+        } else {
+            lastBackPressedAt = now
+            Toast.makeText(context, "再按一次退出吉职口袋", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -124,9 +142,9 @@ fun AppNavHost(
         if (alreadySelected) {
             when (tab) {
                 TopLevelTab.HOME -> homeScrollTopTick++
+                TopLevelTab.SCHEDULE -> scheduleJumpCurrentWeekTick++
                 TopLevelTab.TOOLS -> toolsScrollTopTick++
                 TopLevelTab.ME -> meScrollTopTick++
-                TopLevelTab.SCHEDULE -> Unit
             }
             return
         }
@@ -253,6 +271,7 @@ fun AppNavHost(
             }
             composable<AppDestination.Schedule> {
                 ScheduleScreen(
+                    jumpToCurrentWeekTick = scheduleJumpCurrentWeekTick,
                     onOpenLogin = ::openLogin,
                     onOpenSettings = { navController.navigate(AppDestination.ScheduleSettings) },
                 )

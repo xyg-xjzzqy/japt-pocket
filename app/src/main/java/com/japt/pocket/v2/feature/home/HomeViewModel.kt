@@ -54,6 +54,7 @@ data class HomeCourseFocus(
 )
 
 data class HomeUiState(
+    val authReady: Boolean = false,
     val connectedKinds: Set<AuthKind> = emptySet(),
     val overview: PortalOverviewSnapshot = PortalOverviewSnapshot(),
     val overviewUpdatedAt: Long = 0L,
@@ -66,6 +67,7 @@ data class HomeUiState(
     val wanxiaoCard: WanxiaoCardSnapshot? = null,
     val wanxiaoCardUpdatedAt: Long = 0L,
     val wanxiaoCardConnected: Boolean = false,
+    val clockTickMillis: Long = System.currentTimeMillis(),
     val refreshing: Boolean = false,
     val requiresCasLogin: Boolean = false,
     val globalError: String? = null,
@@ -101,10 +103,11 @@ class HomeViewModel @Inject constructor(
     private val zfSyncCoordinator: ZfSyncCoordinator,
     private val wanxiaoCardRepository: WanxiaoCardRepository,
     countdownRepository: CountdownRepository,
-    electricityRepository: ElectricityRepository,
+    private val electricityRepository: ElectricityRepository,
 ) : ViewModel() {
 
     private val refreshStatus = MutableStateFlow(RefreshStatus())
+    private val clockTick = MutableStateFlow(System.currentTimeMillis())
     private var refreshJob: Job? = null
     private var healingJob: Job? = null
     private var lastAutoRefreshAt = 0L
@@ -115,7 +118,8 @@ class HomeViewModel @Inject constructor(
         scheduleRepository.activeSemester,
         scheduleRepository.activeCourses,
         scheduleRepository.timeTables,
-    ) { semester, courses, tables ->
+        clockTick,
+    ) { semester, courses, tables, _ ->
         if (semester == null) {
             HomeCourseFocus()
         } else {
@@ -170,14 +174,15 @@ class HomeViewModel @Inject constructor(
     }
 
     val state: StateFlow<HomeUiState> = combine(
-        authSession.connectedKinds,
+        authSession.accountInfo,
         portalRepository.observeOverview(),
         zfAndCountdownFlow,
-        courseFocusFlow,
+        combine(courseFocusFlow, clockTick) { f, t -> f to t },
         refreshStatus,
-    ) { kinds, cachedOverview, extra, focus, status ->
+    ) { account, cachedOverview, extra, (focus, tick), status ->
         HomeUiState(
-            connectedKinds = kinds,
+            authReady = account.initialized,
+            connectedKinds = account.connectedKinds,
             overview = cachedOverview?.value ?: PortalOverviewSnapshot(),
             overviewUpdatedAt = cachedOverview?.updatedAtMillis ?: 0L,
             zfProfile = extra.zfProfile,
@@ -189,6 +194,7 @@ class HomeViewModel @Inject constructor(
             wanxiaoCard = extra.wanxiaoCard,
             wanxiaoCardUpdatedAt = extra.wanxiaoCardUpdatedAt,
             wanxiaoCardConnected = extra.wanxiaoCardConnected,
+            clockTickMillis = tick,
             refreshing = status.refreshing,
             requiresCasLogin = status.requiresCasLogin,
             globalError = status.globalError,
@@ -202,6 +208,12 @@ class HomeViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             runCatching { scheduleRepository.ensureBootstrap() }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                clockTick.value = System.currentTimeMillis()
+            }
         }
         viewModelScope.launch {
             combine(
@@ -239,10 +251,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun syncClock() {
+        clockTick.value = System.currentTimeMillis()
+    }
+
+    fun consumeGlobalError() {
+        refreshStatus.update { it.copy(globalError = null) }
+    }
+
     fun ensureLoaded(maxAgeMs: Long = 5 * 60_000L) {
         val casOk = authSession.isConnected(AuthKind.CAS)
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
-        if (!casOk && !wanxiaoOk) return
+        val elecConfigured = state.value.electricity?.config?.isConfigured == true
+        if (!casOk && !wanxiaoOk && !elecConfigured) return
         val now = System.currentTimeMillis()
         if (refreshJob?.isActive == true) return
         val overviewAge = if (casOk) now - state.value.overviewUpdatedAt else 0L
@@ -250,7 +271,7 @@ class HomeViewModel @Inject constructor(
         val stale = lastAutoRefreshAt == 0L || overviewAge > maxAgeMs || cardAge > maxAgeMs
         if (stale) {
             lastAutoRefreshAt = now
-            refreshOverview(silent = state.value.overview.hasAnyData || state.value.wanxiaoCard != null)
+            refreshOverview(silent = state.value.overview.hasAnyData || state.value.wanxiaoCard != null || state.value.electricity?.latest != null)
         }
     }
 
@@ -259,7 +280,8 @@ class HomeViewModel @Inject constructor(
     private fun refreshOverview(silent: Boolean) {
         val casOk = authSession.isConnected(AuthKind.CAS)
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
-        if ((!casOk && !wanxiaoOk) || refreshJob?.isActive == true) return
+        val elecConfigured = state.value.electricity?.config?.isConfigured == true
+        if ((!casOk && !wanxiaoOk && !elecConfigured) || refreshJob?.isActive == true) return
         if (!silent) healingJob?.cancel()
         refreshJob = viewModelScope.launch {
             if (!silent) {
@@ -273,9 +295,15 @@ class HomeViewModel @Inject constructor(
                 } else {
                     null
                 }
+                val elecJob = if (elecConfigured) {
+                    launch { runCatching { electricityRepository.refresh() } }
+                } else {
+                    null
+                }
                 if (casOk) {
                     val report = portalRepository.refreshOverview()
                     wanxiaoJob?.join()
+                    elecJob?.join()
                     val hasData = report.snapshot.hasAnyData ||
                         state.value.overview.hasAnyData ||
                         state.value.wanxiaoCard != null
@@ -293,6 +321,7 @@ class HomeViewModel @Inject constructor(
                     }
                 } else {
                     wanxiaoJob?.join()
+                    elecJob?.join()
                     refreshStatus.value = RefreshStatus(refreshing = false)
                 }
             } catch (e: CancellationException) {

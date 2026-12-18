@@ -130,6 +130,7 @@ class VolunteerViewModel @Inject constructor(
 
     private var activeTab = 0
     private var loadJob: Job? = null
+    private var detailJob: Job? = null
     private var lastCasVersion = Long.MIN_VALUE
 
     init {
@@ -187,6 +188,7 @@ class VolunteerViewModel @Inject constructor(
     }
 
     fun openActivity(act: VolunteerActivity) {
+        detailJob?.cancel()
         _state.update {
             it.copy(
                 selectedActivity = act,
@@ -196,33 +198,46 @@ class VolunteerViewModel @Inject constructor(
                 detailLoading = true,
             )
         }
-        viewModelScope.launch {
+        detailJob = viewModelScope.launch {
             try {
                 val status = repo.checkRegisterStatus(act.id)
                 val record = if (status.hasRegistered) {
                     runCatching { repo.fetchApplyRecord(act.id) }.getOrNull()
                 } else null
-                _state.update {
-                    it.copy(
-                        selectedRegStatus = status,
-                        selectedApplyRecord = record,
-                        detailLoading = false,
-                    )
+                _state.update { cur ->
+                    if (cur.selectedActivity?.id != act.id) {
+                        cur
+                    } else {
+                        cur.copy(
+                            selectedRegStatus = status,
+                            selectedApplyRecord = record,
+                            detailLoading = false,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update { it.copy(detailLoading = false, toastMessage = e.toUserMessage()) }
+                _state.update { cur ->
+                    if (cur.selectedActivity?.id != act.id) {
+                        cur
+                    } else {
+                        cur.copy(detailLoading = false, toastMessage = e.toUserMessage())
+                    }
+                }
             }
         }
     }
 
     fun startSignup(act: VolunteerActivity) {
+        if (_state.value.detailLoading) return
         viewModelScope.launch {
             _state.update { it.copy(detailLoading = true) }
             try {
                 val fields = repo.loadSignupForm(act.id)
-                _state.update { it.copy(signupFields = fields, detailLoading = false) }
+                _state.update { cur ->
+                    if (cur.selectedActivity?.id != act.id) cur else cur.copy(signupFields = fields, detailLoading = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -238,6 +253,7 @@ class VolunteerViewModel @Inject constructor(
     }
 
     fun submitSignup(hdid: String, answers: Map<String, String>) {
+        if (_state.value.submitting) return
         viewModelScope.launch {
             _state.update { it.copy(submitting = true) }
             try {

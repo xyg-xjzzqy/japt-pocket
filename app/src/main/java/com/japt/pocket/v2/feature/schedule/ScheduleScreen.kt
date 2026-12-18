@@ -126,6 +126,7 @@ private val WEEKDAY_SHORT = listOf("", "一", "二", "三", "四", "五", "六",
 fun ScheduleScreen(
     onOpenLogin: (AuthKind) -> Unit,
     onOpenSettings: () -> Unit,
+    jumpToCurrentWeekTick: Int = 0,
     viewModel: ScheduleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -155,6 +156,9 @@ fun ScheduleScreen(
         val msg = state.message ?: return@LaunchedEffect
         snackbar.showSnackbar(msg)
         viewModel.consumeMessage()
+    }
+    LaunchedEffect(jumpToCurrentWeekTick) {
+        if (jumpToCurrentWeekTick > 0) viewModel.jumpToCurrentWeek()
     }
 
     Scaffold(

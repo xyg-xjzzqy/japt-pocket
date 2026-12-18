@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.leave
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -550,8 +551,35 @@ fun LeaveScreen(
     var pendingDateTimeDate by remember { mutableStateOf<Pair<BpmField, LocalDate>?>(null) }
     var timeOnlyField by remember { mutableStateOf<BpmField?>(null) }
     var showDiagnostic by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     val form = state.form
+    val hasUnsavedDraft = remember(mainTab, form, state.fieldValues, state.remark, state.submitSuccessMessage) {
+        if (mainTab != 0 || form == null || !state.submitSuccessMessage.isNullOrBlank()) {
+            false
+        } else if (state.remark.isNotBlank()) {
+            true
+        } else {
+            form.fields.any { f ->
+                if (!f.isEditable) return@any false
+                val baseline = form.initialValues[f.key] ?: f.value
+                val current = state.fieldValues[f.key].orEmpty()
+                current.isNotBlank() && current != baseline
+            }
+        }
+    }
+
+    fun attemptBack() {
+        if (hasUnsavedDraft) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = hasUnsavedDraft) {
+        showDiscardDialog = true
+    }
     val readonlySummaryFields = remember(form, state.fieldValues) {
         form?.fields
             ?.filter { it.kind == BpmFieldKind.READONLY }
@@ -574,6 +602,29 @@ fun LeaveScreen(
         }
     }
 
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("放弃当前填写的请假单？") },
+            text = { Text("返回后当前尚未提交的表单内容将不会保存。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    },
+                ) {
+                    Text("放弃并返回")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("继续填写")
+                }
+            },
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -590,7 +641,7 @@ fun LeaveScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = ::attemptBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
                 },

@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.qiekj
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -165,6 +167,7 @@ class QiekjLifeViewModel @Inject constructor(
     fun notifyMessage(msg: String) = volatile.update { it.copy(message = msg) }
 
     fun sendSms(phone: String, onSent: () -> Unit) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -180,6 +183,7 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun loginSms(phone: String, code: String) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -229,6 +233,7 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun dailySignIn() {
+        if (volatile.value.busy) return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
             try {
@@ -339,6 +344,7 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun stopActiveWaterOrShower() {
+        if (volatile.value.busy) return
         val run = volatile.value.activeRun ?: return
         viewModelScope.launch {
             volatile.update { it.copy(busy = true, error = null) }
@@ -374,6 +380,16 @@ fun QiekjLifeScreen(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var showActiveExitDialog by remember { mutableStateOf(false) }
+
+    fun attemptBack() {
+        if (state.activeRun != null) showActiveExitDialog = true else onBack()
+    }
+
+    BackHandler(enabled = state.activeRun != null) {
+        showActiveExitDialog = true
+    }
 
     LifecycleResumeEffect(pendingRechargeRefresh) {
         if (pendingRechargeRefresh) {
@@ -397,6 +413,48 @@ fun QiekjLifeScreen(
         }
     }
 
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("退出胖乖生活账号？") },
+            text = { Text("将清除本地保存的胖乖登录状态，下次使用需要重新登录。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        viewModel.logout()
+                    },
+                ) {
+                    Text("确认退出")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showActiveExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showActiveExitDialog = false },
+            title = { Text("当前设备正在运行中") },
+            text = { Text("直接离开页面可能会丢失当前设备的结束出水控制按钮，建议先结束设备再返回。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showActiveExitDialog = false
+                        onBack()
+                    },
+                ) {
+                    Text("仍要离开")
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showActiveExitDialog = false }) { Text("留在此页") }
+            },
+        )
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -404,7 +462,7 @@ fun QiekjLifeScreen(
             TopAppBar(
                 title = { Text("胖乖生活") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = ::attemptBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -413,7 +471,7 @@ fun QiekjLifeScreen(
                         IconButton(onClick = onOpenScan) {
                             Icon(AppIcons.QrCodeScanner, contentDescription = "扫码添加设备")
                         }
-                        TextButton(onClick = viewModel::logout) { Text("退出") }
+                        TextButton(onClick = { showLogoutDialog = true }) { Text("退出") }
                     }
                 },
             )

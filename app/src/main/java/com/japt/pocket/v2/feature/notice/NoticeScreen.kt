@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.notice
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -279,6 +280,11 @@ fun NoticeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var keyword by rememberSaveable { mutableStateOf("") }
     val hotQueries = remember { listOf("奖学金", "放假", "专升本", "助学金", "考试", "招聘") }
+
+    BackHandler(enabled = state.isSearchMode || keyword.isNotBlank()) {
+        keyword = ""
+        viewModel.clearSearch()
+    }
 
     LaunchedEffect(initialChannelId) {
         if (initialChannelId.isNotBlank() && initialChannelId != NOTICE_CHANNEL_ALL) {

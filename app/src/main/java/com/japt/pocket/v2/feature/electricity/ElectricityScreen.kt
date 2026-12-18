@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.electricity
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -489,6 +490,10 @@ fun ElectricityScreen(
     var editingConfig by remember { mutableStateOf(false) }
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
     val showConfigMode = !cfg.isConfigured || editingConfig
+
+    BackHandler(enabled = editingConfig && cfg.isConfigured) {
+        editingConfig = false
+    }
 
     LifecycleResumeEffect(pendingRechargeRefresh) {
         if (pendingRechargeRefresh) {
