@@ -1,0 +1,544 @@
+package com.japt.pocket.v2.feature.auth
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Refresh
+import com.japt.pocket.v2.core.designsystem.AppIcons
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.ErrorStateCard
+import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.auth.CasClient
+import com.japt.pocket.v2.data.auth.ZfLoginOutcome
+import com.japt.pocket.v2.domain.auth.LoginInput
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class CasLoginUiState(
+    val captcha: CasClient.Captcha? = null,
+    val loadingCaptcha: Boolean = false,
+    val submitting: Boolean = false,
+    val progressLabel: String = "",
+    val needsOtp: Boolean = false,
+    val error: String? = null,
+    val casConnectedPartial: Boolean = false,
+    val zfFollowUpMessage: String? = null,
+    val done: Boolean = false,
+)
+
+@HiltViewModel
+class CasLoginViewModel @Inject constructor(
+    private val authSession: AuthSessionController,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(CasLoginUiState())
+    val state: StateFlow<CasLoginUiState> = _state.asStateFlow()
+
+    val accountHint: String = authSession.prefilledAccount(com.japt.pocket.v2.domain.auth.AuthKind.CAS)
+    val savedPasswordHint: String = authSession.prefilledPassword(com.japt.pocket.v2.domain.auth.AuthKind.CAS)
+    val defaultRemember: Boolean = authSession.accountInfo.value.autoReloginEnabled
+    val zfAlreadyConnected: Boolean = authSession.accountInfo.value.zfConnected
+
+    init {
+        refreshCaptcha()
+    }
+
+    fun refreshCaptcha() {
+        viewModelScope.launch {
+            _state.update { it.copy(loadingCaptcha = true) }
+            val result = runCatching { authSession.fetchCasCaptcha() }
+            val err = result.exceptionOrNull()?.toUserMessage()
+            _state.update {
+                it.copy(
+                    loadingCaptcha = false,
+                    captcha = result.getOrNull(),
+                    error = if (err != null && it.error.isNullOrBlank()) "验证码获取失败：$err" else it.error,
+                )
+            }
+        }
+    }
+
+    fun submit(
+        account: String,
+        password: String,
+        captchaCode: String,
+        otpCode: String,
+        alsoConnectZf: Boolean,
+        rememberCredentials: Boolean,
+    ) {
+        if (_state.value.submitting) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    submitting = true,
+                    progressLabel = if (alsoConnectZf) "1/2 正在验证统一身份认证…" else "正在验证统一身份认证…",
+                    error = null,
+                    casConnectedPartial = false,
+                    zfFollowUpMessage = null,
+                )
+            }
+            try {
+                val report = authSession.loginUnified(
+                    account = account,
+                    password = password,
+                    captcha = _state.value.captcha,
+                    captchaCode = captchaCode,
+                    otpCode = otpCode.takeIf { _state.value.needsOtp && it.isNotBlank() },
+                    alsoConnectZf = alsoConnectZf,
+                    rememberCredentials = rememberCredentials,
+                    onStage = { stage ->
+                        _state.update { it.copy(progressLabel = stage) }
+                    },
+                )
+                when (val zf = report.zfOutcome) {
+                    null, is ZfLoginOutcome.Success -> {
+                        _state.update { it.copy(submitting = false, done = true) }
+                    }
+                    is ZfLoginOutcome.BadCredentials -> {
+                        _state.update {
+                            it.copy(
+                                submitting = false,
+                                casConnectedPartial = true,
+                                zfFollowUpMessage = "统一认证已成功连接；正方教务返回「${zf.message}」，可能两套系统密码不同。可直接进入首页，或点下方单独登录教务。",
+                            )
+                        }
+                    }
+                    is ZfLoginOutcome.CaptchaRequired -> {
+                        _state.update {
+                            it.copy(
+                                submitting = false,
+                                casConnectedPartial = true,
+                                zfFollowUpMessage = "统一认证已成功连接；正方教务当前要求输入图形验证码，请点击下方进入教务登录页输入验证码。",
+                            )
+                        }
+                    }
+                    is ZfLoginOutcome.Error -> {
+                        _state.update {
+                            it.copy(
+                                submitting = false,
+                                casConnectedPartial = true,
+                                zfFollowUpMessage = "统一认证已成功连接；${zf.message}",
+                            )
+                        }
+                    }
+                }
+            } catch (e: AppError.OtpRequired) {
+                _state.update { it.copy(submitting = false, needsOtp = true, error = e.toUserMessage()) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(submitting = false, error = e.toUserMessage()) }
+                refreshCaptcha()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CasLoginScreen(
+    onDone: () -> Unit,
+    onBack: () -> Unit,
+    onOpenZfLogin: () -> Unit = onDone,
+    viewModel: CasLoginViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var account by rememberSaveable { mutableStateOf(viewModel.accountHint) }
+    var password by remember { mutableStateOf(viewModel.savedPasswordHint) }
+    var captchaCode by rememberSaveable { mutableStateOf("") }
+    var otpCode by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var alsoConnectZf by rememberSaveable { mutableStateOf(!viewModel.zfAlreadyConnected) }
+    var rememberCredentials by rememberSaveable { mutableStateOf(viewModel.defaultRemember) }
+
+    val inputIssue = remember(account, password) {
+        LoginInput.inspect(account) ?: LoginInput.inspect(password)
+    }
+
+    LaunchedEffect(state.done) {
+        if (state.done) onDone()
+    }
+    LaunchedEffect(state.captcha?.uid) {
+        captchaCode = ""
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("连接校园账号") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (state.casConnectedPartial) {
+                BentoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                        Text(
+                            "统一身份认证已连接",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        state.zfFollowUpMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onOpenZfLogin, modifier = Modifier.weight(1f)) {
+                            Text("单独登录教务")
+                        }
+                        OutlinedButton(onClick = onDone, modifier = Modifier.weight(1f)) {
+                            Text("直接进入首页")
+                        }
+                    }
+                }
+                return@Column
+            }
+
+            BentoCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(AppIcons.Shield, contentDescription = null)
+                    Text(
+                        "一次账密直连双系统 · 本地硬件加密保活",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "开启自动保活后，账密仅经手机硬件 Keystore（AES-256-GCM）加密存于本机沙盒且排除云备份；教务/门户会话超时时后台静默续签，不再频繁掉登。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = account,
+                    onValueChange = { account = it },
+                    label = { Text("学号") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Next,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("校园账号密码") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
+                                contentDescription = "切换密码可见",
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (inputIssue != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        inputIssue.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (inputIssue.fixableByHalfWidth) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(onClick = {
+                            account = LoginInput.toHalfWidth(account)
+                            password = LoginInput.toHalfWidth(password)
+                        }) {
+                            Text("一键转为半角")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = captchaCode,
+                        onValueChange = { captchaCode = it },
+                        label = { Text("图形验证码") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val canSubmit = !state.submitting &&
+                                    account.isNotBlank() &&
+                                    password.isNotBlank() &&
+                                    inputIssue == null &&
+                                    (state.captcha == null || captchaCode.isNotBlank())
+                                if (canSubmit) {
+                                    viewModel.submit(account, password, captchaCode, otpCode, alsoConnectZf, rememberCredentials)
+                                }
+                            },
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    CaptchaPreviewBox(
+                        captcha = state.captcha,
+                        loading = state.loadingCaptcha,
+                        onRefresh = viewModel::refreshCaptcha,
+                    )
+                }
+
+                if (state.needsOtp) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = otpCode,
+                        onValueChange = { otpCode = it },
+                        label = { Text("动态口令（OTP）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "同时连接正方教务",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            if (viewModel.zfAlreadyConnected) {
+                                "教务系统当前已连接，可按需开启同步刷新"
+                            } else {
+                                "用同一套学号密码自动直连课表、成绩与空教室"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = alsoConnectZf,
+                        onCheckedChange = { alsoConnectZf = it },
+                        enabled = !state.submitting,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "本地硬件加密记住账密",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "教务/门户超时自动后台静默续签，告别频繁掉登",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = rememberCredentials,
+                        onCheckedChange = { rememberCredentials = it },
+                        enabled = !state.submitting,
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { viewModel.submit(account, password, captchaCode, otpCode, alsoConnectZf, rememberCredentials) },
+                    enabled = !state.submitting &&
+                        account.isNotBlank() &&
+                        password.isNotBlank() &&
+                        inputIssue == null &&
+                        (state.captcha == null || captchaCode.isNotBlank()),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(state.progressLabel.ifBlank { if (alsoConnectZf) "正在连接门户与教务…" else "正在连接统一身份认证…" })
+                    } else {
+                        Text(if (alsoConnectZf) "一键连接门户与教务" else "登录统一身份认证")
+                    }
+                }
+            }
+
+            if (!state.error.isNullOrBlank()) {
+                ErrorStateCard(
+                    title = "登录未成功",
+                    message = state.error.orEmpty(),
+                    primaryLabel = "刷新验证码",
+                    onPrimary = viewModel::refreshCaptcha,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptchaPreviewBox(
+    captcha: CasClient.Captcha?,
+    loading: Boolean,
+    onRefresh: () -> Unit,
+) {
+    var bitmap by remember(captcha?.content) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(captcha?.content) {
+        val raw = captcha?.content?.substringAfter("base64,", missingDelimiterValue = "").orEmpty()
+        bitmap = if (raw.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val bytes = Base64.decode(raw, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier
+            .size(width = 116.dp, height = 54.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = !loading, onClick = onRefresh),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when {
+                loading -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                bitmap != null -> bitmap?.let { img ->
+                    Image(
+                        bitmap = img,
+                        contentDescription = "点击刷新验证码",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(4.dp),
+                    )
+                }
+                else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("刷新", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,472 @@
+package com.japt.pocket.v2.data.qzxy
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+
+/**
+ * 趣智蓝牙水控设备帧协议（纯函数，可单测，基于 MIT 开源项目 yehu-imei/linyu）：
+ * - 二进制帧：`0x60 0x00 (data.size+3) 0x80 cmd 0x00 data[...] crc 0x16`
+ * - 线上帧：`#` + 二进制帧大写 HEX 文本 + `\n`
+ */
+object QzxyBleFrame {
+    const val HEAD = 0x60
+    const val TAIL = 0x16
+    const val WIRE_START = 0x23
+    const val WIRE_END = 0x0A
+    private const val FLAG = 0x80
+    private const val HEX = "0123456789ABCDEF"
+
+    fun build(cmd: Int, data: ByteArray = ByteArray(0)): ByteArray {
+        val len = data.size + 3
+        val frame = ByteArray(data.size + 8)
+        frame[0] = HEAD.toByte()
+        frame[1] = 0
+        frame[2] = len.toByte()
+        frame[3] = FLAG.toByte()
+        frame[4] = cmd.toByte()
+        frame[5] = 0
+        System.arraycopy(data, 0, frame, 6, data.size)
+        var sum = 0
+        for (b in data) sum += b.toInt() and 0xFF
+        frame[6 + data.size] = ((sum + FLAG + cmd) % 256).toByte()
+        frame[7 + data.size] = TAIL.toByte()
+        return frame
+    }
+
+    fun toWire(frame: ByteArray): ByteArray {
+        val hex = toHex(frame).toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(hex.size + 2)
+        out[0] = WIRE_START.toByte()
+        System.arraycopy(hex, 0, out, 1, hex.size)
+        out[out.size - 1] = WIRE_END.toByte()
+        return out
+    }
+
+    fun cmdToWire(cmd: Int, data: ByteArray = ByteArray(0)): ByteArray = toWire(build(cmd, data))
+
+    fun verify(frame: ByteArray): Boolean {
+        if (frame.size < 8) return false
+        if ((frame[0].toInt() and 0xFF) != HEAD) return false
+        val len = frame[2].toInt() and 0xFF
+        if (frame.size != len + 5) return false
+        if ((frame.last().toInt() and 0xFF) != TAIL) return false
+        val dataLen = len - 3
+        if (dataLen < 0) return false
+        var sum = 0
+        for (i in 0 until dataLen) sum += frame[6 + i].toInt() and 0xFF
+        val expected = (sum + (frame[3].toInt() and 0xFF) + (frame[4].toInt() and 0xFF)) % 256
+        return (frame[frame.size - 2].toInt() and 0xFF) == expected
+    }
+
+    fun parseWire(wire: ByteArray): ByteArray? {
+        if (wire.isEmpty() || (wire.last().toInt() and 0xFF) != WIRE_END) return null
+        val start = if ((wire[0].toInt() and 0xFF) == WIRE_START) 1 else 0
+        val hexLen = wire.size - start - 1
+        if (hexLen <= 0 || hexLen % 2 != 0) return null
+        val frame = fromHex(String(wire, start, hexLen, Charsets.US_ASCII)) ?: return null
+        return if (verify(frame)) frame else null
+    }
+
+    fun cmdOf(frame: ByteArray): Int = frame[4].toInt() and 0xFF
+
+    fun payloadOf(frame: ByteArray): ByteArray? {
+        if (!verify(frame)) return null
+        val dataLen = (frame[2].toInt() and 0xFF) - 3
+        if (dataLen < 0) return null
+        return frame.copyOfRange(6, 6 + dataLen)
+    }
+
+    fun toHex(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(HEX[v shr 4]).append(HEX[v and 0xF])
+        }
+        return sb.toString()
+    }
+
+    fun fromHex(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = hexDigit(hex[i * 2]) ?: return null
+            val lo = hexDigit(hex[i * 2 + 1]) ?: return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private fun hexDigit(c: Char): Int? = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> null
+    }
+}
+
+data class QzxyBleQueryState(
+    val protocolType: String,
+    val randomNumber: String,
+    val state: Int,
+    val devType: Int,
+    val a1: Int,
+)
+
+object QzxyBleQueryParser {
+    fun requestData(): ByteArray = byteArrayOf(0)
+
+    fun parse(payload: ByteArray): QzxyBleQueryState? {
+        if (payload.isEmpty() || (payload[0].toInt() and 0xFF) != 0x80) return null
+        return when {
+            payload.size == 28 -> QzxyBleQueryState(
+                protocolType = "",
+                randomNumber = QzxyBleFrame.toHex(payload.copyOfRange(21, 23)),
+                state = payload[19].toInt() and 0xFF,
+                devType = payload[23].toInt() and 0xFF,
+                a1 = payload[24].toInt() and 0xFF,
+            )
+            payload.size >= 31 -> QzxyBleQueryState(
+                protocolType = "%02X".format(payload[19].toInt() and 0xFF),
+                randomNumber = QzxyBleFrame.toHex(payload.copyOfRange(24, 28)),
+                state = payload[28].toInt() and 0xFF,
+                devType = payload[29].toInt() and 0xFF,
+                a1 = payload[30].toInt() and 0xFF,
+            )
+            else -> null
+        }
+    }
+}
+
+data class NearbyBleDevice(
+    val macPlain: String,
+    val macColon: String,
+    val bleName: String,
+    val rssi: Int,
+)
+
+sealed interface BleConnectOutcome {
+    data object Ready : BleConnectOutcome
+    data object NoWaterService : BleConnectOutcome
+    data class Failed(val reason: String) : BleConnectOutcome
+}
+
+@SuppressLint("MissingPermission")
+class QzxyBleScanner(context: Context) {
+    private val adapter: BluetoothAdapter? =
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private val _devices = MutableStateFlow<List<NearbyBleDevice>>(emptyList())
+    val devices: StateFlow<List<NearbyBleDevice>> = _devices.asStateFlow()
+
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
+    private val seen = LinkedHashMap<String, NearbyBleDevice>()
+
+    private val callback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val name = result.device?.name ?: result.scanRecord?.deviceName ?: ""
+            if (!name.contains("KLCXKJ-Water", ignoreCase = true)) return
+            val addr = result.device?.address ?: return
+            val plain = QzxyCrypto.normalizeMacPlain(addr) ?: return
+            val colon = QzxyCrypto.normalizeMacColon(plain) ?: addr
+            synchronized(seen) {
+                seen[plain] = NearbyBleDevice(plain, colon, name, result.rssi)
+                _devices.value = seen.values.sortedByDescending { it.rssi }
+            }
+        }
+    }
+
+    fun startScan(): Result<Unit> {
+        val a = adapter ?: return Result.failure(IllegalStateException("本机不支持蓝牙"))
+        if (!a.isEnabled) return Result.failure(IllegalStateException("请先开启手机蓝牙"))
+        val scanner = a.bluetoothLeScanner ?: return Result.failure(IllegalStateException("蓝牙扫描器暂不可用"))
+        stopScan()
+        synchronized(seen) { seen.clear() }
+        _devices.value = emptyList()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        return runCatching {
+            scanner.startScan(null, settings, callback)
+            _scanning.value = true
+        }
+    }
+
+    fun stopScan() {
+        if (!_scanning.value) return
+        _scanning.value = false
+        runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) }
+    }
+}
+
+@SuppressLint("MissingPermission")
+class QzxyBleController(private val context: Context) {
+    companion object {
+        val SERVICE_UUID: UUID = UUID.fromString("0000FF00-0000-1000-8000-00805F9B34FB")
+        val NOTIFY_UUID: UUID = UUID.fromString("0000FF01-0000-1000-8000-00805F9B34FB")
+        val WRITE_UUID: UUID = UUID.fromString("0000FF02-0000-1000-8000-00805F9B34FB")
+        val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        private const val CHUNK = 20
+        private const val CHUNK_GAP_MS = 20L
+        const val CMD_QUERY = 0x23
+        const val CMD_RATE = 0x21
+        const val CMD_CLOSE = 0x22
+        const val CMD_COLLECT = 0x85
+        const val CMD_WRITE_BACK = 0x86
+        private const val ACK_OK = 0x80
+        private const val ACK_ALREADY_CLOSED = 0x81
+    }
+
+    private val adapter: BluetoothAdapter? =
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private var gatt: BluetoothGatt? = null
+    private var writeChar: BluetoothGattCharacteristic? = null
+    private val incoming = Channel<Pair<Int, ByteArray>>(Channel.UNLIMITED)
+    private val rxBuf = ByteArrayOutputStream()
+    private var notifySignal: CompletableDeferred<Boolean>? = null
+    private var writeSignal: CompletableDeferred<Boolean>? = null
+    @Volatile private var ready = false
+    @Volatile private var sawNoService = false
+
+    suspend fun connect(mac: String, timeoutMs: Long = 15_000L): BleConnectOutcome {
+        val a = adapter ?: return BleConnectOutcome.Failed("本机无蓝牙适配器")
+        if (!a.isEnabled) return BleConnectOutcome.Failed("蓝牙未开启")
+        val colon = QzxyCrypto.normalizeMacColon(mac) ?: return BleConnectOutcome.Failed("设备 MAC 无效")
+        val device = runCatching { a.getRemoteDevice(colon) }.getOrNull()
+            ?: return BleConnectOutcome.Failed("无法定位蓝牙设备")
+
+        disconnect()
+        ready = false
+        sawNoService = false
+        val signal = CompletableDeferred<Boolean>()
+        notifySignal = signal
+
+        return try {
+            withTimeout(timeoutMs) {
+                gatt = device.connectGatt(context, false, callback)
+                when {
+                    signal.await() -> BleConnectOutcome.Ready
+                    sawNoService -> BleConnectOutcome.NoWaterService
+                    else -> BleConnectOutcome.Failed("蓝牙连接中断")
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            if (sawNoService) BleConnectOutcome.NoWaterService else BleConnectOutcome.Failed("蓝牙连接超时，请靠近水表重试")
+        } catch (t: Throwable) {
+            BleConnectOutcome.Failed("蓝牙连接异常：${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            notifySignal = null
+            if (sawNoService || !ready) disconnect()
+        }
+    }
+
+    fun disconnect() {
+        ready = false
+        runCatching { gatt?.disconnect() }
+        runCatching { gatt?.close() }
+        gatt = null
+        writeChar = null
+        synchronized(rxBuf) { rxBuf.reset() }
+        notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+        writeSignal?.takeIf { !it.isCompleted }?.complete(false)
+    }
+
+    suspend fun queryState(timeoutMs: Long = 8_000L): QzxyBleQueryState? {
+        val payload = sendAndAwait(CMD_QUERY, QzxyBleQueryParser.requestData(), timeoutMs = timeoutMs) ?: return null
+        return QzxyBleQueryParser.parse(payload)
+    }
+
+    suspend fun writeRate(downData: ByteArray, timeoutMs: Long = 8_000L): Boolean {
+        val p = sendAndAwait(CMD_RATE, downData, timeoutMs = timeoutMs) ?: return false
+        return p.isNotEmpty() && (p[0].toInt() and 0xFF) == ACK_OK
+    }
+
+    suspend fun closeValve(timeoutMs: Long = 8_000L): Boolean {
+        val p = sendAndAwait(CMD_CLOSE, byteArrayOf(0), timeoutMs = timeoutMs) ?: return false
+        if (p.isEmpty()) return false
+        val code = p[0].toInt() and 0xFF
+        return code == ACK_OK || code == ACK_ALREADY_CLOSED
+    }
+
+    suspend fun collectConsumeData(timeoutMs: Long = 8_000L): ByteArray? =
+        sendAndAwait(CMD_COLLECT, byteArrayOf(0), timeoutMs = timeoutMs)
+
+    suspend fun writeBack(data: ByteArray, timeoutMs: Long = 8_000L): Boolean {
+        val p = sendAndAwait(CMD_WRITE_BACK, data, timeoutMs = timeoutMs) ?: return false
+        return p.isNotEmpty() && (p[0].toInt() and 0xFF) == ACK_OK
+    }
+
+    private suspend fun sendAndAwait(
+        cmd: Int,
+        data: ByteArray,
+        replyCmd: Int = cmd,
+        timeoutMs: Long,
+    ): ByteArray? {
+        if (!ready) return null
+        while (incoming.tryReceive().isSuccess) Unit
+        if (!writeWire(QzxyBleFrame.cmdToWire(cmd, data))) return null
+        return try {
+            withTimeout(timeoutMs) {
+                while (true) {
+                    val (got, payload) = incoming.receive()
+                    if (got == replyCmd) return@withTimeout payload
+                }
+                @Suppress("UNREACHABLE_CODE") null
+            }
+        } catch (_: TimeoutCancellationException) {
+            null
+        }
+    }
+
+    private suspend fun writeWire(wire: ByteArray): Boolean {
+        val c = writeChar ?: return false
+        val g = gatt ?: return false
+        var offset = 0
+        while (offset < wire.size) {
+            val len = minOf(CHUNK, wire.size - offset)
+            val chunk = wire.copyOfRange(offset, offset + len)
+            val sig = CompletableDeferred<Boolean>()
+            writeSignal = sig
+            val accepted = runCatching { writeChunk(g, c, chunk) }.getOrDefault(false)
+            if (!accepted) {
+                writeSignal = null
+                return false
+            }
+            val ok = try {
+                withTimeout(3_000L) { sig.await() }
+            } catch (_: TimeoutCancellationException) {
+                false
+            } finally {
+                writeSignal = null
+            }
+            if (!ok) return false
+            offset += len
+            if (offset < wire.size) delay(CHUNK_GAP_MS)
+        }
+        return true
+    }
+
+    private fun writeChunk(g: BluetoothGatt, c: BluetoothGattCharacteristic, chunk: ByteArray): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeCharacteristic(c, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            c.value = chunk
+            @Suppress("DEPRECATION")
+            c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            @Suppress("DEPRECATION")
+            g.writeCharacteristic(c)
+        }
+
+    private val callback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> runCatching { g.discoverServices() }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    ready = false
+                    notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+                return
+            }
+            val svc = g.getService(SERVICE_UUID)
+            val notify = svc?.getCharacteristic(NOTIFY_UUID)
+            val write = svc?.getCharacteristic(WRITE_UUID)
+            if (svc == null || notify == null || write == null) {
+                sawNoService = true
+                notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+                return
+            }
+            writeChar = write
+            runCatching { g.setCharacteristicNotification(notify, true) }
+            val cccd = notify.getDescriptor(CCCD_UUID)
+            if (cccd == null) {
+                notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+                return
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    @Suppress("DEPRECATION")
+                    g.writeDescriptor(cccd)
+                }
+            }.onFailure {
+                notifySignal?.takeIf { !it.isCompleted }?.complete(false)
+            }
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            val ok = status == BluetoothGatt.GATT_SUCCESS
+            ready = ok
+            notifySignal?.takeIf { !it.isCompleted }?.complete(ok)
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            writeSignal?.takeIf { !it.isCompleted }?.complete(status == BluetoothGatt.GATT_SUCCESS)
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            dispatchBytes(value)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            val bytes = characteristic.value ?: return
+            dispatchBytes(bytes)
+        }
+    }
+
+    private fun dispatchBytes(bytes: ByteArray) {
+        val frames = mutableListOf<ByteArray>()
+        synchronized(rxBuf) {
+            rxBuf.write(bytes)
+            val all = rxBuf.toByteArray()
+            var start = 0
+            for (i in all.indices) {
+                if ((all[i].toInt() and 0xFF) == QzxyBleFrame.WIRE_END) {
+                    frames += all.copyOfRange(start, i + 1)
+                    start = i + 1
+                }
+            }
+            rxBuf.reset()
+            if (start < all.size) rxBuf.write(all, start, all.size - start)
+        }
+        frames.forEach { raw ->
+            val parsed = QzxyBleFrame.parseWire(raw) ?: return@forEach
+            val cmd = QzxyBleFrame.cmdOf(parsed)
+            val payload = QzxyBleFrame.payloadOf(parsed) ?: ByteArray(0)
+            incoming.trySend(cmd to payload)
+        }
+    }
+}

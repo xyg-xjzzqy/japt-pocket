@@ -1,0 +1,174 @@
+package com.japt.pocket.v2.core.network
+
+import android.os.Build
+import com.japt.pocket.v2.BuildConfig
+import okhttp3.FormBody
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 纯原生客户端 User-Agent 提供器（零 WebView / Chromium 初始化开销）。
+ */
+@Singleton
+class AppUserAgent @Inject constructor() {
+
+    private val cached: String by lazy {
+        val androidVer = runCatching { Build.VERSION.RELEASE }.getOrNull()?.takeIf { it.isNotBlank() } ?: "14"
+        "Mozilla/5.0 (Linux; Android $androidVer; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+    }
+
+    fun resolveOrFallback(): String = cached
+}
+
+internal object NetworkClientFactory {
+
+    private const val UA_DEFAULT = "okhttp/3.12.1"
+
+    private class HeaderInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            val builder = request.newBuilder()
+            if (request.header("User-Agent") == null) builder.header("User-Agent", UA_DEFAULT)
+            if (request.header("Accept") == null) builder.header("Accept", "application/json, text/plain, */*")
+            return chain.proceed(builder.build())
+        }
+    }
+
+    private class RateLimitInterceptor(private val minIntervalMs: Long) : Interceptor {
+        private val hostLocks = ConcurrentHashMap<String, Any>()
+        private val lastCallAt = ConcurrentHashMap<String, Long>()
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val host = chain.request().url.host
+            val lock = hostLocks.computeIfAbsent(host) { Any() }
+            synchronized(lock) {
+                val now = System.currentTimeMillis()
+                val last = lastCallAt[host] ?: 0L
+                val wait = minIntervalMs - (now - last)
+                if (wait > 0) {
+                    try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                }
+                lastCallAt[host] = System.currentTimeMillis()
+            }
+            return chain.proceed(chain.request())
+        }
+    }
+
+    /** 仅记录方法与路径（绝不记录 query 参数、Cookie、Authorization 或响应体）。 */
+    private class SafeLogInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            return try {
+                val response = chain.proceed(request)
+                android.util.Log.d(
+                    "japtv2",
+                    "${request.method} ${request.url.encodedPath} -> ${response.code}",
+                )
+                response
+            } catch (e: Exception) {
+                android.util.Log.w(
+                    "japtv2",
+                    "${request.method} ${request.url.encodedPath} failed: ${e.javaClass.simpleName}",
+                )
+                throw e
+            }
+        }
+    }
+
+    private class TransportRetryInterceptor(
+        private val attempts: Int,
+        private val retryPost: Boolean,
+    ) : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val original = chain.request()
+            var lastFailure: IOException? = null
+            for (attempt in 1..attempts) {
+                val req = if (attempt == 1) original else original.newBuilder().header("Connection", "close").build()
+                try {
+                    return chain.proceed(req)
+                } catch (e: IOException) {
+                    lastFailure = e
+                    val replayable = TransportFailure.isTransient(e) && when (original.method) {
+                        "GET", "HEAD" -> true
+                        else -> retryPost && original.body is FormBody
+                    }
+                    if (attempt == attempts || !replayable) throw e
+                    try {
+                        Thread.sleep(160L * attempt)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+            }
+            throw lastFailure ?: IOException("请求重试失败")
+        }
+    }
+
+    private fun baseBuilder(
+        minIntervalMs: Long = 250,
+        transportRetries: Int = 0,
+        retryPost: Boolean = false,
+    ): OkHttpClient.Builder = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .apply {
+            if (transportRetries > 0) addInterceptor(TransportRetryInterceptor(transportRetries, retryPost))
+        }
+        .addInterceptor(HeaderInterceptor())
+        .addInterceptor(RateLimitInterceptor(minIntervalMs))
+        .apply { if (BuildConfig.DEBUG) addInterceptor(SafeLogInterceptor()) }
+
+    fun casClient(): OkHttpClient =
+        baseBuilder(minIntervalMs = 100).followRedirects(false).build()
+
+    fun webClient(): OkHttpClient =
+        baseBuilder(minIntervalMs = 60, transportRetries = 2).followRedirects(true).build()
+
+    fun zfClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 60, transportRetries = 2, retryPost = false)
+            .followRedirects(true)
+            .cookieJar(jar)
+            .build()
+
+    fun zfProbeClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 60, transportRetries = 1, retryPost = false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(jar)
+            .build()
+
+    fun portalClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 60, transportRetries = 3, retryPost = true)
+            .followRedirects(true)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .cookieJar(jar)
+            .build()
+
+    fun libraryClient(jar: MemoryCookieJar): OkHttpClient {
+        val trust = SchoolPinnedTls.libraryTrustManager
+        return baseBuilder(minIntervalMs = 80, transportRetries = 3, retryPost = true)
+            .followRedirects(true)
+            .cookieJar(jar)
+            .sslSocketFactory(SchoolPinnedTls.librarySocketFactory, trust)
+            .build()
+    }
+
+    fun bpmClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 60, transportRetries = 2, retryPost = false)
+            .followRedirects(true)
+            .cookieJar(jar)
+            .build()
+}

@@ -1,0 +1,450 @@
+package com.japt.pocket.v2.feature.notice
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
+import com.japt.pocket.v2.core.designsystem.AppIcons
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.ErrorStateCard
+import com.japt.pocket.v2.core.designsystem.LoadingStateCard
+import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.notice.NoticeBlock
+import com.japt.pocket.v2.data.notice.NoticeDetail
+import com.japt.pocket.v2.data.notice.NoticeRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+
+sealed interface NoticeDetailState {
+    data object Loading : NoticeDetailState
+    data class Ready(val detail: NoticeDetail) : NoticeDetailState
+    data class Error(val message: String) : NoticeDetailState
+}
+
+@HiltViewModel
+class NoticeDetailViewModel @Inject constructor(
+    private val repo: NoticeRepository,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow<NoticeDetailState>(NoticeDetailState.Loading)
+    val state: StateFlow<NoticeDetailState> = _state.asStateFlow()
+
+    fun load(url: String) {
+        viewModelScope.launch {
+            _state.value = NoticeDetailState.Loading
+            try {
+                _state.value = NoticeDetailState.Ready(repo.fetchDetail(url))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.value = NoticeDetailState.Error(e.toUserMessage())
+            }
+        }
+    }
+
+    suspend fun loadImageBitmap(imageUrl: String): ImageBitmap? {
+        val bytes = repo.fetchImageBytes(imageUrl) ?: return null
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 2400) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NoticeDetailScreen(
+    url: String,
+    initialTitle: String,
+    onBack: () -> Unit,
+    viewModel: NoticeDetailViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var showDiag by remember { mutableStateOf(false) }
+
+    fun openExternal() {
+        runCatching { uriHandler.openUri(url) }.onFailure {
+            scope.launch { snackbar.showSnackbar("未能调起系统浏览器，已建议复制链接打开") }
+        }
+    }
+
+    LaunchedEffect(url) { viewModel.load(url) }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text("公告详情") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = ::openExternal) {
+                        Icon(AppIcons.OpenInNew, contentDescription = "在系统浏览器打开原文")
+                    }
+                    IconButton(
+                        onClick = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("notice_url", url))
+                            scope.launch { snackbar.showSnackbar("已复制公告链接") }
+                        },
+                    ) {
+                        Icon(AppIcons.ContentCopy, contentDescription = "复制公告链接")
+                    }
+                    IconButton(onClick = { viewModel.load(url) }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "重新加载")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (val s = state) {
+                NoticeDetailState.Loading -> {
+                    if (initialTitle.isNotBlank()) {
+                        Text(initialTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+                    LoadingStateCard("正在加载公告正文…")
+                }
+                is NoticeDetailState.Error -> {
+                    ErrorStateCard(
+                        title = "正文加载失败",
+                        message = s.message,
+                        primaryLabel = "重试",
+                        onPrimary = { viewModel.load(url) },
+                        secondaryLabel = "浏览器打开",
+                        onSecondary = ::openExternal,
+                    )
+                }
+                is NoticeDetailState.Ready -> {
+                    val detail = s.detail
+                    val displayTitle = if (detail.isEmpty && initialTitle.isNotBlank()) {
+                        initialTitle
+                    } else {
+                        detail.title.ifBlank { initialTitle }
+                    }
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val meta = listOf(detail.origin, detail.date).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (detail.blocks.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            Spacer(Modifier.height(14.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                detail.blocks.forEach { block ->
+                                    when (block) {
+                                        is NoticeBlock.Paragraph -> Text(
+                                            text = block.text,
+                                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
+                                        )
+                                        is NoticeBlock.Link -> OutlinedButton(
+                                            onClick = { runCatching { uriHandler.openUri(block.url) } },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(AppIcons.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(block.text)
+                                        }
+                                        is NoticeBlock.Image -> NativeInlineNoticeImage(
+                                            imageUrl = block.url,
+                                            alt = block.alt,
+                                            loadBitmap = viewModel::loadImageBitmap,
+                                        )
+                                        is NoticeBlock.Table -> NativeNoticeTable(rows = block.rows)
+                                        is NoticeBlock.Unsupported -> BentoCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        ) {
+                                            Text(block.label, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "该公告暂未提取到常规正文段落（可能是外链跳转、扫描版 PDF 或特殊网页模板），可直接用系统浏览器查看原文。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = ::openExternal,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("在系统浏览器打开原文")
+                            }
+                            if (detail.diagnostic.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showDiag = !showDiag }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (showDiag) "收起解析诊断" else "查看解析诊断",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = if (showDiag) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                AnimatedVisibility(visible = showDiag) {
+                                    Text(
+                                        text = detail.diagnostic,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeInlineNoticeImage(
+    imageUrl: String,
+    alt: String,
+    loadBitmap: suspend (String) -> ImageBitmap?,
+) {
+    var loading by remember(imageUrl) { mutableStateOf(true) }
+    var bitmap by remember(imageUrl) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(imageUrl) {
+        loading = true
+        bitmap = loadBitmap(imageUrl)
+        loading = false
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        when {
+            loading -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        "正在加载配图…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            else -> {
+                val loadedBitmap = bitmap
+                if (loadedBitmap != null) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            bitmap = loadedBitmap,
+                            contentDescription = alt.ifBlank { "公告配图" },
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 80.dp, max = 560.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                        )
+                        if (alt.isNotBlank()) {
+                            Text(
+                                text = alt,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = alt.ifBlank { "图片加载失败" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeNoticeTable(rows: List<List<String>>) {
+    val colCount = rows.maxOfOrNull { it.size } ?: return
+    if (colCount == 0) return
+    val cellMinWidth = if (colCount <= 3) 108.dp else 92.dp
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            rows.forEachIndexed { rowIdx, row ->
+                val isHeader = rowIdx == 0 && rows.size > 1
+                Row(
+                    modifier = Modifier
+                        .background(
+                            if (isHeader) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                        )
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (c in 0 until colCount) {
+                        val value = row.getOrElse(c) { "" }
+                        Text(
+                            text = value.ifBlank { "—" },
+                            style = if (isHeader) {
+                                MaterialTheme.typography.labelMedium
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
+                            fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isHeader) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier
+                                .widthIn(min = cellMinWidth, max = 220.dp)
+                                .padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+                if (rowIdx < rows.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文流量白名单：仅放行学校智慧门户（http://zhjz.japt.com.cn:14106），
+  其余所有站点（统一认证、正方教务、图书馆 OPAC、官网）一律强制 HTTPS。
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">zhjz.japt.com.cn</domain>
+    </domain-config>
+</network-security-config>
