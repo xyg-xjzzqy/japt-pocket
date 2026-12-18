@@ -118,7 +118,7 @@ object SchoolConfig {
     const val UPDATE_GITHUB_REPO = "xyg-xjzzqy/japt-pocket"
     const val UPDATE_GITHUB_MIRROR_PREFIX = "https://gh-proxy.com/"
     const val UPDATE_CLOUD_DRIVE_NAME = "蓝奏云网盘"
-    const val UPDATE_CLOUD_DRIVE_URL = "https://wwbxo.lanzoue.com/i0NQS4k6v5uh"
+    const val UPDATE_CLOUD_DRIVE_URL = "https://wwbxo.lanzoue.com/b01jtn56yj"
     const val UPDATE_CLOUD_DRIVE_CODE = "jz"
 
     val bpmConfigured: Boolean get() = BPM_LEAVE_PROCESS_ID.isNotBlank()
