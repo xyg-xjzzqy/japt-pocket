@@ -41,6 +41,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.countdown.CountdownRepository
@@ -138,7 +139,7 @@ fun ToolsScreen(
                     ToolEntry(
                         title = "校历、选课与学籍",
                         subtitle = "官方教学周历、本期选课清单与评教状态",
-                        icon = AppIcons.CalendarMonth,
+                        icon = AppIcons.CalendarMonthFilled,
                         tint = Color(0xFF7C3AED),
                         destination = AppDestination.Academic,
                     ),
@@ -262,18 +263,23 @@ fun ToolsScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(bottom = padding.calculateBottomPadding()),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(
+                start = AppSpacing.ScreenHorizontal,
+                end = AppSpacing.ScreenHorizontal,
+                top = AppSpacing.PageTop,
+                bottom = AppSpacing.PageBottom,
+            ),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             item(key = "hyper_header") {
                 HyperPageHeader(
                     title = "工具",
-                    subtitle = "全部纯原生直连，按学业与生活清爽归类",
+                    subtitle = "按学业与校园生活清爽归类",
                 )
             }
             sections.forEach { section ->
                 item(key = "sec_${section.title}") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                         Text(
                             text = section.title,
                             style = MaterialTheme.typography.labelLarge,

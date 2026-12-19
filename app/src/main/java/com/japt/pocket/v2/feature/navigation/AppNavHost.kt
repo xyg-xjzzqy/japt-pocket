@@ -17,11 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -95,10 +90,10 @@ enum class TopLevelTab(
     val label: String,
     val iconProvider: (Boolean) -> ImageVector,
 ) {
-    HOME(AppDestination.Home, "今日", { selected -> if (selected) Icons.Filled.Home else Icons.Outlined.Home }),
+    HOME(AppDestination.Home, "今日", { selected -> if (selected) AppIcons.HomeFilled else AppIcons.HomeOutlined }),
     SCHEDULE(AppDestination.Schedule, "课表", { selected -> if (selected) AppIcons.CalendarMonthFilled else AppIcons.CalendarMonth }),
     TOOLS(AppDestination.Tools, "工具", { selected -> if (selected) AppIcons.GridFilled else AppIcons.GridOutlined }),
-    ME(AppDestination.Me, "我的", { selected -> if (selected) Icons.Filled.Person else Icons.Outlined.Person }),
+    ME(AppDestination.Me, "我的", { selected -> if (selected) AppIcons.PersonFilled else AppIcons.PersonOutline }),
 }
 
 @Composable

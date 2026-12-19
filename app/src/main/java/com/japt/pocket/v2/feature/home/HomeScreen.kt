@@ -6,9 +6,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,8 +23,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,8 +61,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
+import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.countdown.CampusCountdown
@@ -134,32 +138,36 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(
+                    start = AppSpacing.ScreenHorizontal,
+                    end = AppSpacing.ScreenHorizontal,
+                    top = AppSpacing.PageTop,
+                    bottom = AppSpacing.PageBottom,
+                ),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
             ) {
-                // 1. 轻盈顶栏：日期 + 教学周 + 极简天气 + 消息待办铃铛（支持页面下拉刷新）
+                // 1. 轻盈顶栏：问候 + 日期 + 天气胶囊 + 消息待办铃铛
                 item(key = "header") {
                     MinimalTodayHeader(
                         state = state,
-                        onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
                         onOpenMessages = { onOpenDestination(AppDestination.MessageCenter) },
                         onInspectWeather = { inspectingWeather = it },
                     )
                 }
 
-                // 2. 极简未连接单行提示条（等待本地密钥就绪后再显示，避免冷启动首帧闪跳）
-                if (state.authReady && (!state.casConnected || !state.zfConnected || state.requiresCasLogin)) {
-                    item(key = "auth_banner") {
-                        MinimalAuthBar(
-                            casConnected = state.casConnected && !state.requiresCasLogin,
-                            zfConnected = state.zfConnected,
-                            requiresRelogin = state.requiresCasLogin,
+                // 2. KernelSU 风格顶部 Hero 状态大卡片：集中展示账号健康度、学籍身份与三端连接状态
+                if (state.authReady) {
+                    item(key = "hero_status") {
+                        CampusHeroStatusCard(
+                            state = state,
+                            onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
                             onOpenLogin = onOpenLogin,
+                            onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
                         )
                     }
                 }
 
-                // 3. 主视觉重心：实时课表动态焦点胶囊（内部局部计时，不触发整页重组）
+                // 3. 清爽白底左强调条课程焦点卡（不与顶部状态卡抢主色调）
                 item(key = "class_focus") {
                     LiveClassHeroCard(
                         focus = state.courseFocus,
@@ -181,7 +189,7 @@ fun HomeScreen(
                     }
                 }
 
-                // 5. 三栏紧凑指标带（单卡细竖线隔开：校园卡 / 借阅 / 今日课时）
+                // 5. 校园概览三栏统计卡片（带卡片标题栏与每项顶部图标标签）
                 item(key = "metrics_strip") {
                     CampusMetricsStrip(
                         balance = state.effectiveCardBalance,
@@ -189,6 +197,7 @@ fun HomeScreen(
                         borrowed = state.overview.borrowedBooks,
                         todayClassCount = state.courseFocus.totalTodayCount,
                         remainingClassCount = state.courseFocus.remainingCount,
+                        updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
                         onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
                         onOpenLibrary = { onOpenDestination(AppDestination.Library) },
                         onOpenSchedule = onOpenSchedule,
@@ -287,7 +296,6 @@ fun HomeScreen(
 @Composable
 private fun MinimalTodayHeader(
     state: HomeUiState,
-    onOpenAcademic: () -> Unit,
     onOpenMessages: () -> Unit,
     onInspectWeather: (PortalWeather) -> Unit,
 ) {
@@ -295,62 +303,29 @@ private fun MinimalTodayHeader(
     val dateText = remember(today) {
         today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE))
     }
-    val weekNum = state.zfCalendar?.currentWeek()?.takeIf { it > 0 }
-        ?: state.overview.academicCalendar?.week?.takeIf { it > 0 }
-        ?: state.courseFocus.localWeek.takeIf { it > 0 }
-    val totalWeeks = state.zfCalendar?.totalWeeks?.takeIf { it > 0 }
-        ?: state.overview.academicCalendar?.totalWeeks?.takeIf { it > 0 }
-        ?: state.courseFocus.totalWeeks
-    val userName = state.zfProfile?.name?.takeIf { it.isNotBlank() }
-        ?: state.overview.profile?.displayName?.takeIf { it.isNotBlank() && it != "同学" }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = if (userName != null) "${greetingOfNow()}，$userName" else greetingOfNow(),
-                    fontSize = 27.sp,
-                    lineHeight = 33.sp,
-                    letterSpacing = (-0.4).sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = greetingOfNow(),
+                fontSize = 27.sp,
+                lineHeight = 33.sp,
+                letterSpacing = (-0.4).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = dateText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (weekNum != null) {
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "第 $weekNum/$totalWeeks 周",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onOpenAcademic)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
-            }
+            Text(
+                text = dateText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Row(
@@ -367,7 +342,7 @@ private fun MinimalTodayHeader(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -403,7 +378,7 @@ private fun WeatherMiniPill(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -422,56 +397,233 @@ private fun WeatherMiniPill(
     }
 }
 
+/**
+ * 参考 KernelSU 主页顶部 Hero 状态卡片：
+ * 柔和 Material 3 色调大圆角容器，一眼传达账号健康态、核心学籍身份与三端连接概况。
+ */
 @Composable
-private fun MinimalAuthBar(
-    casConnected: Boolean,
-    zfConnected: Boolean,
-    requiresRelogin: Boolean,
+private fun CampusHeroStatusCard(
+    state: HomeUiState,
+    onOpenAcademic: () -> Unit,
     onOpenLogin: (AuthKind) -> Unit,
+    onOpenCampusCard: () -> Unit,
 ) {
-    val target = if (!casConnected) AuthKind.CAS else AuthKind.ZF
-    val text = when {
-        requiresRelogin -> "统一认证需要输入验证码续签，账密已自动预填"
-        !casConnected && !zfConnected -> "一键连接校园账号，开启课表、成绩与一卡通自动保活"
-        !casConnected -> "连接统一认证，解锁一卡通、图书馆与学生请假"
-        else -> "连接正方教务，解锁课表、成绩与空教室"
+    val casOk = state.casConnected && !state.requiresCasLogin
+    val zfOk = state.zfConnected
+    val cardOk = state.wanxiaoCardConnected
+    val connectedCount = listOf(casOk, zfOk, cardOk).count { it }
+    val coreHealthy = casOk && zfOk
+
+    val containerColor = when {
+        state.requiresCasLogin -> MaterialTheme.colorScheme.errorContainer
+        coreHealthy -> MaterialTheme.colorScheme.primaryContainer
+        connectedCount > 0 -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
+    val contentColor = when {
+        state.requiresCasLogin -> MaterialTheme.colorScheme.onErrorContainer
+        coreHealthy -> MaterialTheme.colorScheme.onPrimaryContainer
+        connectedCount > 0 -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val badgeContainer = when {
+        state.requiresCasLogin -> MaterialTheme.colorScheme.error
+        coreHealthy -> MaterialTheme.colorScheme.primary
+        connectedCount > 0 -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val badgeTint = when {
+        state.requiresCasLogin -> MaterialTheme.colorScheme.onError
+        coreHealthy -> MaterialTheme.colorScheme.onPrimary
+        connectedCount > 0 -> MaterialTheme.colorScheme.onSecondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val statusIcon = when {
+        state.requiresCasLogin -> Icons.Rounded.Warning
+        coreHealthy -> Icons.Rounded.CheckCircle
+        connectedCount > 0 -> AppIcons.Shield
+        else -> AppIcons.School
+    }
+    val statusTitle = when {
+        state.requiresCasLogin -> "统一认证待续签"
+        coreHealthy && cardOk -> "校园服务正常"
+        coreHealthy -> "主服务运行正常"
+        connectedCount > 0 -> "已连接 $connectedCount/3 项服务"
+        else -> "未连接校园账号"
+    }
+
+    val prof = state.zfProfile
+    val userName = prof?.name?.takeIf { it.isNotBlank() }
+        ?: state.overview.profile?.displayName?.takeIf { it.isNotBlank() && it != "同学" }
+    val studentId = prof?.studentId?.takeIf { it.isNotBlank() }
+        ?: state.overview.profile?.userId?.takeIf { it.isNotBlank() }
+    val weekNum = state.zfCalendar?.currentWeek()?.takeIf { it > 0 }
+        ?: state.overview.academicCalendar?.week?.takeIf { it > 0 }
+        ?: state.courseFocus.localWeek.takeIf { it > 0 }
+    val totalWeeks = state.zfCalendar?.totalWeeks?.takeIf { it > 0 }
+        ?: state.overview.academicCalendar?.totalWeeks?.takeIf { it > 0 }
+        ?: state.courseFocus.totalWeeks
+
+    val primaryLine = listOfNotNull(userName, studentId).joinToString(" · ").ifBlank {
+        when {
+            state.requiresCasLogin -> "账密已预填，点击输入验证码完成续签"
+            !casOk && !zfOk -> "点击一键连接统一认证与正方教务"
+            !casOk -> "尚缺统一认证，点击补连解锁完整服务"
+            !zfOk -> "尚缺正方教务，点击补连同步课表成绩"
+            else -> "学籍与校园数据已就绪"
+        }
+    }
+    val secondaryLine = buildList {
+        prof?.college?.takeIf { it.isNotBlank() }?.let(::add)
+        prof?.major?.takeIf { it.isNotBlank() }?.let(::add)
+        if (weekNum != null) add("第 $weekNum/$totalWeeks 周")
+    }.joinToString(" · ")
+
+    val heroAction: () -> Unit = {
+        when {
+            state.requiresCasLogin || !casOk -> onOpenLogin(AuthKind.CAS)
+            !zfOk -> onOpenLogin(AuthKind.ZF)
+            else -> onOpenAcademic()
+        }
+    }
+
+    val interaction = remember { MutableInteractionSource() }
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (requiresRelogin) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
-        } else {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-        },
-        contentColor = if (requiresRelogin) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        },
+        onClick = heroAction,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = containerColor,
+        contentColor = contentColor,
+        interactionSource = interaction,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable { onOpenLogin(target) },
+            .hyperSpringPress(interaction),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppSpacing.HeroPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = badgeContainer,
+                    contentColor = badgeTint,
+                    modifier = Modifier.size(46.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = statusTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = primaryLine,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = contentColor.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (secondaryLine.isNotBlank()) {
+                        Text(
+                            text = secondaryLine,
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = contentColor.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = AppIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = contentColor.copy(alpha = 0.65f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            // 底部三端状态指示胶囊（点击缺项直达对应连接页）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HeroServiceChip(
+                    label = "统一认证",
+                    connected = casOk,
+                    contentColor = contentColor,
+                    onClick = { if (!casOk) onOpenLogin(AuthKind.CAS) else onOpenAcademic() },
+                    modifier = Modifier.weight(1f),
+                )
+                HeroServiceChip(
+                    label = "正方教务",
+                    connected = zfOk,
+                    contentColor = contentColor,
+                    onClick = { if (!zfOk) onOpenLogin(AuthKind.ZF) else onOpenAcademic() },
+                    modifier = Modifier.weight(1f),
+                )
+                HeroServiceChip(
+                    label = "校园卡",
+                    connected = cardOk,
+                    contentColor = contentColor,
+                    onClick = onOpenCampusCard,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroServiceChip(
+    label: String,
+    connected: Boolean,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (connected) 0.56f else 0.28f),
+        contentColor = if (connected) MaterialTheme.colorScheme.onSurface else contentColor.copy(alpha = 0.72f),
+        modifier = modifier,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (connected) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.35f),
+                    ),
             )
+            Spacer(Modifier.width(5.dp))
             Text(
-                text = if (requiresRelogin) "去续签" else "去连接",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -501,13 +653,6 @@ private fun LiveClassHeroCard(
     val ongoing = agenda.ongoing
     val next = agenda.next
     val featured = ongoing ?: next
-
-    val primaryBg = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.84f),
-        ),
-    )
 
     if (featured != null) {
         val progress = remember(ongoing, now) {
@@ -546,99 +691,110 @@ private fun LiveClassHeroCard(
 
         val heroInteraction = remember { MutableInteractionSource() }
         Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .fillMaxWidth()
                 .hyperSpringPress(heroInteraction)
-                .clip(MaterialTheme.shapes.extraLarge)
+                .clip(MaterialTheme.shapes.large)
                 .clickable(interactionSource = heroInteraction, indication = null, onClick = onOpenSchedule),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(primaryBg)
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .height(IntrinsicSize.Min)
+                    .padding(AppSpacing.CardPadding),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (ongoing != null) {
-                        LivePulseDot(color = MaterialTheme.colorScheme.onPrimary, size = 7.dp)
-                    } else {
-                        Icon(
-                            AppIcons.Schedule,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (ongoing != null) {
+                            LivePulseDot(color = MaterialTheme.colorScheme.primary, size = 6.dp)
+                        } else {
+                            Icon(
+                                AppIcons.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "第 ${featured.sectionRangeLabel()} 节",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+
+                    Spacer(Modifier.height(6.dp))
+
                     Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelLarge.tabular(),
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f),
-                        modifier = Modifier.weight(1f),
+                        text = featured.course.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    val meta = listOf(
+                        featured.timeRangeText(),
+                        featured.course.room.ifBlank { "地点待定" },
+                        featured.course.teacher,
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
-                        text = "第 ${featured.sectionRangeLabel()} 节",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f),
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                }
 
-                Spacer(Modifier.height(10.dp))
-
-                Text(
-                    text = featured.course.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                val meta = listOf(
-                    featured.timeRangeText(),
-                    featured.course.room.ifBlank { "地点待定" },
-                    featured.course.teacher,
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.bodyMedium.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                if (ongoing != null && progress > 0f) {
-                    Spacer(Modifier.height(14.dp))
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0.03f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f),
-                        strokeCap = StrokeCap.Round,
-                    )
+                    if (ongoing != null && progress > 0f) {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0.03f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            strokeCap = StrokeCap.Round,
+                        )
+                    }
                 }
             }
         }
     } else {
-        // 今日无剩余课或未同步课表：澎湃无描边纯白大圆角卡
+        // 今日无剩余课或未同步课表：澎湃无描边纯白卡片
         val emptyInteraction = remember { MutableInteractionSource() }
         Surface(
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier
                 .fillMaxWidth()
                 .hyperSpringPress(emptyInteraction)
-                .clip(MaterialTheme.shapes.extraLarge)
+                .clip(MaterialTheme.shapes.large)
                 .clickable(
                     interactionSource = emptyInteraction,
                     indication = null,
@@ -648,17 +804,17 @@ private fun LiveClassHeroCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .padding(AppSpacing.CardPadding),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            !focus.hasAnyCourseInSemester -> if (zfConnected) "同步你的本学期课表" else "连接账号查看今日课程"
+                            !focus.hasAnyCourseInSemester -> if (zfConnected) "同步你的本学期课表" else "连接教务查看今日课程"
                             focus.totalTodayCount > 0 -> "今日课程已全部结束"
                             else -> "今天没有安排课程"
                         },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(4.dp))
@@ -777,6 +933,7 @@ private fun CampusMetricsStrip(
     borrowed: Int?,
     todayClassCount: Int,
     remainingClassCount: Int,
+    updatedAtMillis: Long,
     onOpenCard: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenSchedule: () -> Unit,
@@ -786,51 +943,74 @@ private fun CampusMetricsStrip(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MetricColumn(
-                label = if (isWanxiaoBalance) "校园卡余额" else "一卡通余额",
-                value = balance?.let { "¥%.2f".format(it) } ?: "—",
-                accent = MaterialTheme.colorScheme.primary,
-                onClick = onOpenCard,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier = Modifier
-                    .width(0.75.dp)
-                    .height(28.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            )
-            MetricColumn(
-                label = "在借图书",
-                value = borrowed?.let { "$it 本" } ?: "—",
-                accent = MaterialTheme.colorScheme.onSurface,
-                onClick = onOpenLibrary,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier = Modifier
-                    .width(0.75.dp)
-                    .height(28.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            )
-            MetricColumn(
-                label = if (todayClassCount > 0) "今日剩余" else "今日课程",
-                value = if (todayClassCount > 0) "$remainingClassCount/$todayClassCount 节" else "0 节",
-                accent = MaterialTheme.colorScheme.onSurface,
-                onClick = onOpenSchedule,
-                modifier = Modifier.weight(1f),
-            )
+        Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "校园概览",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (updatedAtMillis > 0L) {
+                    Text(
+                        text = RelativeTime.formatAge(updatedAtMillis),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MetricColumn(
+                    icon = AppIcons.CreditCard,
+                    label = if (isWanxiaoBalance) "校园卡余额" else "一卡通余额",
+                    value = balance?.let { "¥%.2f".format(it) } ?: "—",
+                    accent = MaterialTheme.colorScheme.primary,
+                    onClick = onOpenCard,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .height(34.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                )
+                MetricColumn(
+                    icon = AppIcons.MenuBook,
+                    label = "在借图书",
+                    value = borrowed?.let { "$it 本" } ?: "—",
+                    accent = MaterialTheme.colorScheme.onSurface,
+                    onClick = onOpenLibrary,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .height(34.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                )
+                MetricColumn(
+                    icon = AppIcons.CalendarMonthFilled,
+                    label = if (todayClassCount > 0) "今日剩余" else "今日课程",
+                    value = if (todayClassCount > 0) "$remainingClassCount/$todayClassCount 节" else "0 节",
+                    accent = MaterialTheme.colorScheme.onSurface,
+                    onClick = onOpenSchedule,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun MetricColumn(
+    icon: ImageVector,
     label: String,
     value: String,
     accent: Color,
@@ -841,9 +1021,28 @@ private fun MetricColumn(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium.tabular(),
@@ -851,13 +1050,6 @@ private fun MetricColumn(
             color = accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
         )
     }
 }

@@ -175,7 +175,7 @@ fun ScheduleScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val weekBtnInteraction = remember { MutableInteractionSource() }
@@ -740,18 +740,18 @@ private fun WeekGridView(
                             } else {
                                 MaterialTheme.colorScheme.primary
                             }
-                            val fillAlpha = (if (isDark) 0.22f else 0.12f) *
+                            val fillAlpha = (if (isDark) 0.26f else 0.18f) *
                                 state.prefs.blockAlpha.coerceIn(0.45f, 1.0f)
                             val bgColor = accent.copy(alpha = fillAlpha)
                             val titleColor = if (isDark) {
-                                lerp(accent, Color.White, 0.62f)
+                                lerp(accent, Color.White, 0.72f)
                             } else {
-                                lerp(accent, Color(0xFF101828), 0.48f)
+                                lerp(accent, Color(0xFF0F172A), 0.52f)
                             }
                             val roomColor = if (isDark) {
-                                lerp(accent, Color.White, 0.44f).copy(alpha = 0.86f)
+                                lerp(accent, Color.White, 0.54f).copy(alpha = 0.88f)
                             } else {
-                                lerp(accent, Color(0xFF344054), 0.36f).copy(alpha = 0.82f)
+                                lerp(accent, Color(0xFF334155), 0.42f).copy(alpha = 0.86f)
                             }
 
                             val isLive = state.prefs.liveOutlineEnabled &&
@@ -761,10 +761,12 @@ private fun WeekGridView(
                             val border = when {
                                 isLive -> BorderStroke(1.5.dp, accent)
                                 state.prefs.blockBorder == BlockBorder.SOLID ->
-                                    BorderStroke(0.75.dp, accent.copy(alpha = 0.34f))
+                                    BorderStroke(1.dp, accent.copy(alpha = 0.48f))
+                                state.prefs.blockBorder == BlockBorder.NONE ->
+                                    BorderStroke(0.75.dp, accent.copy(alpha = if (isDark) 0.38f else 0.24f))
                                 else -> null
                             }
-                            val dashColor = accent.copy(alpha = 0.4f)
+                            val dashColor = accent.copy(alpha = 0.48f)
                             val cornerDp = state.prefs.gridRoundness.coerceAtLeast(8).dp
                             val blockInteraction = remember { MutableInteractionSource() }
 
@@ -800,44 +802,32 @@ private fun WeekGridView(
                                 interactionSource = blockInteraction,
                                 onClick = { onClickCourse(block.session.course) },
                             ) {
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    // 澎湃日历标志性 3dp 圆角柔彩左色条
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(start = 2.5.dp, top = 5.dp, bottom = 5.dp)
-                                            .width(3.dp)
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(accent.copy(alpha = if (isDark) 0.92f else 0.88f)),
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 5.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = block.session.course.name,
+                                        fontSize = state.prefs.courseFontSp.sp,
+                                        lineHeight = (state.prefs.courseFontSp + 3f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = titleColor,
+                                        maxLines = if (block.rowSpan >= 2) 3 else 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .padding(start = 4.dp, end = 3.5.dp, top = 4.dp, bottom = 4.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
+                                    if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
+                                        block.session.course.room.isNotBlank()
                                     ) {
                                         Text(
-                                            text = block.session.course.name,
-                                            fontSize = state.prefs.courseFontSp.sp,
-                                            lineHeight = (state.prefs.courseFontSp + 2.5f).sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = titleColor,
-                                            maxLines = if (block.rowSpan >= 2) 3 else 2,
+                                            text = block.session.course.room,
+                                            fontSize = state.prefs.roomFontSp.sp,
+                                            lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
+                                            color = roomColor,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
-                                            block.session.course.room.isNotBlank()
-                                        ) {
-                                            Text(
-                                                text = "@${block.session.course.room}",
-                                                fontSize = state.prefs.roomFontSp.sp,
-                                                lineHeight = (state.prefs.roomFontSp + 2f).sp,
-                                                color = roomColor,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
                                     }
                                 }
                             }

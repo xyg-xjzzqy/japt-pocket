@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import kotlinx.coroutines.launch
 
@@ -122,8 +123,13 @@ fun AboutScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(
+                    start = AppSpacing.ScreenHorizontal,
+                    end = AppSpacing.ScreenHorizontal,
+                    top = AppSpacing.PageTop,
+                    bottom = AppSpacing.PageBottom,
+                ),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             // ① 名称与版本号
             Surface(

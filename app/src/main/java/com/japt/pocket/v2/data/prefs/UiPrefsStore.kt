@@ -103,23 +103,23 @@ data class UiPrefs(
 
     val cellHeightDp: Int
         get() = when (density) {
-            GridDensity.COMPACT -> 48
-            GridDensity.STANDARD -> 56
-            GridDensity.COMFORTABLE -> 64
+            GridDensity.COMPACT -> 50
+            GridDensity.STANDARD -> 60
+            GridDensity.COMFORTABLE -> 68
         }
 
     val courseFontSp: Float
         get() = when (density) {
-            GridDensity.COMPACT -> 9.5f
-            GridDensity.STANDARD -> 11f
-            GridDensity.COMFORTABLE -> 12.5f
+            GridDensity.COMPACT -> 10f
+            GridDensity.STANDARD -> 11.5f
+            GridDensity.COMFORTABLE -> 13f
         }
 
     val roomFontSp: Float
         get() = when (density) {
-            GridDensity.COMPACT -> 8f
-            GridDensity.STANDARD -> 9f
-            GridDensity.COMFORTABLE -> 10f
+            GridDensity.COMPACT -> 8.5f
+            GridDensity.STANDARD -> 9.5f
+            GridDensity.COMFORTABLE -> 10.5f
         }
 }
 

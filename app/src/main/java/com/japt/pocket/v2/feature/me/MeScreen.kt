@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
 import com.japt.pocket.v2.core.designsystem.RelativeTime
@@ -88,8 +89,13 @@ fun MeScreen(
                 .statusBarsPadding()
                 .padding(bottom = padding.calculateBottomPadding())
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(
+                    start = AppSpacing.ScreenHorizontal,
+                    end = AppSpacing.ScreenHorizontal,
+                    top = AppSpacing.PageTop,
+                    bottom = AppSpacing.PageBottom,
+                ),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             HyperPageHeader(
                 title = "我的",
@@ -242,7 +248,7 @@ fun MeScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(4.dp))
         }
     }
 

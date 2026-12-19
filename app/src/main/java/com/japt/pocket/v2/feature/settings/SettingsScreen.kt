@@ -61,6 +61,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.core.designsystem.StatusPill
@@ -128,8 +129,13 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(
+                    start = AppSpacing.ScreenHorizontal,
+                    end = AppSpacing.ScreenHorizontal,
+                    top = AppSpacing.PageTop,
+                    bottom = AppSpacing.PageBottom,
+                ),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             // ── 1. 外观与启动习惯 ────────────────────────────────────────────────
             SettingsSectionLabel("外观与启动习惯")
@@ -244,7 +250,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(
-                        AppIcons.CalendarMonth,
+                        AppIcons.CalendarMonthFilled,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp),
@@ -506,11 +512,11 @@ private fun SoftwareUpdateCard(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("检查中…")
+                    Text("检查中…", maxLines = 1, softWrap = false)
                 } else {
                     Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("GitHub 更新")
+                    Text("GitHub 更新", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -520,7 +526,7 @@ private fun SoftwareUpdateCard(
             ) {
                 Icon(AppIcons.Cloud, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("网盘更新")
+                Text("网盘更新", maxLines = 1, softWrap = false)
             }
         }
 
@@ -581,11 +587,17 @@ private fun SoftwareUpdateCard(
                             },
                         )
                         Spacer(Modifier.weight(1f))
-                        if (release.publishedDate.isNotBlank()) {
+                        val metaText = listOfNotNull(
+                            release.publishedDate.takeIf { it.isNotBlank() },
+                            release.apkSizeBytes.takeIf { it > 0L }?.let { AppUpdateProtocol.formatByteSize(it) },
+                        ).joinToString(" · ")
+                        if (metaText.isNotBlank()) {
                             Text(
-                                text = release.publishedDate,
+                                text = metaText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -607,16 +619,15 @@ private fun SoftwareUpdateCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (release.hasApkAsset) {
-                                    val sizeHint = if (release.apkSizeBytes > 0L) {
-                                        " (${AppUpdateProtocol.formatByteSize(release.apkSizeBytes)})"
-                                    } else {
-                                        ""
-                                    }
                                     Button(
                                         onClick = { onDownloadApk(release) },
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text(if (result.hasNewVersion) "立即下载$sizeHint" else "重新下载$sizeHint")
+                                        Text(
+                                            text = if (result.hasNewVersion) "下载更新" else "重新下载",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
                                     }
                                 }
                                 if (release.htmlUrl.isNotBlank()) {
@@ -626,7 +637,7 @@ private fun SoftwareUpdateCard(
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("浏览器")
+                                        Text("浏览器", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -679,10 +690,10 @@ private fun SoftwareUpdateCard(
                                     onClick = { onInstallApk(dl.filePath) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("立即安装更新")
+                                    Text("立即安装", maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(onClick = { onDownloadApk(release) }) {
-                                    Text("重新下载")
+                                    Text("重新下载", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -701,10 +712,10 @@ private fun SoftwareUpdateCard(
                                     onClick = { onDownloadApk(release) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("重试下载")
+                                    Text("重试下载", maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(onClick = onOpenCloudDrive) {
-                                    Text("改用网盘")
+                                    Text("改用网盘", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

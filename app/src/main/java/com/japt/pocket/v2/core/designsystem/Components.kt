@@ -131,7 +131,7 @@ fun HyperPageHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 6.dp),
+            .padding(top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -198,7 +198,7 @@ fun BentoCard(
             interactionSource = interactionSource,
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(AppSpacing.CardPadding),
                 content = content,
             )
         }
@@ -210,7 +210,7 @@ fun BentoCard(
             border = border,
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(AppSpacing.CardPadding),
                 content = content,
             )
         }

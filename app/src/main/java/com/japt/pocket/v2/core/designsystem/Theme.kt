@@ -26,6 +26,18 @@ val JaptShapes = Shapes(
     extraLarge = RoundedCornerShape(26.dp),
 )
 
+/** 全局统一留白与间距规范，确保各页面呼吸感一致。 */
+object AppSpacing {
+    val ScreenHorizontal = 16.dp
+    val PageTop = 8.dp
+    val PageBottom = 24.dp
+    val SectionGap = 16.dp
+    val ItemGap = 12.dp
+    val SectionLabelGap = 8.dp
+    val CardPadding = 16.dp
+    val HeroPadding = 20.dp
+}
+
 private val BaseTypography = Typography()
 
 val JaptTypography = Typography(

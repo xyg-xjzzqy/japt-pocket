@@ -337,17 +337,20 @@ object WeeksSpec {
 }
 
 object CoursePalette {
+    // 12 种色环均匀分布的高区分度明快色，避免相邻课程撞色发灰
     val PRESETS: List<Int> = listOf(
-        0xFF3F68B5.toInt(),
-        0xFF2B8278.toInt(),
-        0xFF6B53A8.toInt(),
-        0xFFC86D2E.toInt(),
-        0xFF3C8A4B.toInt(),
-        0xFFB54A6A.toInt(),
-        0xFF2E7DA6.toInt(),
-        0xFF8C6239.toInt(),
-        0xFF56689E.toInt(),
-        0xFF4D8A6B.toInt(),
+        0xFF2563EB.toInt(), // 钴蓝
+        0xFFEA580C.toInt(), // 珊瑚橙
+        0xFF059669.toInt(), // 翡翠绿
+        0xFF7C3AED.toInt(), // 紫罗兰
+        0xFFE11D48.toInt(), // 玫红
+        0xFF0891B2.toInt(), // 湖青
+        0xFFD97706.toInt(), // 琥珀金
+        0xFF4F46E5.toInt(), // 靛蓝
+        0xFFC026D3.toInt(), // 品红
+        0xFF16A34A.toInt(), // 碧绿
+        0xFF0284C7.toInt(), // 天蓝
+        0xFFB45309.toInt(), // 陶土棕
     )
 
     fun colorArgbFor(course: Course): Int {
