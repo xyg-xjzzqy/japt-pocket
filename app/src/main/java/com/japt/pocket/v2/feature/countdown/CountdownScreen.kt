@@ -23,12 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -36,7 +30,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -65,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.countdown.CampusCountdown
@@ -129,7 +123,7 @@ fun CountdownScreen(
                 title = { Text("考试与 DDL 倒计时") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -140,7 +134,7 @@ fun CountdownScreen(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "添加倒计时")
+                MorphIcon(AppIcons.Add, contentDescription = "添加倒计时")
             }
         },
     ) { padding ->
@@ -172,7 +166,7 @@ fun CountdownScreen(
                                     showCreate = true
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    MorphIcon(AppIcons.Add, contentDescription = null, size = 16.dp)
                                 },
                                 label = { Text(preset.title) },
                             )
@@ -388,10 +382,10 @@ private fun CountdownItemCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.LocationOn,
+                        MorphIcon(
+                            AppIcons.LocationOn,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp),
+                            size = 14.dp,
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
@@ -415,11 +409,12 @@ private fun CountdownItemCard(
             }
 
             IconButton(onClick = onTogglePin, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Star,
+                MorphIcon(
+                    icon = AppIcons.Star,
                     contentDescription = if (item.pinned) "取消置顶" else "置顶到首页",
                     tint = if (item.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.size(20.dp),
+                    size = 20.dp,
+                    active = item.pinned,
                 )
             }
         }
@@ -495,7 +490,7 @@ private fun CountdownEditorSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(AppIcons.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 18.dp, tint = MaterialTheme.colorScheme.primary)
                         Text(date, style = MaterialTheme.typography.bodyMedium.tabular())
                     }
                 }
@@ -531,7 +526,7 @@ private fun CountdownEditorSheet(
             ) {
                 if (onDelete != null) {
                     OutlinedButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        MorphIcon(AppIcons.Delete, contentDescription = null, size = 18.dp)
                         Spacer(Modifier.width(4.dp))
                         Text("删除")
                     }

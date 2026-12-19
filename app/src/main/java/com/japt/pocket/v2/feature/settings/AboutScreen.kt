@@ -18,11 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -44,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import kotlinx.coroutines.launch
 
@@ -109,7 +107,7 @@ fun AboutScreen(
                 title = { Text("关于", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -140,18 +138,18 @@ fun AboutScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp),
+                        .padding(AppSpacing.HeroPadding),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(50.dp),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(AppIcons.School, contentDescription = null, modifier = Modifier.size(26.dp))
+                            MorphIcon(AppIcons.School, contentDescription = null, size = 24.dp, active = true, drawOnEnter = true)
                         }
                     }
                     Column {
@@ -181,14 +179,14 @@ fun AboutScreen(
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(AppSpacing.CardPadding),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TECH_STACK_TAGS.forEach { tag ->
                         StatusPill(
                             text = tag,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -211,8 +209,8 @@ fun AboutScreen(
                                 .clip(
                                     when {
                                         OPEN_SOURCE_ITEMS.size == 1 -> MaterialTheme.shapes.large
-                                        idx == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                                        idx == OPEN_SOURCE_ITEMS.lastIndex -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                                        idx == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                        idx == OPEN_SOURCE_ITEMS.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
                                         else -> RoundedCornerShape(0.dp)
                                     },
                                 )
@@ -232,11 +230,11 @@ fun AboutScreen(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Icon(
-                                imageVector = AppIcons.OpenInNew,
+                            MorphIcon(
+                                icon = AppIcons.OpenInNew,
                                 contentDescription = "打开主页",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp),
+                                size = 17.dp,
                             )
                         }
                         if (idx != OPEN_SOURCE_ITEMS.lastIndex) {

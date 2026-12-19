@@ -18,12 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +38,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.domain.schedule.Course
 import com.japt.pocket.v2.domain.schedule.CoursePalette
 import com.japt.pocket.v2.domain.schedule.WeeksSpec
@@ -181,7 +180,7 @@ fun CourseEditSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (colorArgb == argb) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.Check, contentDescription = null, tint = Color.White, size = 18.dp)
                         }
                     }
                 }

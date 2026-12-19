@@ -19,15 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -62,11 +57,13 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.error.AppError
@@ -280,10 +277,10 @@ fun ServiceHallScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("办事大厅与离校登记", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("办事大厅", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -301,9 +298,9 @@ fun ServiceHallScreen(
             ) {
                 EmptyStateCard(
                     icon = AppIcons.HallService,
-                    title = "连接统一身份认证进入办事大厅",
-                    message = "可原生办理全校 BPM 在线事务流程，并支持节假日离校填报与一键返校确认。",
-                    actionLabel = "前往连接校园账号",
+                    title = "登录校园账号",
+                    message = "登录后可办理校内事务和节假日离校登记。",
+                    actionLabel = "去登录",
                     onAction = { onOpenLogin(AuthKind.CAS) },
                 )
             }
@@ -361,11 +358,11 @@ fun ServiceHallScreen(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 placeholder = { Text("搜索事务流程、部门或服务名称…") },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                                 trailingIcon = {
                                     if (searchQuery.isNotBlank()) {
                                         IconButton(onClick = { searchQuery = "" }) {
-                                            Icon(Icons.Rounded.Clear, contentDescription = "清除")
+                                            MorphIcon(AppIcons.Close, contentDescription = "清除", size = 18.dp)
                                         }
                                     }
                                 },
@@ -451,7 +448,7 @@ fun ServiceHallScreen(
                     Text(app.description, style = MaterialTheme.typography.bodyMedium)
                 } else {
                     Text(
-                        text = "该校内服务为独立业务系统，未绑定标准 BPM 表单，可使用系统浏览器打开办理。",
+                        text = "该服务需在浏览器中打开办理。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -466,7 +463,7 @@ fun ServiceHallScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 18.dp)
                         Spacer(Modifier.width(6.dp))
                         Text("在系统浏览器中打开")
                     }
@@ -486,21 +483,18 @@ private fun HolidayLeaveSectionCard(
     onApplyHoliday: (processId: String, title: String) -> Unit,
     onConfirmBack: (HolidayBatch) -> Unit,
 ) {
-    BentoCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-    ) {
+    BentoCard(modifier = Modifier.fillMaxWidth()) {
         ExpressiveSectionHeader(
-            title = "节假日离校与返校登记",
+            title = "节假日离校登记",
             trailing = {
                 if (updatedAtMillis > 0L) {
                     FreshnessBadge(updatedAtMillis = updatedAtMillis)
                 }
             },
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = "寒暑假与法定节假日去向填报直通事务中心原生动态表单，支持一键确认返校",
+            text = "寒暑假及节假日去向填报与返校确认",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -508,24 +502,25 @@ private fun HolidayLeaveSectionCard(
         if (batches.isEmpty()) {
             Button(
                 onClick = { onApplyHoliday(holidayProcessId, "节假日离校登记") },
+                shape = CorporateButtonShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("直接发起节假日离校登记")
+                Text("发起离校登记")
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 batches.take(4).forEach { batch ->
                     val (bg, fg) = when (batch.status) {
-                        "新" -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
+                        "新" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
                         "审核中" -> Color(0xFFFEF3C7) to Color(0xFFB45309)
-                        "待返校" -> Color(0xFFFCE7F3) to Color(0xFFBE185D)
-                        "已返校" -> Color(0xFFDCFCE7) to Color(0xFF15803D)
+                        "待返校" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
+                        "已返校" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
                         "审核不通过" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     BentoCard(
                         modifier = Modifier.fillMaxWidth(),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        containerColor = MaterialTheme.colorScheme.background,
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -548,7 +543,7 @@ private fun HolidayLeaveSectionCard(
                             }
                             if (batch.status.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
-                                StatusPill(text = batch.status, containerColor = bg, contentColor = fg)
+                                StatusPill(text = batch.status, containerColor = bg, contentColor = fg, showDot = true)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -556,6 +551,7 @@ private fun HolidayLeaveSectionCard(
                             if (batch.canApply) {
                                 Button(
                                     onClick = { onApplyHoliday(holidayProcessId, batch.title) },
+                                    shape = CorporateButtonShape,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
                                     Text(if (batch.status == "审核不通过") "重新填报" else "立即登记", style = MaterialTheme.typography.labelMedium)
@@ -565,18 +561,20 @@ private fun HolidayLeaveSectionCard(
                                 Button(
                                     enabled = confirmingBatchId != batch.pkid,
                                     onClick = { onConfirmBack(batch) },
+                                    shape = CorporateButtonShape,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
                                     if (confirmingBatchId == batch.pkid) {
                                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                         Spacer(Modifier.width(6.dp))
                                     }
-                                    Text("一键确认返校", style = MaterialTheme.typography.labelMedium)
+                                    Text("确认返校", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                             if (!batch.canApply && !batch.canConfirmBack) {
                                 OutlinedButton(
                                     onClick = { onApplyHoliday(holidayProcessId, batch.title) },
+                                    shape = CorporateButtonShape,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text("查看登记表单", style = MaterialTheme.typography.labelMedium)
@@ -637,17 +635,18 @@ private fun ServiceHallAppCard(
             }
             Spacer(Modifier.width(10.dp))
             StatusPill(
-                text = if (app.canRunNativeBpm) "原生办理" else "详情",
+                text = if (app.canRunNativeBpm) "在线办理" else "查看",
                 containerColor = if (app.canRunNativeBpm) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
+                    MaterialTheme.colorScheme.surfaceContainer
                 },
                 contentColor = if (app.canRunNativeBpm) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
+                    MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                showDot = app.canRunNativeBpm,
             )
         }
     }

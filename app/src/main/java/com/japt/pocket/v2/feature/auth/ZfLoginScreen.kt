@@ -20,14 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,6 +59,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.ZfLoginOutcome
@@ -167,10 +165,10 @@ fun ZfLoginScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("连接正方教务系统") },
+                title = { Text("登录教务系统") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -185,27 +183,33 @@ fun ZfLoginScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            BentoCard(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            ) {
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(AppIcons.School, contentDescription = null)
-                    Text("正方教务纯原生直登", style = MaterialTheme.typography.titleSmall)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            MorphIcon(AppIcons.School, contentDescription = null, size = 18.dp, active = true)
+                        }
+                    }
+                    Text("教务系统登录", style = MaterialTheme.typography.titleSmall)
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "直连正方 RSA 加密接口并加密保存会话；开启自动保活时，会话超时后自动后台续签，同步课表、成绩、空教室与选课。",
+                    "登录后可同步课表、成绩、空教室和选课信息。",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!viewModel.casAlreadyConnected && onOpenUnifiedLogin != null) {
                     Spacer(Modifier.height(6.dp))
                     TextButton(onClick = onOpenUnifiedLogin) {
-                        Text("统一认证与教务同账密？点此一键双登")
+                        Text("统一认证与教务同密码？去一起登录")
                     }
                 }
             }
@@ -231,8 +235,8 @@ fun ZfLoginScreen(
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
+                            MorphIcon(
+                                icon = if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
                                 contentDescription = "切换密码可见",
                             )
                         }
@@ -302,6 +306,7 @@ fun ZfLoginScreen(
                 Button(
                     onClick = { viewModel.submitNative(account, password, captchaCode) },
                     enabled = canSubmit,
+                    shape = CorporateButtonShape,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (state.submitting) {
@@ -311,9 +316,9 @@ fun ZfLoginScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("正在验证教务会话…")
+                        Text("正在登录…")
                     } else {
-                        Text("原生直登教务系统")
+                        Text("登录教务")
                     }
                 }
             }
@@ -368,7 +373,7 @@ private fun ZfCaptchaBox(
                     )
                 }
                 else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    MorphIcon(AppIcons.Refresh, contentDescription = null, size = 16.dp)
                     Spacer(Modifier.width(4.dp))
                     Text("刷新", style = MaterialTheme.typography.labelMedium)
                 }

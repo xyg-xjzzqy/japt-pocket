@@ -27,16 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,9 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,9 +78,12 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonHeroCard
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
@@ -307,7 +303,7 @@ class CardViewModel @Inject constructor(
             status.update { it.copy(authBusy = true, error = null, requiresWanxiaoLogin = false) }
             try {
                 val snap = wanxiaoCardRepository.loginWithPassword(phone, password, saveForAutoRenew)
-                val suffix = if (saveForAutoRenew) "（已开启自动无感续期）" else ""
+                val suffix = if (saveForAutoRenew) "（已开启自动保持登录）" else ""
                 status.update {
                     it.copy(
                         authBusy = false,
@@ -400,7 +396,7 @@ fun CardScreen(
                 title = { Text("校园卡与账单") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -408,7 +404,12 @@ fun CardScreen(
                         Text(if (state.wanxiaoConnected) "完美校园账号" else "绑定完美校园")
                     }
                     IconButton(onClick = { showDiag = !showDiag }) {
-                        Icon(Icons.Rounded.Info, contentDescription = "接口状态")
+                        MorphIcon(
+                            icon = if (showDiag) AppIcons.Close else AppIcons.Info,
+                            contentDescription = "接口状态",
+                            size = 20.dp,
+                            active = showDiag,
+                        )
                     }
                 },
             )
@@ -496,13 +497,13 @@ fun CardScreen(
                     if (!state.wanxiaoConnected) {
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "绑定完美校园 · 实时同步校园卡",
+                                text = "绑定完美校园",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "首页与本页将实时展示完美校园校园卡总余额（主钱包 + 补助）及近两月消费流水；支持密码加密托管无感续期或短信验证码登录。",
+                                text = "绑定后可查看实时校园卡余额与近两月消费记录，支持验证码或密码登录。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -515,7 +516,7 @@ fun CardScreen(
                                     onClick = { showWanxiaoSheet = true },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Icon(AppIcons.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    MorphIcon(AppIcons.CreditCard, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
                                     Text("绑定完美校园")
                                 }
@@ -619,14 +620,20 @@ fun CardScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
+                            val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                             OutlinedButton(onClick = {
                                 val cm = context.getSystemService(ClipboardManager::class.java)
                                 cm?.setPrimaryClip(ClipData.newPlainText("card_diag", diagText))
+                                markDiagCopied()
                                 scope.launch { snackbar.showSnackbar("已复制接口状态") }
                             }) {
-                                Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                MorphIcon(
+                                    icon = if (diagCopied) AppIcons.Check else AppIcons.ContentCopy,
+                                    contentDescription = null,
+                                    size = 15.dp,
+                                )
                                 Spacer(Modifier.width(4.dp))
-                                Text("复制")
+                                Text(if (diagCopied) "已复制" else "复制")
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -669,30 +676,32 @@ private fun WanxiaoCardBalanceHero(
     updatedAtMillis: Long,
     onRecharge: () -> Unit,
 ) {
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
-        ),
-    )
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(gradient)
-                .padding(22.dp),
+                .padding(20.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(AppIcons.CreditCard, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MorphIcon(AppIcons.CreditCard, contentDescription = null, size = 19.dp, active = true)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = "完美校园 · 校园卡",
                     style = MaterialTheme.typography.titleSmall,
@@ -700,14 +709,15 @@ private fun WanxiaoCardBalanceHero(
                 )
                 FreshnessBadge(updatedAtMillis = updatedAtMillis)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
             AnimatedNumberText(
                 targetValue = card.totalBalance,
                 formatter = { "¥%.2f".format(it) },
                 style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -715,25 +725,29 @@ private fun WanxiaoCardBalanceHero(
             ) {
                 StatusPill(
                     text = "主钱包 ¥${"%.2f".format(card.mainFare)}",
-                    containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
                 )
                 if (card.subsidyFare > 0.0) {
                     StatusPill(
                         text = "补助 ¥${"%.2f".format(card.subsidyFare)}",
-                        containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (card.cardStatus.isNotBlank()) {
                     StatusPill(
                         text = card.cardStatus,
-                        containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        showDot = true,
+                        dotColor = MaterialTheme.colorScheme.tertiary,
                     )
                 }
             }
             Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -744,24 +758,21 @@ private fun WanxiaoCardBalanceHero(
                     .distinct()
                     .joinToString(" · ")
                 Text(
-                    text = holder.ifBlank { card.schoolName.ifBlank { "已连接完美校园" } },
+                    text = holder.ifBlank { card.schoolName.ifBlank { "已绑定完美校园" } },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Button(
                     onClick = onRecharge,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onPrimary,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ),
+                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(15.dp))
+                    MorphIcon(AppIcons.AddCard, contentDescription = null, size = 15.dp)
                     Spacer(Modifier.width(5.dp))
-                    Text("支付宝充值", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text("支付宝充值", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -810,7 +821,7 @@ private fun WanxiaoCardLoginSheet(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "直连完美校园校园卡接口，实时同步首页余额与近两月消费流水；凭据仅经系统 Keystore 本地加密保存。",
+                text = "登录后即可在首页和本页查看实时余额与近两月消费记录。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -819,12 +830,12 @@ private fun WanxiaoCardLoginSheet(
                 FilterChip(
                     selected = !usePassword,
                     onClick = { usePassword = false },
-                    label = { Text("短信验证码登录") },
+                    label = { Text("验证码登录") },
                 )
                 FilterChip(
                     selected = usePassword,
                     onClick = { usePassword = true },
-                    label = { Text("密码登录 · 无感续期") },
+                    label = { Text("密码登录") },
                 )
             }
 
@@ -890,9 +901,9 @@ private fun WanxiaoCardLoginSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("加密托管实现无感续期", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("记住密码自动保持登录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(
-                            "令牌过期时自动在后台静默重登，无需反复验证",
+                            "登录过期时自动重登，无需反复验证",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -939,30 +950,32 @@ private fun CardBalanceHero(
     cardNo: String?,
     cardStatus: String?,
 ) {
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
-        ),
-    )
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(gradient)
-                .padding(22.dp),
+                .padding(20.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(AppIcons.CreditCard, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MorphIcon(AppIcons.CreditCard, contentDescription = null, size = 18.dp, active = true)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = "校园一卡通",
                     style = MaterialTheme.typography.titleSmall,
@@ -975,6 +988,7 @@ private fun CardBalanceHero(
                 targetValue = snapshot.balance ?: 0.0,
                 formatter = { "¥%.2f".format(it) },
                 style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(14.dp))
@@ -990,7 +1004,7 @@ private fun CardBalanceHero(
                     Text(
                         text = holder,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -999,15 +1013,17 @@ private fun CardBalanceHero(
                 if (!cardNo.isNullOrBlank()) {
                     StatusPill(
                         text = "尾号 ${cardNo.takeLast(4)}",
-                        containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (!cardStatus.isNullOrBlank()) {
                     StatusPill(
                         text = cardStatus,
-                        containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        showDot = true,
+                        dotColor = MaterialTheme.colorScheme.tertiary,
                     )
                 }
             }
@@ -1313,7 +1329,7 @@ private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
+                    MorphIcon(icon, contentDescription = null, size = 19.dp)
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -1360,10 +1376,10 @@ private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
             }
             if (cleanExtras.isNotEmpty()) {
                 Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                MorphIcon(
+                    icon = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    size = 18.dp,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1398,7 +1414,7 @@ private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
 @Composable
 private fun transactionBadgeStyle(
     tx: PortalOverviewParser.ParsedCardTransaction,
-): Triple<ImageVector, Color, Color> {
+): Triple<MorphGlyph, Color, Color> {
     if (tx.isIncome == true) {
         return Triple(AppIcons.AddCard, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
     }

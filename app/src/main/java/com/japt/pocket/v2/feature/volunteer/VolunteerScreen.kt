@@ -17,16 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +63,7 @@ import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
@@ -399,7 +395,7 @@ fun VolunteerScreen(
                 title = { Text("团委志愿服务", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -510,11 +506,11 @@ private fun ActivitySquarePane(
                         value = draftQuery,
                         onValueChange = onDraftChange,
                         placeholder = { Text("搜索志愿服务活动名称…") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                         trailingIcon = {
                             if (draftQuery.isNotBlank()) {
                                 IconButton(onClick = onClearSearch) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "清除")
+                                    MorphIcon(AppIcons.Close, contentDescription = "清除", size = 18.dp)
                                 }
                             }
                         },

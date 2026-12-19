@@ -21,16 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Refresh
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -65,10 +61,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.auth.CasCaptchaDecoder
 import com.japt.pocket.v2.data.auth.CasClient
 import com.japt.pocket.v2.data.auth.ZfLoginOutcome
 import com.japt.pocket.v2.domain.auth.LoginInput
@@ -82,6 +80,8 @@ import javax.inject.Inject
 
 data class CasLoginUiState(
     val captcha: CasClient.Captcha? = null,
+    /** 本地离线识别出的算术验证码答案；图片不符合已知样式时为 null，由用户手动输入。 */
+    val solvedCode: String? = null,
     val loadingCaptcha: Boolean = false,
     val submitting: Boolean = false,
     val progressLabel: String = "",
@@ -111,13 +111,23 @@ class CasLoginViewModel @Inject constructor(
 
     fun refreshCaptcha() {
         viewModelScope.launch {
-            _state.update { it.copy(loadingCaptcha = true) }
+            _state.update { it.copy(loadingCaptcha = true, solvedCode = null) }
             val result = runCatching { authSession.fetchCasCaptcha() }
             val err = result.exceptionOrNull()?.toUserMessage()
+            val captcha = result.getOrNull()
+            // 识别在后台线程完成，不阻塞主线程；识别失败不视为错误，验证码仍可手动输入
+            val solved = if (captcha != null) {
+                withContext(Dispatchers.Default) {
+                    runCatching { CasCaptchaDecoder.solve(captcha.content) }.getOrNull()
+                }
+            } else {
+                null
+            }
             _state.update {
                 it.copy(
                     loadingCaptcha = false,
-                    captcha = result.getOrNull(),
+                    captcha = captcha,
+                    solvedCode = solved?.answer,
                     error = if (err != null && it.error.isNullOrBlank()) "验证码获取失败：$err" else it.error,
                 )
             }
@@ -133,6 +143,7 @@ class CasLoginViewModel @Inject constructor(
         rememberCredentials: Boolean,
     ) {
         if (_state.value.submitting) return
+        val captcha = _state.value.captcha
         viewModelScope.launch {
             _state.update {
                 it.copy(
@@ -147,7 +158,7 @@ class CasLoginViewModel @Inject constructor(
                 val report = authSession.loginUnified(
                     account = account,
                     password = password,
-                    captcha = _state.value.captcha,
+                    captcha = captcha,
                     captchaCode = captchaCode,
                     otpCode = otpCode.takeIf { _state.value.needsOtp && it.isNotBlank() },
                     alsoConnectZf = alsoConnectZf,
@@ -214,6 +225,7 @@ fun CasLoginScreen(
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var alsoConnectZf by rememberSaveable { mutableStateOf(!viewModel.zfAlreadyConnected) }
     var rememberCredentials by rememberSaveable { mutableStateOf(viewModel.defaultRemember) }
+    var autoSubmittedUid by rememberSaveable { mutableStateOf<String?>(null) }
 
     val inputIssue = remember(account, password) {
         LoginInput.inspect(account) ?: LoginInput.inspect(password)
@@ -222,17 +234,42 @@ fun CasLoginScreen(
     LaunchedEffect(state.done) {
         if (state.done) onDone()
     }
-    LaunchedEffect(state.captcha?.uid) {
-        captchaCode = ""
+    LaunchedEffect(state.captcha?.uid, state.solvedCode) {
+        // 识别成功时自动填入答案，用户仍可看到并修改；识别失败则留空由用户手输
+        captchaCode = state.solvedCode.orEmpty()
+    }
+    // 已保存的账号密码被原样预填（用户未改动）时，验证码识别完成后自动提交一次。
+    // 每张验证码最多自动尝试一次：失败后 error 非空会阻止再次自动提交，改由用户点击登录或刷新验证码。
+    LaunchedEffect(
+        state.captcha?.uid,
+        state.solvedCode,
+        state.submitting,
+        state.done,
+        state.error,
+        state.needsOtp,
+        state.casConnectedPartial,
+    ) {
+        val uid = state.captcha?.uid ?: return@LaunchedEffect
+        val code = state.solvedCode ?: return@LaunchedEffect
+        if (uid == autoSubmittedUid) return@LaunchedEffect
+        if (state.submitting || state.done || state.error != null || state.needsOtp || state.casConnectedPartial) {
+            return@LaunchedEffect
+        }
+        val savedPassword = viewModel.savedPasswordHint
+        if (savedPassword.isBlank()) return@LaunchedEffect
+        if (account != viewModel.accountHint || password != savedPassword) return@LaunchedEffect
+        if (inputIssue != null) return@LaunchedEffect
+        autoSubmittedUid = uid
+        viewModel.submit(account, password, code, otpCode, alsoConnectZf, rememberCredentials)
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("连接校园账号") },
+                title = { Text("登录校园账号") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -257,7 +294,7 @@ fun CasLoginScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                        MorphIcon(AppIcons.CheckCircle, contentDescription = null, active = true)
                         Text(
                             "统一身份认证已连接",
                             style = MaterialTheme.typography.titleMedium,
@@ -281,25 +318,31 @@ fun CasLoginScreen(
                 return@Column
             }
 
-            BentoCard(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(AppIcons.Shield, contentDescription = null)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            MorphIcon(AppIcons.Shield, contentDescription = null, size = 18.dp, active = true)
+                        }
+                    }
                     Text(
-                        "一次账密直连双系统 · 本地硬件加密保活",
+                        "使用学校统一身份认证登录",
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "开启自动保活后，账密仅经手机硬件 Keystore（AES-256-GCM）加密存于本机沙盒且排除云备份；教务/门户会话超时时后台静默续签，不再频繁掉登。",
+                    "输入学号和密码即可登录校园门户与教务系统，账号密码仅保存在本机。",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -324,8 +367,8 @@ fun CasLoginScreen(
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
+                            MorphIcon(
+                                icon = if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
                                 contentDescription = "切换密码可见",
                             )
                         }
@@ -412,14 +455,14 @@ fun CasLoginScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "同时连接正方教务",
+                            "同时登录教务系统",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
                             if (viewModel.zfAlreadyConnected) {
-                                "教务系统当前已连接，可按需开启同步刷新"
+                                "教务已登录，开启后将顺便刷新"
                             } else {
-                                "用同一套学号密码自动直连课表、成绩与空教室"
+                                "用同一学号密码同步课表、成绩和空教室"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -440,11 +483,11 @@ fun CasLoginScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "本地硬件加密记住账密",
+                            "记住密码并自动保持登录",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            "教务/门户超时自动后台静默续签，告别频繁掉登",
+                            "登录过期时自动重新登录，减少重复输入",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -465,6 +508,7 @@ fun CasLoginScreen(
                         password.isNotBlank() &&
                         inputIssue == null &&
                         (state.captcha == null || captchaCode.isNotBlank()),
+                    shape = CorporateButtonShape,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (state.submitting) {
@@ -474,9 +518,9 @@ fun CasLoginScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(state.progressLabel.ifBlank { if (alsoConnectZf) "正在连接门户与教务…" else "正在连接统一身份认证…" })
+                        Text(state.progressLabel.ifBlank { "正在登录…" })
                     } else {
-                        Text(if (alsoConnectZf) "一键连接门户与教务" else "登录统一身份认证")
+                        Text("登录")
                     }
                 }
             }
@@ -534,7 +578,7 @@ private fun CaptchaPreviewBox(
                     )
                 }
                 else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    MorphIcon(AppIcons.Refresh, contentDescription = null, size = 16.dp)
                     Spacer(Modifier.width(4.dp))
                     Text("刷新", style = MaterialTheme.typography.labelMedium)
                 }

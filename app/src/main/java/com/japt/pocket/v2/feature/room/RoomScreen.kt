@@ -18,16 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +54,7 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.error.AppError
@@ -297,7 +293,7 @@ fun RoomScreen(
                 title = { Text("空闲教室") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -331,7 +327,7 @@ fun RoomScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.AutoAwesome, contentDescription = null, size = 18.dp, active = true)
                             Text(
                                 text = "此刻可去自习",
                                 style = MaterialTheme.typography.titleMedium,
@@ -365,17 +361,17 @@ fun RoomScreen(
                                 if (state.loading) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                                 } else {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    MorphIcon(AppIcons.Search, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(if (state.zfConnected) "查此刻空教室" else "连接账号查空教室")
                                 }
                             }
                             TextButton(onClick = { showAdvancedFilter = !showAdvancedFilter }) {
                                 Text(if (showAdvancedFilter) "收起条件" else "自选条件")
-                                Icon(
-                                    if (showAdvancedFilter) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                MorphIcon(
+                                    icon = if (showAdvancedFilter) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                                    size = 18.dp,
                                 )
                             }
                         }
@@ -492,7 +488,7 @@ fun RoomScreen(
                             enabled = !state.loading,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.Search, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(if (state.zfConnected) "按自定义条件查询" else "连接校园账号查空教室")
                         }
@@ -544,11 +540,11 @@ fun RoomScreen(
                             value = roomKeyword,
                             onValueChange = { roomKeyword = it },
                             placeholder = { Text("快速筛选教室号或教学楼") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                             trailingIcon = if (roomKeyword.isNotEmpty()) {
                                 {
                                     IconButton(onClick = { roomKeyword = "" }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "清空")
+                                        MorphIcon(AppIcons.Close, contentDescription = "清空", size = 18.dp)
                                     }
                                 }
                             } else {

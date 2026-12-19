@@ -20,9 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,7 +28,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -55,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -74,7 +69,10 @@ import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.qiekj.QiekjAccountInfo
@@ -463,13 +461,13 @@ fun QiekjLifeScreen(
                 title = { Text("胖乖生活") },
                 navigationIcon = {
                     IconButton(onClick = ::attemptBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     if (state.loggedIn) {
                         IconButton(onClick = onOpenScan) {
-                            Icon(AppIcons.QrCodeScanner, contentDescription = "扫码添加设备")
+                            MorphIcon(AppIcons.QrCodeScanner, contentDescription = "扫码添加设备", size = 20.dp)
                         }
                         TextButton(onClick = { showLogoutDialog = true }) { Text("退出") }
                     }
@@ -543,7 +541,7 @@ fun QiekjLifeScreen(
                                             viewModel.notifyMessage(res.message)
                                         },
                                     ) {
-                                        Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                                         Spacer(Modifier.width(5.dp))
                                         Text("支付宝直付该订单")
                                     }
@@ -583,7 +581,7 @@ fun QiekjLifeScreen(
                                 ExpressiveSectionHeader(title = "常用与最近设备（${state.snapshot.devices.size}）")
                             }
                             TextButton(onClick = onOpenScan) {
-                                Icon(AppIcons.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                MorphIcon(AppIcons.QrCodeScanner, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
                                 Text("扫码添加")
                             }
@@ -718,10 +716,10 @@ private fun QiekjLoginCard(
     }
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
-        Text("连接胖乖生活账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("登录胖乖生活", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "纯原生直连企鹅科技云端接口，无需蓝牙权限，不含广告任务与 H5 网页，凭证经本机 Keystore 加密存储。",
+            text = "登录后可扫码启停饮水、淋浴、洗衣和吹风设备，并查看账单与签到。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -800,7 +798,7 @@ private fun QiekjLoginCard(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(AppIcons.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                    MorphIcon(AppIcons.QrCodeScanner, contentDescription = null, size = 16.dp)
                     Spacer(Modifier.width(4.dp))
                     Text("扫登录码")
                 }
@@ -939,16 +937,24 @@ private fun QiekjAccountCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = onCopyToken) {
-                Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+            val (tokenCopied, markTokenCopied) = rememberCopyMorphTrigger()
+            TextButton(onClick = {
+                onCopyToken()
+                markTokenCopied()
+            }) {
+                MorphIcon(
+                    icon = if (tokenCopied) AppIcons.Check else AppIcons.ContentCopy,
+                    contentDescription = null,
+                    size = 15.dp,
+                )
                 Spacer(Modifier.width(4.dp))
-                Text("复制迁移码", style = MaterialTheme.typography.labelMedium)
+                Text(if (tokenCopied) "已复制" else "复制迁移码", style = MaterialTheme.typography.labelMedium)
             }
             Button(
                 onClick = onRecharge,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
-                Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                 Spacer(Modifier.width(5.dp))
                 Text("支付宝充值", style = MaterialTheme.typography.labelLarge)
             }
@@ -995,7 +1001,7 @@ private fun QiekjDeviceCard(
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp))
+                    MorphIcon(icon, contentDescription = null, size = 21.dp, active = isRunning)
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -1027,11 +1033,11 @@ private fun QiekjDeviceCard(
                 }
             }
             IconButton(onClick = onRemove, enabled = !busy && !isRunning) {
-                Icon(
-                    Icons.Rounded.Delete,
+                MorphIcon(
+                    AppIcons.Delete,
                     contentDescription = "移除设备",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp),
+                    size = 18.dp,
                 )
             }
             Spacer(Modifier.width(4.dp))
@@ -1104,7 +1110,7 @@ private fun QiekjOrdersCard(orders: List<QiekjOrderItem>) {
     }
 }
 
-private fun categoryVisual(category: QiekjCategory): Pair<ImageVector, Color> = when (category) {
+private fun categoryVisual(category: QiekjCategory): Pair<MorphGlyph, Color> = when (category) {
     QiekjCategory.WATER -> AppIcons.WaterDrop to Color(0xFF0284C7)
     QiekjCategory.SHOWER -> AppIcons.Shower to Color(0xFF0EA5E9)
     QiekjCategory.WASH, QiekjCategory.SHOE, QiekjCategory.DRYER -> AppIcons.LocalLaundry to Color(0xFF2563EB)

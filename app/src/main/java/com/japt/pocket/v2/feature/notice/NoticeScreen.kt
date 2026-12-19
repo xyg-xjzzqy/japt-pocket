@@ -21,16 +21,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -332,7 +328,7 @@ fun NoticeScreen(
                 title = { Text("通知公告") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -341,7 +337,7 @@ fun NoticeScreen(
                             viewModel.markAllVisibleRead(displayedItems)
                             scope.launch { snackbar.showSnackbar("已将当前列表全部标为已读") }
                         }) {
-                            Icon(AppIcons.DoneAll, contentDescription = "全部标为已读")
+                            MorphIcon(AppIcons.DoneAll, contentDescription = "全部标为已读")
                         }
                     }
                 },
@@ -368,7 +364,7 @@ fun NoticeScreen(
                         }
                     },
                     placeholder = { Text("官网全站搜索（如：奖学金、放假、专升本）") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitOfficialSearch() }),
                     trailingIcon = {
@@ -380,12 +376,12 @@ fun NoticeScreen(
                                         viewModel.clearSearch()
                                     },
                                 ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                                    MorphIcon(AppIcons.Close, contentDescription = "清除搜索", size = 18.dp)
                                 }
                             }
                             if (keyword.isNotBlank()) {
                                 IconButton(onClick = { submitOfficialSearch() }) {
-                                    Icon(Icons.Rounded.Search, contentDescription = "官网全站搜")
+                                    MorphIcon(AppIcons.Search, contentDescription = "官网全站搜", size = 20.dp)
                                 }
                             }
                         }
@@ -401,7 +397,7 @@ fun NoticeScreen(
                         onClick = { submitOfficialSearch() },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        MorphIcon(AppIcons.Search, contentDescription = null, size = 18.dp)
                         Spacer(Modifier.width(6.dp))
                         Text("在学校官网全站检索「${keyword.trim()}」")
                     }
@@ -528,7 +524,7 @@ fun NoticeScreen(
                         title = if (keyword.isNotBlank()) "未找到匹配「${keyword.trim()}」的公告" else "暂无缓存公告",
                         message = when {
                             state.isSearchMode -> "学校官网全站未检索到该关键词，可换个词试试或返回栏目列表。"
-                            keyword.isNotBlank() -> "本地缓存中未命中，可点击上方按钮直连学校官网全站搜索历史公告。"
+                            keyword.isNotBlank() -> "当前列表未找到，可点上方按钮搜索学校官网历史公告。"
                             else -> "下拉或点击右上角刷新获取最新学校公告。"
                         },
                         actionLabel = when {

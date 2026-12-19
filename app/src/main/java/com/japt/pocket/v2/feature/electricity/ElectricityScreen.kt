@@ -23,15 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -82,7 +77,9 @@ import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.electricity.BoundDormMeter
@@ -244,7 +241,7 @@ class ElectricityViewModel @Inject constructor(
                     ),
                 )
                 repo.refresh()
-                volatile.update { it.copy(loading = false, error = null, message = "已免登录同步宿舍电费（不挤官方 App）") }
+                volatile.update { it.copy(loading = false, error = null, message = "已同步宿舍电费") }
                 onSuccess()
             } catch (e: CancellationException) {
                 throw e
@@ -569,7 +566,7 @@ fun ElectricityScreen(
                             if (editingConfig && cfg.isConfigured) editingConfig = false else onBack()
                         },
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -577,7 +574,7 @@ fun ElectricityScreen(
                         TextButton(onClick = { editingConfig = false }) { Text("查看电量") }
                     } else if (!showConfigMode) {
                         IconButton(onClick = { editingConfig = true }) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "宿舍与账号设置")
+                            MorphIcon(AppIcons.Settings, contentDescription = "宿舍与账号设置", size = 20.dp)
                         }
                     }
                 },
@@ -617,15 +614,15 @@ fun ElectricityScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             ElectricityModeTile(
-                                title = "学号免登录直查",
-                                subtitle = "推荐 · 不挤官方 App",
+                                title = "学号免登查询",
+                                subtitle = "推荐 · 仅需学号",
                                 selected = tab == ElectricityMode.DIRECT_ROOM,
                                 onClick = { tab = ElectricityMode.DIRECT_ROOM },
                                 modifier = Modifier.weight(1f),
                             )
                             ElectricityModeTile(
-                                title = "完美校园登录探测",
-                                subtitle = "验证码 / 密码识别",
+                                title = "完美校园登录",
+                                subtitle = "自动识别学校宿舍",
                                 selected = tab == ElectricityMode.CLOUD_LOGIN,
                                 onClick = { tab = ElectricityMode.CLOUD_LOGIN },
                                 modifier = Modifier.weight(1f),
@@ -678,10 +675,10 @@ fun ElectricityScreen(
                             ) {
                                 Text(if (showAdvancedDirect) "收起高级选项" else "高级选项（扫码/链接/指定房间号/预警阈值）")
                                 Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = if (showAdvancedDirect) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                MorphIcon(
+                                    icon = if (showAdvancedDirect) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                                    size = 18.dp,
                                 )
                             }
 
@@ -706,7 +703,7 @@ fun ElectricityScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(onClick = onOpenScan) {
-                                        Icon(AppIcons.QrCodeScanner, contentDescription = "扫码识别链接")
+                                        MorphIcon(AppIcons.QrCodeScanner, contentDescription = "扫码识别链接", size = 20.dp)
                                     }
                                 }
                                 Spacer(Modifier.height(10.dp))
@@ -776,7 +773,7 @@ fun ElectricityScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "说明：首次短信登录完美校园仅用于自动识别学校编码与绑定宿舍；若查到智能水电绑定宿舍，将自动切为「免登录直查」并释放完美校园登录态，之后绝不挤官方 App。",
+                                text = "登录完美校园仅用于自动识别学校编码和宿舍；识别成功后会自动切回学号免登查询，不会影响完美校园使用。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(12.dp),
@@ -846,8 +843,8 @@ fun ElectricityScreen(
                                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                         trailingIcon = {
                                             IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                                Icon(
-                                                    imageVector = if (passwordVisible) AppIcons.VisibilityOff else AppIcons.Visibility,
+                                                MorphIcon(
+                                                    icon = if (passwordVisible) AppIcons.VisibilityOff else AppIcons.Visibility,
                                                     contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
                                                 )
                                             }
@@ -1089,7 +1086,7 @@ fun ElectricityScreen(
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    text = "探测诊断详情（已脱敏）",
+                                    text = "查询详情",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
@@ -1107,16 +1104,22 @@ fun ElectricityScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                                     TextButton(
                                         onClick = {
                                             val cm = context.getSystemService(ClipboardManager::class.java)
                                             cm?.setPrimaryClip(ClipData.newPlainText("wanxiao_diag", state.diagnosticsSummary))
-                                            viewModel.notifyMessage("已复制脱敏探测信息")
+                                            markDiagCopied()
+                                            viewModel.notifyMessage("已复制")
                                         },
                                     ) {
-                                        Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        MorphIcon(
+                                            icon = if (diagCopied) AppIcons.Check else AppIcons.ContentCopy,
+                                            contentDescription = null,
+                                            size = 15.dp,
+                                        )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("复制诊断信息")
+                                        Text(if (diagCopied) "已复制" else "复制")
                                     }
                                 }
                             }
@@ -1427,11 +1430,13 @@ private fun ElectricityHeroCard(
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (low) Icons.Rounded.Warning else AppIcons.Bolt,
+                    MorphIcon(
+                        icon = if (low) AppIcons.Warning else AppIcons.Bolt,
                         contentDescription = null,
                         tint = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        size = 20.dp,
+                        active = true,
+                        drawOnEnter = true,
                     )
                 }
             }
@@ -1553,7 +1558,7 @@ private fun ElectricityHeroCard(
                     onClick = onRecharge,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                    MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                     Spacer(Modifier.width(5.dp))
                     Text("支付宝充值", style = MaterialTheme.typography.labelLarge)
                 }
@@ -1564,7 +1569,7 @@ private fun ElectricityHeroCard(
                 onClick = onRecharge,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(17.dp))
+                MorphIcon(AppIcons.AddCard, contentDescription = null, size = 17.dp)
                 Spacer(Modifier.width(6.dp))
                 Text("支付宝「完美校园」充宿舍电费")
             }
@@ -1589,11 +1594,12 @@ private fun DormWaterMeterCard(
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = AppIcons.WaterDrop,
+                    MorphIcon(
+                        icon = AppIcons.WaterDrop,
                         contentDescription = null,
                         tint = waterTint,
-                        modifier = Modifier.size(20.dp),
+                        size = 20.dp,
+                        active = true,
                     )
                 }
             }
@@ -1640,7 +1646,7 @@ private fun DormWaterMeterCard(
                 onClick = onRecharge,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(15.dp))
+                MorphIcon(AppIcons.AddCard, contentDescription = null, size = 15.dp)
                 Spacer(Modifier.width(4.dp))
                 Text("支付宝充水费", style = MaterialTheme.typography.labelMedium)
             }

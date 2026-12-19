@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -66,6 +67,21 @@ object BpmFormParser {
         "buttonlist", "buttons", "routelist", "routes", "meta", "status",
         "statuscode", "success", "message", "msg", "code", "formdesignerconfig",
         "datasourceconfig", "formconfig", "isreadonly", "readonly", "processname",
+        // 移动学工 / EasyUI BPM 流程引擎内部元数据键（绝不作为表单输入框泄漏给学生）
+        "currentnodetoolbar", "isnewdocflag", "orunid", "actionnodename",
+        "currentnodeconfig", "processmodconfig", "applylimitmsg", "nextnodeconfig",
+        "isbackflag", "reassignmentflag", "currentuserdoc", "_t", "taskareainform",
+        "remarkontop", "showsecondcopyto", "isfirstnodeflag", "actionusername",
+        "usesignimage", "nextnodeconditionexpression", "appid", "copyuserlist",
+        "docstatus", "isarchive", "issavedoc", "flowstatus", "nodeid", "nodename",
+        "toolbar", "toolbarhtml", "toolbarid", "toolbarname", "userid", "orgid",
+        "username", "token", "tokenid", "csrftoken", "csrftimestamp", "clienttype",
+        "isexistmuitlayout", "rwid", "jdid", "lcid", "lcsqid", "lcslid", "bdid",
+        "flid", "pkid", "sqdxid", "stsqzjid", "pcid",
+    )
+
+    private val ENGINE_KEY_SUFFIXES = listOf(
+        "flag", "config", "toolbar", "expression", "html", "unid", "limitmsg",
     )
 
     private val PROCESS_KEYWORDS = listOf(
@@ -412,17 +428,13 @@ object BpmFormParser {
     }
 
     /**
-     * 当 `forms/config` 未返回或解析不出组件树时，兜底直接把 `tasks/form/json` 里的有效字段渲染为原生表单项。
+     * 当 `forms/config` 未返回或解析不出组件树时，兜底仅提取可识别的真实业务字段，
+     * 严格拦截 EasyUI / 移动学工 BPM 引擎内部元数据键，防止出现未翻译英文输入框。
      */
     fun synthesizeFieldsFromPrefill(prefilledValues: Map<String, String>): List<BpmField> {
         if (prefilledValues.isEmpty()) return emptyList()
         return prefilledValues.entries
-            .filter { (k, _) ->
-                val lower = k.lowercase()
-                !lower.startsWith("wf_") &&
-                    !lower.startsWith("sys_") &&
-                    lower !in SYSTEM_META_KEYS
-            }
+            .filter { (k, v) -> isSafeBusinessPrefillEntry(k, v) }
             .map { (k, v) ->
                 val label = humanizeFallbackKey(k)
                 val (kind, opts) = refineFieldSemantics(
@@ -443,6 +455,590 @@ object BpmFormParser {
                 )
             }
     }
+
+    private fun isSafeBusinessPrefillEntry(key: String, value: String): Boolean {
+        val trimmedKey = key.trim()
+        if (trimmedKey.isEmpty()) return false
+        val lower = trimmedKey.lowercase()
+        if (lower.startsWith("_") ||
+            lower.startsWith("wf_") ||
+            lower.startsWith("sys_") ||
+            lower.startsWith("bpm_") ||
+            lower in SYSTEM_META_KEYS ||
+            ENGINE_KEY_SUFFIXES.any { lower.endsWith(it) }
+        ) {
+            return false
+        }
+        val trimmedVal = value.trim()
+        // 排除序列化 JSON 数组/对象与 HTML 片段（常见于 currentNodeToolbar / currentNodeConfig 等引擎字段）
+        if ((trimmedVal.startsWith("{") && trimmedVal.endsWith("}")) ||
+            (trimmedVal.startsWith("[") && trimmedVal.endsWith("]")) ||
+            trimmedVal.contains("<a ") ||
+            trimmedVal.contains("</div>") ||
+            trimmedVal.contains("easyui-")
+        ) {
+            return false
+        }
+        // 只保留本身含中文或已在业务字典中明确翻译的字段，绝不把未知的英文 camelCase 引擎键透出到界面
+        val humanized = humanizeFallbackKey(trimmedKey)
+        return containsCjk(humanized)
+    }
+
+    // ── 移动学工（/ydxg sm-bpm-expansion + sm-dynamic-form）原生表单解析与载荷构造 ──
+
+    data class YdxgFormMeta(
+        val docUnid: String = "",
+        val processId: String = "",
+        val appId: String = "",
+        val status: String = "",
+        val isNewDocFlag: String = "true",
+        val isFirstNodeFlag: String = "true",
+        val currentNodeId: String = "",
+        val currentNodeName: String = "",
+        val actionId: String = "EndUserTask",
+        val nextNodes: List<YdxgNextNodeMeta> = emptyList(),
+        val approvers: List<BpmApproverOption> = emptyList(),
+    )
+
+    data class YdxgProcessParams(
+        val code: String = "",
+        val ended: Boolean = false,
+        val formId: String = "",
+        val processTitle: String = "",
+        val objId: String = "",
+        val pkid: String = "",
+        val lcid: String = "",
+        val lcsqid: String = "",
+        val pcid: String = "",
+        val rwid: String = "",
+        val jdid: String = "",
+        val jdLcid: String = "",
+        val fzbdsjjk: String = "",
+        val processApplyInfoJson: String = "{}",
+    )
+
+    data class YdxgRemoteOptionSpec(
+        val fieldKey: String,
+        val sign: String,
+        val baseUrl: String,
+        val otherUrl: String,
+        val isCascader: Boolean,
+    )
+
+    data class YdxgRemotePrefillSpec(
+        val fieldKey: String,
+        val jkUrl: String,
+        val valueField: String,
+        val textField: String,
+    )
+
+    data class YdxgParsedFieldItem(
+        val field: BpmField,
+        val meta: YdxgFieldMeta,
+        val remoteOption: YdxgRemoteOptionSpec? = null,
+        val remotePrefill: YdxgRemotePrefillSpec? = null,
+    )
+
+    /** 判断 `processes/tasks/form/json` 响应是否属于移动学工（`ydxg` / `sm-bpm-expansion`）引擎。 */
+    fun looksLikeYdxgBpmPayload(raw: String): Boolean {
+        val root = parseObject(raw) ?: return false
+        val payload = unwrapDataObject(root)
+        val hasDesigner = payload["FORMDESIGNERCONFIG"] != null ||
+            payload["formDesignerConfig"] != null ||
+            !payload.str("WF_FormNumber").isNullOrBlank() ||
+            !payload.str("formNumber").isNullOrBlank()
+        if (hasDesigner) return false
+        return payload.containsKey("currentNodeConfig") ||
+            payload.containsKey("currentNodeToolbar") ||
+            payload.containsKey("nextNodeConfig") ||
+            payload.containsKey("isNewDocFlag")
+    }
+
+    fun parseYdxgFormMeta(
+        data: JsonElement?,
+        fallbackProcessId: String,
+        fallbackDocUnid: String,
+    ): YdxgFormMeta {
+        val root = data as? JsonObject ?: return YdxgFormMeta(
+            docUnid = fallbackDocUnid,
+            processId = fallbackProcessId,
+        )
+        val payload = unwrapDataObject(root)
+        val docUnid = payload.str("docUnid") ?: fallbackDocUnid
+        val processId = payload.str("processId") ?: fallbackProcessId
+        val isNewDocFlag = payload.str("isNewDocFlag") ?: "false"
+        val isFirstNodeFlag = payload.str("isFirstNodeFlag") ?: isNewDocFlag
+        val appId = payload.str("appId").orEmpty()
+        val status = payload.str("status").orEmpty()
+
+        val curNodeObj = payload.str("currentNodeConfig")?.let(::parseObject)
+        val currentNodeId = curNodeObj?.str("NODEID") ?: payload.str("currentNodeId").orEmpty()
+        val currentNodeName = curNodeObj?.str("NODENAME") ?: payload.str("currentNodeName").orEmpty()
+
+        val actionId = extractYdxgActionId(payload.str("currentNodeToolbar")) ?: "EndUserTask"
+
+        val nextNodes = mutableListOf<YdxgNextNodeMeta>()
+        val approvers = mutableListOf<BpmApproverOption>()
+        val nextArr = payload["nextNodeConfig"]?.let { el ->
+            when (el) {
+                is JsonArray -> el
+                is JsonPrimitive -> el.contentOrNull?.trim()
+                    ?.takeIf { it.startsWith("[") }
+                    ?.let { runCatching { parserJson.parseToJsonElement(it) as? JsonArray }.getOrNull() }
+                else -> null
+            }
+        }
+        nextArr?.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val nodeId = obj.str("NODEID") ?: obj.str("nodeId") ?: return@forEach
+            val nodeName = obj.str("NodeName_Router")
+                ?: obj.str("NODENAME")
+                ?: obj.str("nodeName")
+                ?: nodeId
+            val initType = obj.str("initType").orEmpty()
+            val endBizId = obj.str("ENDBUSINESSID").orEmpty()
+            nextNodes += YdxgNextNodeMeta(
+                nodeId = nodeId,
+                nodeName = nodeName,
+                initType = initType,
+                endBusinessId = endBizId,
+            )
+            val usersArr = (obj["userList"] as? JsonArray)
+                ?: (obj["users"] as? JsonArray)
+                ?: (obj["NODEUSERS"] as? JsonArray)
+            if (usersArr != null && usersArr.isNotEmpty()) {
+                usersArr.forEach { u ->
+                    val uObj = u as? JsonObject ?: return@forEach
+                    val uid = uObj.str("userId") ?: uObj.str("USERID") ?: uObj.str("id").orEmpty()
+                    val uName = uObj.str("userName") ?: uObj.str("USERNAME") ?: uObj.str("name") ?: uid
+                    if (uid.isNotBlank()) {
+                        approvers += BpmApproverOption(
+                            nodeId = nodeId,
+                            nodeName = nodeName,
+                            userId = uid,
+                            userName = uName,
+                            actionId = actionId,
+                        )
+                    }
+                }
+            } else {
+                approvers += BpmApproverOption(
+                    nodeId = nodeId,
+                    nodeName = nodeName,
+                    userId = "",
+                    userName = "",
+                    actionId = actionId,
+                )
+            }
+        }
+
+        return YdxgFormMeta(
+            docUnid = docUnid,
+            processId = processId,
+            appId = appId,
+            status = status,
+            isNewDocFlag = isNewDocFlag,
+            isFirstNodeFlag = isFirstNodeFlag,
+            currentNodeId = currentNodeId,
+            currentNodeName = currentNodeName,
+            actionId = actionId,
+            nextNodes = nextNodes,
+            approvers = approvers,
+        )
+    }
+
+    private fun extractYdxgActionId(toolbarRaw: String?): String? {
+        val raw = toolbarRaw?.trim().orEmpty()
+        if (!raw.startsWith("[")) return null
+        val arr = runCatching { parserJson.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return null
+        val toolbarIds = arr.mapNotNull { (it as? JsonObject)?.str("TOOLBARID") }
+        return when {
+            "BU1001" in toolbarIds -> "EndUserTask"
+            "BU1026" in toolbarIds -> "GoToArchived"
+            "BU1022" in toolbarIds -> "GoToSaveDoc"
+            else -> null
+        }
+    }
+
+    fun parseYdxgProcessParams(data: JsonElement?): YdxgProcessParams? {
+        val obj = data as? JsonObject ?: return null
+        val processInfo = obj["processInfo"] as? JsonObject
+        val nodeFormInfo = obj["nodeFormInfo"] as? JsonObject
+        val applyInfo = obj["processApplyInfo"] as? JsonObject
+        val jdInfo = obj["jdInfo"] as? JsonObject
+        val formId = nodeFormInfo?.str("bdid")
+            ?: processInfo?.str("bdid")
+            ?: ""
+        return YdxgProcessParams(
+            code = obj.str("code").orEmpty(),
+            ended = obj.int("end") == 1,
+            formId = formId,
+            processTitle = processInfo?.str("lcmc")
+                ?: processInfo?.str("title")
+                ?: "",
+            objId = applyInfo?.str("sqdxid").orEmpty(),
+            pkid = applyInfo?.str("stsqzjid").orEmpty(),
+            lcid = applyInfo?.str("lcid") ?: processInfo?.str("lcid").orEmpty(),
+            lcsqid = applyInfo?.str("lcsqid").orEmpty(),
+            pcid = applyInfo?.str("pcid").orEmpty(),
+            rwid = obj.str("rwid").orEmpty(),
+            jdid = jdInfo?.str("jdid").orEmpty(),
+            jdLcid = jdInfo?.str("lcid").orEmpty(),
+            fzbdsjjk = jdInfo?.str("fzbdsjjk").orEmpty(),
+            processApplyInfoJson = applyInfo?.toString() ?: "{}",
+        )
+    }
+
+    fun parseYdxgCategories(data: JsonElement?): List<YdxgCategoryMeta> {
+        val obj = data as? JsonObject ?: return emptyList()
+        val arr = obj["categoryList"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val c = el as? JsonObject ?: return@mapNotNull null
+            val flid = c.str("flid") ?: return@mapNotNull null
+            // 暂跳过一对多子表分类（sfydd == "1"），确保一对一主表信息清晰可填
+            if (c.str("sfydd") == "1") return@mapNotNull null
+            YdxgCategoryMeta(
+                flid = flid,
+                flmc = c.str("flmc").orEmpty(),
+                sjkyh = c.str("sjkyh").orEmpty(),
+                baseUrl = c.str("baseUrl").orEmpty(),
+                flstdm = c.str("flstdm").orEmpty(),
+                pxh = c.int("pxh") ?: 0,
+            )
+        }.sortedBy { it.pxh }
+    }
+
+    fun parseYdxgFields(
+        data: JsonElement?,
+        category: YdxgCategoryMeta,
+        isEditForm: Boolean = true,
+    ): List<YdxgParsedFieldItem> {
+        val arr = when (data) {
+            is JsonArray -> data
+            is JsonObject -> (data["data"] as? JsonArray) ?: (data["list"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+
+        val result = mutableListOf<YdxgParsedFieldItem>()
+        for (el in arr) {
+            val item = el as? JsonObject ?: continue
+            // 仅渲染前端标记可见（sfxs == "1"）的字段
+            val sfxs = item.str("sfxs")
+            if (sfxs != null && sfxs != "1") continue
+
+            val id = item.str("id") ?: item.str("blm") ?: item.str("stlm") ?: continue
+            val rawTitle = item.str("title")
+                ?: item.str("zdmc")
+                ?: item.str("blm")
+                ?: item.str("stlm")
+                ?: id
+            val label = cleanLabel(rawTitle).ifBlank { humanizeFallbackKey(id) }
+            val bdkjlx = item.str("bdkjlx")?.lowercase().orEmpty()
+            val featureObj = item.str("bdkjcs")?.let(::parseObject)
+            val editable = isEditForm && (item.str("sfbj") == "1")
+            val required = item.str("sfbt") == "1" && editable
+
+            val rawOptions = featureObj?.get("options")?.let(::parseOptionsElement).orEmpty()
+            val defaultVal = featureObj?.get("defaultValue")?.let { dv ->
+                when (dv) {
+                    is JsonPrimitive -> dv.contentOrNull.orEmpty()
+                    is JsonArray -> dv.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(",")
+                    else -> ""
+                }
+            }.orEmpty()
+            val initValue = item.str("value") ?: item.str("initValue") ?: defaultVal
+            val initText = item.str("text") ?: item.str("initText") ?: ""
+            val dateFormat = featureObj?.str("format")
+                ?: when (bdkjlx) {
+                    "datetimepicker" -> "YYYY-MM-DD HH:mm:ss"
+                    "datepicker" -> "YYYY-MM-DD"
+                    "monthpicker" -> "YYYY-MM"
+                    "timepicker" -> "HH:mm:ss"
+                    else -> ""
+                }
+            val placeholder = featureObj?.str("placeholder")
+                ?: item.str("zdts")
+                ?: ""
+
+            val rawKind = when {
+                bdkjlx == "upload" -> BpmFieldKind.UNSUPPORTED
+                !editable -> BpmFieldKind.READONLY
+                bdkjlx == "textarea" -> BpmFieldKind.MULTILINE
+                bdkjlx == "number" || bdkjlx == "inputnumber" -> BpmFieldKind.NUMBER
+                bdkjlx == "datetimepicker" -> BpmFieldKind.DATETIME
+                bdkjlx == "datepicker" || bdkjlx == "monthpicker" -> BpmFieldKind.DATE
+                bdkjlx == "timepicker" -> BpmFieldKind.TIME
+                bdkjlx == "switch" -> BpmFieldKind.SWITCH
+                bdkjlx == "checkbox" || bdkjlx == "multiselect" -> BpmFieldKind.MULTI_SELECT
+                bdkjlx == "radio" || bdkjlx == "select" || bdkjlx == "nhcascader" -> BpmFieldKind.SELECT
+                else -> BpmFieldKind.TEXT
+            }
+
+            val (kind, finalOptions) = refineFieldSemantics(
+                key = item.str("blm") ?: item.str("stlm") ?: id,
+                label = label,
+                value = initValue.ifBlank { initText },
+                kind = rawKind,
+                options = rawOptions,
+                explicitReadOnly = !editable,
+            )
+
+            // 若是只读且存在中文显示文本（text），优先展示可读文本
+            val displayOrCodeValue = if (kind == BpmFieldKind.READONLY && initText.isNotBlank()) {
+                initText
+            } else {
+                initValue
+            }
+
+            val sign = featureObj?.str("sign").orEmpty()
+            val remoteOption = if (
+                (kind == BpmFieldKind.SELECT || kind == BpmFieldKind.MULTI_SELECT) &&
+                finalOptions.isEmpty() &&
+                sign.isNotBlank()
+            ) {
+                YdxgRemoteOptionSpec(
+                    fieldKey = id,
+                    sign = sign,
+                    baseUrl = featureObj?.str("baseUrl").orEmpty().ifBlank { category.baseUrl },
+                    otherUrl = featureObj?.str("otherUrl").orEmpty(),
+                    isCascader = bdkjlx == "nhcascader",
+                )
+            } else {
+                null
+            }
+
+            val jkUrl = item.str("jkUrl").orEmpty()
+            val remotePrefill = if (jkUrl.isNotBlank() && initValue.isBlank()) {
+                YdxgRemotePrefillSpec(
+                    fieldKey = id,
+                    jkUrl = jkUrl,
+                    valueField = item.str("zzd").orEmpty(),
+                    textField = item.str("wbzd").orEmpty(),
+                )
+            } else {
+                null
+            }
+
+            result += YdxgParsedFieldItem(
+                field = BpmField(
+                    key = id,
+                    label = label,
+                    kind = kind,
+                    value = displayOrCodeValue,
+                    required = required && kind != BpmFieldKind.READONLY && kind != BpmFieldKind.UNSUPPORTED,
+                    placeholder = placeholder,
+                    options = finalOptions,
+                    componentType = bdkjlx.ifBlank { "ydxg" },
+                    dateFormat = dateFormat,
+                ),
+                meta = YdxgFieldMeta(
+                    id = id,
+                    flid = category.flid,
+                    bdkjlx = bdkjlx,
+                    bm = item.str("bm").orEmpty(),
+                    zsbm = item.str("zsbm").orEmpty(),
+                    blm = item.str("blm").orEmpty(),
+                    sfjlbgjl = item.str("sfjlbgjl").orEmpty(),
+                    initValue = item.str("initValue") ?: item.str("value").orEmpty(),
+                    initText = item.str("initText") ?: item.str("text").orEmpty(),
+                    jdid = item.str("jdid").orEmpty(),
+                    title = rawTitle,
+                ),
+                remoteOption = remoteOption,
+                remotePrefill = remotePrefill,
+            )
+        }
+        return result
+    }
+
+    fun parseYdxgRemoteOptions(data: JsonElement?): List<BpmOption> {
+        val arr = when (data) {
+            is JsonArray -> data
+            is JsonObject -> (data["data"] as? JsonArray) ?: (data["list"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val value = obj.str("value")
+                ?: obj.str("VALUE")
+                ?: obj.str("dm")
+                ?: obj.str("DM")
+                ?: obj.str("id")
+                ?: obj.str("code")
+                ?: return@mapNotNull null
+            val label = obj.str("label")
+                ?: obj.str("LABEL")
+                ?: obj.str("text")
+                ?: obj.str("TEXT")
+                ?: obj.str("mc")
+                ?: obj.str("MC")
+                ?: obj.str("name")
+                ?: value
+            BpmOption(label = label, value = value)
+        }
+    }
+
+    fun buildYdxgSaveAllBody(
+        session: YdxgFormSession,
+        fields: List<BpmField>,
+        values: Map<String, String>,
+    ): String {
+        val fieldByKey = fields.associateBy { it.key }
+        val metasByCategory = session.fieldMetas.groupBy { it.flid }
+
+        val onedto = buildJsonArray {
+            session.categories.sortedBy { it.pxh }.forEach { cat ->
+                val catMetas = metasByCategory[cat.flid].orEmpty()
+                val dtoArray = buildJsonArray {
+                    catMetas.forEach { meta ->
+                        val field = fieldByKey[meta.id]
+                        if (field == null || !field.isEditable) return@forEach
+                        val currentVal = values[meta.id] ?: meta.initValue
+                        val changed = currentVal != meta.initValue || currentVal.isNotBlank()
+                        if (!changed) return@forEach
+                        val resolvedText = resolveOptionLabel(field, currentVal)
+                        add(
+                            buildJsonObject {
+                                put("id", meta.id)
+                                put("bdkjlx", meta.bdkjlx)
+                                put("isChange", true)
+                                put("bm", meta.bm)
+                                put("zsbm", meta.zsbm)
+                                put("blm", meta.blm)
+                                if (meta.sfjlbgjl.isNotBlank()) put("sfjlbgjl", meta.sfjlbgjl)
+                                put("initValue", meta.initValue)
+                                put("value", currentVal)
+                                if (meta.jdid.isNotBlank()) put("jdid", meta.jdid)
+                                put("title", meta.title)
+                                put("initText", meta.initText)
+                                put("text", resolvedText)
+                            },
+                        )
+                    }
+                }
+                if (dtoArray.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put("id", session.objId)
+                            if (cat.sjkyh.isNotBlank()) put("sjkyh", cat.sjkyh)
+                            put("dto", dtoArray)
+                            put("flid", cat.flid)
+                            if (cat.baseUrl.isNotBlank()) put("baseUrl", cat.baseUrl)
+                            if (cat.flstdm.isNotBlank()) put("flstdm", cat.flstdm)
+                            if (session.pkid.isNotBlank()) put("pkid", session.pkid)
+                            put("lcslid", session.lcsqid)
+                            put("pxh", cat.pxh)
+                        },
+                    )
+                }
+            }
+        }
+
+        return buildJsonObject {
+            put("onedto", onedto)
+            put("manydto", buildJsonArray {})
+            if (session.rwid.isNotBlank()) put("rwid", session.rwid)
+            put("userId", session.objId)
+            if (session.jdid.isNotBlank()) put("jdid", session.jdid)
+            put("lcslid", session.lcsqid)
+        }.toString()
+    }
+
+    fun buildYdxgCheckLimitBody(
+        session: YdxgFormSession,
+        selectedApprover: BpmApproverOption?,
+    ): String {
+        val nextNode = resolveNextNode(session, selectedApprover)
+        val spzt = computeYdxgSpzt(session, nextNode, actionId = selectedApprover?.actionId.orEmpty().ifBlank { "EndUserTask" })
+        val applyObj = parseObject(session.processApplyInfoJson) ?: buildJsonObject {}
+        return buildJsonObject {
+            put("processApplyInfo", applyObj)
+            put("spzt", spzt)
+        }.toString()
+    }
+
+    fun buildYdxgSaveProcessBody(
+        session: YdxgFormSession,
+        selectedApprover: BpmApproverOption?,
+        remark: String,
+        branchFormData: JsonElement? = null,
+    ): String {
+        val nextNode = resolveNextNode(session, selectedApprover)
+        val nextNodeId = selectedApprover?.nodeId?.ifBlank { null }
+            ?: nextNode?.nodeId.orEmpty()
+        val actionId = selectedApprover?.actionId?.ifBlank { null } ?: "EndUserTask"
+        val nextUserList = selectedApprover?.userId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { uid -> if (nextNodeId.isNotBlank() && !uid.contains('$')) "$uid\$$nextNodeId" else uid }
+            .orEmpty()
+        val spzt = computeYdxgSpzt(session, nextNode, actionId)
+        val applyObj = parseObject(session.processApplyInfoJson) ?: buildJsonObject {}
+        val cleanRemark = remark.trim()
+
+        val bpmApplyInfo = buildJsonObject {
+            put("docUnid", session.lcsqid)
+            put("processId", session.lcid)
+            put("actionId", actionId)
+            put("nextNodeId", nextNodeId)
+            put("nextUserList", nextUserList)
+            if (session.appId.isNotBlank()) put("appId", session.appId)
+            put("currentNodeId", session.currentNodeId)
+            put("currentNodeName", session.currentNodeName)
+            put("isNewDocFlag", session.isNewDocFlag)
+            put("isFirstNodeFlag", session.isFirstNodeFlag)
+            put("WF_CopyUserList", "")
+            put("copyUserId", "")
+            put("WF_Remark", cleanRemark)
+            put("remark", cleanRemark)
+            put("remarkSign", "")
+            put("docStatus", session.status)
+        }
+
+        return buildJsonObject {
+            put("bpmApplyInfo", bpmApplyInfo)
+            put("processApplyInfo", applyObj)
+            put("isNewDocFlag", session.isNewDocFlag)
+            if (!nextNode?.initType.isNullOrBlank()) put("initType", nextNode?.initType.orEmpty())
+            put("spzt", spzt)
+            if (branchFormData != null) put("formData", branchFormData)
+        }.toString()
+    }
+
+    private fun resolveNextNode(
+        session: YdxgFormSession,
+        selectedApprover: BpmApproverOption?,
+    ): YdxgNextNodeMeta? {
+        val targetId = selectedApprover?.nodeId.orEmpty()
+        return session.nextNodes.firstOrNull { it.nodeId == targetId }
+            ?: session.nextNodes.firstOrNull()
+    }
+
+    private fun computeYdxgSpzt(
+        session: YdxgFormSession,
+        nextNode: YdxgNextNodeMeta?,
+        actionId: String,
+    ): String {
+        var spzt = if (nextNode?.endBusinessId == "1") "2" else "3"
+        if (actionId == "GoToFirstNode" || actionId == "GoToPrevNode") spzt = "1"
+        if (session.isNewDocFlag == "true") spzt = "1"
+        if (actionId == "GoToSaveDoc") spzt = "0"
+        if (nextNode?.initType == "end") {
+            spzt = if (nextNode.endBusinessId == "1") "2" else "3"
+        }
+        return spzt
+    }
+
+    private fun resolveOptionLabel(field: BpmField, value: String): String {
+        if (field.options.isEmpty() || value.isBlank()) return value
+        val selectedVals = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val labels = selectedVals.map { v ->
+            field.options.firstOrNull { it.value == v || it.label == v }?.label ?: v
+        }
+        return labels.joinToString(",")
+    }
+
+    private fun containsCjk(text: String): Boolean =
+        text.any { ch -> ch in '\u4E00'..'\u9FFF' }
 
     /**
      * 解析 `processes/tasks/node/nodeAndUsers` 的审批节点与可选审批人。
@@ -1008,19 +1604,34 @@ object BpmFormParser {
 
     private fun humanizeFallbackKey(key: String): String = when (key.lowercase()) {
         "xm", "name", "sqr", "studentname" -> "姓名"
-        "xh", "stuno", "studentno", "userid" -> "学号"
-        "xy", "college", "dept", "sqbm" -> "学院 / 部门"
-        "zy", "major" -> "专业"
-        "bj", "classname", "class" -> "班级"
-        "dh", "lxdh", "phone", "mobile", "tel" -> "联系电话"
+        "xh", "stuno", "studentno" -> "学号"
+        "xb", "sex", "gender" -> "性别"
+        "nj", "grade" -> "年级"
+        "xy", "college", "dept", "sqbm", "xymc" -> "学院"
+        "zy", "major", "zymc" -> "专业"
+        "bj", "classname", "class", "bjmc" -> "班级"
+        "ss", "ssh", "qsh", "dorm", "dormitory" -> "宿舍号"
+        "fdy", "counselor" -> "辅导员"
+        "dh", "lxdh", "sjh", "phone", "mobile", "tel" -> "联系电话"
         "qjlx", "leavetype", "type" -> "请假类型"
         "kssj", "starttime", "startdate", "qjkssj" -> "开始时间"
         "jssj", "endtime", "enddate", "qjjssj" -> "结束时间"
+        "lxsj", "leavetime", "departtime" -> "离校时间"
+        "fxsj", "returntime", "backtime" -> "返校时间"
         "qjts", "days", "leavedays" -> "请假天数"
-        "qjyy", "qjsy", "reason", "leavereason" -> "请假原因"
-        "qx", "destination", "qjqx" -> "外出地点 / 去向"
-        "jjlxr", "emergencycontact" -> "紧急联系人"
-        "jjlxdh", "emergencyphone" -> "紧急联系电话"
+        "qjyy", "qjsy", "reason", "leavereason", "lxyy" -> "事由说明"
+        "qx", "destination", "qjqx", "lxqx", "jjrqx" -> "去向"
+        "lxdd", "qxdz", "xxdz", "address" -> "详细地址"
+        "jtgj", "jtfs", "transport", "vehicle" -> "交通方式"
+        "cc", "hbh", "trainno", "flightno" -> "车次 / 航班号"
+        "sflx", "isleave" -> "是否离校"
+        "sfls", "isstay" -> "是否留校"
+        "sfhj", "isgohome" -> "是否回家"
+        "jjlxr", "emergencycontact", "jzlxr", "jzxm" -> "紧急联系人"
+        "jjlxdh", "emergencyphone", "jzdh", "jzphone" -> "紧急联系电话"
+        "jtdz", "homeaddress" -> "家庭住址"
+        "bz", "remark", "note" -> "备注"
+        "fbbt", "jjrmc" -> "节假日批次"
         else -> key
     }
 

@@ -28,15 +28,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -80,8 +75,10 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -451,7 +448,7 @@ fun LibraryScreen(
                 title = { Text("图书借阅") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -692,14 +689,20 @@ private fun LoansTab(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
+                        val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                         OutlinedButton(onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("lib_diag", state.diagnostic))
+                            markDiagCopied()
                             onCopied()
                         }) {
-                            Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            MorphIcon(
+                                icon = if (diagCopied) AppIcons.Check else AppIcons.ContentCopy,
+                                contentDescription = null,
+                                size = 16.dp,
+                            )
                             Spacer(Modifier.width(4.dp))
-                            Text("复制")
+                            Text(if (diagCopied) "已复制" else "复制")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -763,11 +766,11 @@ private fun SearchTab(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (query.isNotEmpty()) {
                                 IconButton(onClick = onClearQuery) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "清空搜索词")
+                                    MorphIcon(AppIcons.Close, contentDescription = "清空搜索词", size = 18.dp)
                                 }
                             }
                             IconButton(onClick = ::submitSearch) {
-                                Icon(Icons.Rounded.Search, contentDescription = "检索")
+                                MorphIcon(AppIcons.Search, contentDescription = "检索", size = 20.dp)
                             }
                         }
                     },
@@ -831,7 +834,7 @@ private fun SearchTab(
                         onClick = onShuffleDiscover,
                         enabled = !state.discoverLoading,
                     ) {
-                        Icon(AppIcons.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        MorphIcon(AppIcons.Shuffle, contentDescription = null, size = 16.dp)
                         Spacer(Modifier.width(4.dp))
                         Text(if (state.discoverLoading) "挑书中…" else "换一批")
                     }
@@ -947,14 +950,18 @@ private fun BookHitCard(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hit.callNo.isNotBlank()) {
+                            val (callNoCopied, markCallNoCopied) = rememberCopyMorphTrigger()
                             StatusPill(
                                 text = "索书号 ${hit.callNo}",
                                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                icon = AppIcons.ContentCopy,
+                                icon = if (callNoCopied) AppIcons.Check else AppIcons.ContentCopy,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onCopyCallNo(hit.callNo) },
+                                    .clickable {
+                                        onCopyCallNo(hit.callNo)
+                                        markCallNoCopied()
+                                    },
                             )
                         }
                         if (hit.mediaType.isNotBlank()) {
@@ -968,15 +975,16 @@ private fun BookHitCard(
                 }
             }
             IconButton(onClick = onToggleBookmark, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                MorphIcon(
+                    icon = if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
                     contentDescription = if (bookmarked) "取消收藏" else "收藏到书单",
                     tint = if (bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+                    size = 20.dp,
+                    active = bookmarked,
                 )
             }
             if (hit.bookRecno.isNotBlank()) {
-                Icon(AppIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                MorphIcon(AppIcons.ChevronRight, contentDescription = null, size = 18.dp)
             }
         }
     }
@@ -1053,7 +1061,7 @@ private fun CategoriesTab(
             BentoCard(modifier = Modifier.fillMaxWidth(), onClick = { onPickCategory(cat) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(cat.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    Icon(AppIcons.ChevronRight, contentDescription = null)
+                    MorphIcon(AppIcons.ChevronRight, contentDescription = null, size = 20.dp)
                 }
             }
         }

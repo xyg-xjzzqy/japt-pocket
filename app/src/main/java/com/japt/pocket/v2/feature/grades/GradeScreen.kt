@@ -25,17 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -71,6 +64,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
@@ -525,13 +519,13 @@ fun GradeScreen(
                 title = { Text("成绩与绩点分析") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     if (state.grades.isNotEmpty()) {
                         IconButton(onClick = { showSimulator = true }) {
-                            Icon(AppIcons.Calculate, contentDescription = "GPA 模拟算分")
+                            MorphIcon(AppIcons.Calculate, contentDescription = "GPA 模拟算分")
                         }
                     }
                 },
@@ -595,11 +589,11 @@ fun GradeScreen(
                             value = keyword,
                             onValueChange = { keyword = it },
                             placeholder = { Text("搜索课程名 / 教师 / 课程性质") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                             trailingIcon = if (keyword.isNotEmpty()) {
                                 {
                                     IconButton(onClick = { keyword = "" }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                                        MorphIcon(AppIcons.Close, contentDescription = "清除搜索", size = 18.dp)
                                     }
                                 }
                             } else {
@@ -654,9 +648,9 @@ fun GradeScreen(
                     if (!state.zfConnected) {
                         EmptyStateCard(
                             icon = AppIcons.Grade,
-                            title = "连接校园账号自动查成绩",
-                            message = "支持一次账密一键双登，连接后将自动从正方教务直连拉取全部学期成绩并离线加密缓存。",
-                            actionLabel = if (!state.casConnected) "一键连接校园账号" else "连接教务系统",
+                            title = "登录教务查看成绩",
+                            message = "登录后将自动同步全部学期成绩和绩点，离线也可查看。",
+                            actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务系统",
                             onAction = { onOpenLogin(state.preferredLoginKind) },
                         )
                     } else {
@@ -672,7 +666,7 @@ fun GradeScreen(
             } else if (visibleGrades.isEmpty()) {
                 item(key = "filter_empty") {
                     EmptyStateCard(
-                        icon = Icons.Rounded.Search,
+                        icon = AppIcons.Search,
                         title = "没有符合筛选条件的课程",
                         message = "清空搜索词或切回「默认顺序」查看全部 ${state.grades.size} 门成绩。",
                         actionLabel = "重置筛选",
@@ -745,7 +739,7 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(AppIcons.TrendingUp, contentDescription = null, tint = lineColor, modifier = Modifier.size(18.dp))
+            MorphIcon(AppIcons.TrendingUp, contentDescription = null, tint = lineColor, size = 18.dp)
             Text("各学期绩点走势", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             val delta = points.last().gpa - points.first().gpa
             Text(
@@ -937,7 +931,7 @@ private fun GpaSimulatorSheet(
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                MorphIcon(AppIcons.Add, contentDescription = null, size = 18.dp)
                 Spacer(Modifier.width(6.dp))
                 Text("加入模拟测算")
             }
@@ -964,7 +958,7 @@ private fun GpaSimulatorSheet(
                                     onClick = { added.remove(item) },
                                     modifier = Modifier.size(28.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "移除", modifier = Modifier.size(16.dp))
+                                    MorphIcon(AppIcons.Delete, contentDescription = "移除", size = 16.dp)
                                 }
                             }
                         }
@@ -1013,28 +1007,24 @@ private fun GradeSummaryHero(
             Triple("<60", fail, Color(0xFFD93025)),
         ).filter { it.second > 0 }
     }
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
-        ),
-    )
-
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(gradient)
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(semesterLabel, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text(
+                    semesterLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
                 FreshnessBadge(updatedAtMillis = updatedAtMillis)
             }
             Spacer(Modifier.height(14.dp))
@@ -1060,7 +1050,7 @@ private fun GradeSummaryHero(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(7.dp)
                         .clip(RoundedCornerShape(999.dp)),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -1068,7 +1058,7 @@ private fun GradeSummaryHero(
                         Box(
                             modifier = Modifier
                                 .weight(count.toFloat())
-                                .height(8.dp)
+                                .height(7.dp)
                                 .background(tint.copy(alpha = 0.88f)),
                         )
                     }
@@ -1077,7 +1067,7 @@ private fun GradeSummaryHero(
                 Text(
                     text = buckets.joinToString(" · ") { "${it.first} ${it.second}门" },
                     style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (stats.failedCount > 0) {
@@ -1086,6 +1076,8 @@ private fun GradeSummaryHero(
                     text = "有 ${stats.failedCount} 门未通过",
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    showDot = true,
+                    dotColor = MaterialTheme.colorScheme.error,
                 )
             }
         }
@@ -1104,6 +1096,7 @@ private fun KpiMetric(
                 targetValue = numeric,
                 formatter = { "%.2f".format(it) },
                 style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
             )
         } else {
@@ -1112,7 +1105,7 @@ private fun KpiMetric(
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

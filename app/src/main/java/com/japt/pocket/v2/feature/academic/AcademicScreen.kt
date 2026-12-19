@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,15 +24,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Warning
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -247,7 +243,7 @@ fun AcademicScreen(
                 title = { Text("校历与学业") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -286,9 +282,9 @@ fun AcademicScreen(
                         item(key = "unauth") {
                             EmptyStateCard(
                                 icon = AppIcons.CalendarMonth,
-                                title = "连接校园账号查看校历与学业",
-                                message = "全原生直连正方教务 JSON 接口，同步学校官方校历、本学期选课清单、学籍档案、评教与学业预警状态。",
-                                actionLabel = if (!state.casConnected) "一键连接校园账号" else "连接正方教务",
+                                title = "登录校园账号",
+                                message = "登录后可查看校历、选课、学籍信息和评教状态。",
+                                actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务系统",
                                 onAction = { onOpenLogin(state.preferredLoginKind) },
                             )
                         }
@@ -350,9 +346,9 @@ private fun CalendarTab(
             item(key = "cal_empty") {
                 EmptyStateCard(
                     icon = AppIcons.CalendarMonth,
-                    title = "暂未同步到官方校历",
-                    message = "下拉刷新或点击下方按钮，直连正方校历接口自动校准本学期起止周次。",
-                    actionLabel = "立即同步",
+                    title = "暂未获取到校历",
+                    message = "下拉刷新或点击下方按钮同步本学期教学周历。",
+                    actionLabel = "同步校历",
                     onAction = onRefresh,
                 )
             }
@@ -366,10 +362,10 @@ private fun CalendarTab(
                     trailing = {
                         TextButton(onClick = { showAllWeeks = !showAllWeeks }) {
                             Text(if (showAllWeeks) "只看近期" else "全部 ${cal.totalWeeks} 周")
-                            Icon(
-                                imageVector = if (showAllWeeks) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                            MorphIcon(
+                                icon = if (showAllWeeks) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                size = 18.dp,
                             )
                         }
                     },
@@ -418,18 +414,14 @@ private fun EnrolledCoursesTab(
                 EmptyStateCard(
                     icon = AppIcons.MenuBook,
                     title = "暂无本学期选课记录",
-                    message = "下拉或点击下方同步，直连正方教务 N255010 选课接口拉取全部已选课程与学分。",
-                    actionLabel = "同步选课清单",
+                    message = "下拉刷新或点击下方按钮同步已选课程与学分。",
+                    actionLabel = "同步选课",
                     onAction = onRefresh,
                 )
             }
         } else {
             item(key = "enr_summary") {
-                BentoCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ) {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -438,13 +430,13 @@ private fun EnrolledCoursesTab(
                             Text(
                                 text = "本学期已选 ${visibleCourses.size} 门课程",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "合计 ${totalCredits} 学分 · 正方 N255010 原生同步",
+                                text = "共 ${totalCredits} 学分",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         FreshnessBadge(updatedAtMillis = state.updatedAtMillis)
@@ -595,11 +587,12 @@ private fun ProfileAndStatusTab(
                             MaterialTheme.colorScheme.surfaceContainerLow
                         },
                     ) {
-                        Icon(
-                            imageVector = if ((st?.warningCount ?: 0) > 0) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
+                        MorphIcon(
+                            icon = if ((st?.warningCount ?: 0) > 0) AppIcons.Warning else AppIcons.CheckCircle,
                             contentDescription = null,
                             tint = if ((st?.warningCount ?: 0) > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+                            size = 22.dp,
+                            active = true,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text("学业预警", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -623,11 +616,12 @@ private fun ProfileAndStatusTab(
                             MaterialTheme.colorScheme.surfaceContainerLow
                         },
                     ) {
-                        Icon(
-                            imageVector = AppIcons.RateReview,
+                        MorphIcon(
+                            icon = AppIcons.RateReview,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+                            size = 22.dp,
+                            active = (st?.evalPendingCount ?: 0) > 0,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text("学生评教", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -693,33 +687,34 @@ private fun CalendarHeroCard(
     val curWeek = remember(calendar, today) { calendar.currentWeek(today) }
     val daysLeft = remember(calendar, today) { calendar.daysUntilEnd(today) }
     val progress = (curWeek.toFloat() / calendar.totalWeeks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
-        ),
-    )
 
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(gradient)
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(AppIcons.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 18.dp, active = true)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = calendar.termLabel,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 FreshnessBadge(updatedAtMillis = updatedAtMillis)
@@ -729,13 +724,14 @@ private fun CalendarHeroCard(
                 Text(
                     text = "第 $curWeek 周",
                     style = MaterialTheme.typography.displaySmall.tabular(),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "/ 共 ${calendar.totalWeeks} 周",
                     style = MaterialTheme.typography.titleMedium.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
@@ -744,10 +740,10 @@ private fun CalendarHeroCard(
                 progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(7.dp)
+                    .height(6.dp)
                     .clip(RoundedCornerShape(999.dp)),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f),
+                trackColor = MaterialTheme.colorScheme.primaryContainer,
                 strokeCap = StrokeCap.Round,
             )
             Spacer(Modifier.height(12.dp))
@@ -762,7 +758,7 @@ private fun CalendarHeroCard(
                         if (calendar.endDate.isNotBlank()) append(" · 结课 ${calendar.endDate}")
                     },
                     style = MaterialTheme.typography.bodySmall.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.84f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 daysLeft?.let { d ->
@@ -885,11 +881,12 @@ private fun AcademicProfileCard(profile: ZfStudentProfile) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
+            MorphIcon(
                 AppIcons.School,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
+                size = 20.dp,
+                active = true,
             )
             Text(
                 text = listOf(profile.name, profile.studentId)

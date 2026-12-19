@@ -25,9 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -35,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -59,7 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.data.logistics.CreateRepairRequest
 import com.japt.pocket.v2.data.logistics.CreateSecondHandRequest
 import com.japt.pocket.v2.data.logistics.GuestbookPost
@@ -193,7 +191,7 @@ internal fun CreateRepairSheet(
                             )
                         },
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        MorphIcon(AppIcons.Add, contentDescription = null, size = 16.dp)
                         Spacer(Modifier.width(4.dp))
                         Text("添加到报修项目清单")
                     }
@@ -209,7 +207,7 @@ internal fun CreateRepairSheet(
                                 onClick = { selectedItems.removeAt(idx) },
                                 label = { Text(item.displayLabel()) },
                                 trailingIcon = {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "移除", modifier = Modifier.size(16.dp))
+                                    MorphIcon(AppIcons.Close, contentDescription = "移除", size = 16.dp)
                                 },
                             )
                         }
@@ -817,10 +815,20 @@ internal fun SecondHandDetailSheet(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (item.mobile.isNotBlank()) {
+                            val (phoneCopied, markPhoneCopied) = rememberCopyMorphTrigger()
                             AssistChip(
-                                onClick = { copyText("手机号", item.mobile) },
+                                onClick = {
+                                    copyText("手机号", item.mobile)
+                                    markPhoneCopied()
+                                },
                                 label = { Text("复制电话 ${item.mobile}") },
-                                leadingIcon = { Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                leadingIcon = {
+                                    MorphIcon(
+                                        icon = if (phoneCopied) AppIcons.Check else AppIcons.ContentCopy,
+                                        contentDescription = null,
+                                        size = 16.dp,
+                                    )
+                                },
                             )
                         }
                         if (item.wxqq.isNotBlank()) {
@@ -949,7 +957,7 @@ private fun PhotoUploadRow(
                 Spacer(Modifier.width(6.dp))
                 Text("上传中…")
             } else {
-                Icon(AppIcons.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                MorphIcon(AppIcons.PhotoLibrary, contentDescription = null, size = 16.dp)
                 Spacer(Modifier.width(6.dp))
                 Text("上传图片 ($photoCount/$maxCount)")
             }

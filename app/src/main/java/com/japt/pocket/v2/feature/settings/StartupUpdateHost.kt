@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.data.update.ApkDownloadState
 import com.japt.pocket.v2.data.update.ApkInstallLaunchResult
@@ -205,10 +205,12 @@ fun StartupUpdateHost(
                 }
             },
             icon = {
-                Icon(
-                    imageVector = AppIcons.SystemUpdate,
+                MorphIcon(
+                    icon = AppIcons.SystemUpdate,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
+                    active = true,
+                    drawOnEnter = true,
                 )
             },
             title = {
@@ -329,7 +331,7 @@ fun StartupUpdateHost(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                                MorphIcon(AppIcons.CloudDownload, contentDescription = null, size = 17.dp)
                                 Spacer(Modifier.width(6.dp))
                                 Text("GitHub 更新")
                             }
@@ -357,7 +359,7 @@ fun StartupUpdateHost(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(AppIcons.Cloud, contentDescription = null, modifier = Modifier.size(17.dp))
+                        MorphIcon(AppIcons.Cloud, contentDescription = null, size = 17.dp)
                         Spacer(Modifier.width(6.dp))
                         val suffix = viewModel.cloudDriveCode.trim().takeIf { it.isNotBlank() }?.let { "（密码 $it）" }.orEmpty()
                         Text("网盘更新$suffix")

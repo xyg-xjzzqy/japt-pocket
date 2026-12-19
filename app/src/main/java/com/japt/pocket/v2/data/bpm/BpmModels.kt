@@ -60,6 +60,60 @@ data class BpmApproverOption(
 }
 
 @Serializable
+data class YdxgFieldMeta(
+    val id: String,
+    val flid: String,
+    val bdkjlx: String = "",
+    val bm: String = "",
+    val zsbm: String = "",
+    val blm: String = "",
+    val sfjlbgjl: String = "",
+    val initValue: String = "",
+    val initText: String = "",
+    val jdid: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class YdxgCategoryMeta(
+    val flid: String,
+    val flmc: String = "",
+    val sjkyh: String = "",
+    val baseUrl: String = "",
+    val flstdm: String = "",
+    val pxh: Int = 0,
+)
+
+@Serializable
+data class YdxgNextNodeMeta(
+    val nodeId: String,
+    val nodeName: String = "",
+    val initType: String = "",
+    val endBusinessId: String = "",
+)
+
+@Serializable
+data class YdxgFormSession(
+    val lcid: String,
+    val lcsqid: String,
+    val appId: String = "",
+    val status: String = "",
+    val isNewDocFlag: String = "true",
+    val isFirstNodeFlag: String = "true",
+    val currentNodeId: String = "",
+    val currentNodeName: String = "",
+    val objId: String = "",
+    val pkid: String = "",
+    val rwid: String = "",
+    val jdid: String = "",
+    val fzbdsjjk: String = "",
+    val processApplyInfoJson: String = "{}",
+    val categories: List<YdxgCategoryMeta> = emptyList(),
+    val fieldMetas: List<YdxgFieldMeta> = emptyList(),
+    val nextNodes: List<YdxgNextNodeMeta> = emptyList(),
+)
+
+@Serializable
 data class BpmLeaveForm(
     val processId: String,
     val docUnid: String = "",
@@ -73,6 +127,8 @@ data class BpmLeaveForm(
     val initialValues: Map<String, String> = emptyMap(),
     val approvers: List<BpmApproverOption> = emptyList(),
     val diagnostic: String = "",
+    val ydxgSession: YdxgFormSession? = null,
+    val fallbackUrl: String = "",
 ) {
     val hasSchemaFields: Boolean
         get() = fields.any { it.kind != BpmFieldKind.SECTION }

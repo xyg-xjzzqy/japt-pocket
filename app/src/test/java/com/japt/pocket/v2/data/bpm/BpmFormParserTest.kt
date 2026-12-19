@@ -338,4 +338,171 @@ class BpmFormParserTest {
         )
         assertEquals(BpmFieldKind.MULTILINE, reasonKind)
     }
+
+    @Test
+    fun synthesizeFieldsFiltersOutAllYdxgAndEasyUiEngineMetadataKeys() {
+        val leakedEngineMap = mapOf(
+            "currentNodeToolbar" to """[{"TOOLBARID":"BU1001","TOOLBARHTML":"<a class=\"easyui-linkbutton\">提交</a>"}]""",
+            "isNewDocFlag" to "true",
+            "orunid" to "abc123",
+            "actionNodeName" to "学生填报",
+            "currentNodeConfig" to """{"NODEID":"T10001","NODENAME":"学生填报"}""",
+            "processModConfig" to "{}",
+            "applyLimitMsg" to "",
+            "nextNodeConfig" to """[{"NODEID":"T10002"}]""",
+            "isBackFlag" to "false",
+            "reassignmentFlag" to "false",
+            "CurrentUserDoc" to "{}",
+            "_t" to "1700000000",
+            "TaskAreaInForm" to "1",
+            "remarkOnTop" to "false",
+            "showSecondCopyTo" to "false",
+            "isFirstNodeFlag" to "true",
+            "actionUserName" to "张三",
+            "UseSignImage" to "0",
+            "nextNodeConditionExpression" to "",
+            "unknownAsciiMeta" to "bar",
+        )
+        val fields = BpmFormParser.synthesizeFieldsFromPrefill(leakedEngineMap)
+        assertTrue("Engine metadata keys must never leak to student form: $fields", fields.isEmpty())
+
+        val realBusinessMap = leakedEngineMap + mapOf(
+            "lxsj" to "2026-05-01 08:00",
+            "lxqx" to "江西省吉安市",
+            "jtgj" to "高铁",
+        )
+        val businessFields = BpmFormParser.synthesizeFieldsFromPrefill(realBusinessMap)
+        assertEquals(3, businessFields.size)
+        assertEquals("离校时间", businessFields.first { it.key == "lxsj" }.label)
+        assertEquals("去向", businessFields.first { it.key == "lxqx" }.label)
+        assertEquals("交通方式", businessFields.first { it.key == "jtgj" }.label)
+    }
+
+    @Test
+    fun ydxgProtocolParsesHolidayDynamicFormAndBuildsSavePayloads() {
+        val rawTaskForm = """
+            {
+              "meta": { "success": true, "statusCode": 200 },
+              "data": {
+                "docUnid": "doc_holiday_01",
+                "processId": "f399348f-6977-4460-983a-34521d740662",
+                "isNewDocFlag": "true",
+                "isFirstNodeFlag": "true",
+                "currentNodeConfig": "{\"NODEID\":\"T10001\",\"NODENAME\":\"学生登记\"}",
+                "currentNodeToolbar": "[{\"TOOLBARID\":\"BU1001\",\"TOOLBARNAME\":\"提交\"}]",
+                "nextNodeConfig": "[{\"NODEID\":\"T10002\",\"NodeName_Router\":\"辅导员审核\",\"initType\":\"task\",\"ENDBUSINESSID\":\"0\",\"userList\":[{\"userId\":\"T009\",\"userName\":\"李老师\"}]}]"
+              }
+            }
+        """.trimIndent()
+
+        assertTrue(BpmFormParser.looksLikeYdxgBpmPayload(rawTaskForm))
+
+        val meta = BpmFormParser.parseYdxgFormMeta(
+            data = Json.parseToJsonElement(rawTaskForm),
+            fallbackProcessId = "f399348f-6977-4460-983a-34521d740662",
+            fallbackDocUnid = "doc_holiday_01",
+        )
+        assertEquals("T10001", meta.currentNodeId)
+        assertEquals("学生登记", meta.currentNodeName)
+        assertEquals("EndUserTask", meta.actionId)
+        assertEquals(1, meta.approvers.size)
+        assertEquals("辅导员审核 · 李老师", meta.approvers.first().displayLabel)
+
+        val rawFields = Json.parseToJsonElement(
+            """
+            [
+              {
+                "id": "f_xm",
+                "title": "姓名",
+                "blm": "xm",
+                "bm": "T_JJR",
+                "zsbm": "T_JJR",
+                "bdkjlx": "input",
+                "sfxs": "1",
+                "sfbj": "0",
+                "sfbt": "0",
+                "value": "张三",
+                "text": "张三"
+              },
+              {
+                "id": "f_qx",
+                "title": "离校去向",
+                "blm": "lxqx",
+                "bm": "T_JJR",
+                "zsbm": "T_JJR",
+                "bdkjlx": "radio",
+                "bdkjcs": "{\"options\":[{\"label\":\"回家\",\"value\":\"1\"},{\"label\":\"留校\",\"value\":\"2\"}]}",
+                "sfxs": "1",
+                "sfbj": "1",
+                "sfbt": "1",
+                "value": ""
+              },
+              {
+                "id": "f_lxsj",
+                "title": "离校时间",
+                "blm": "lxsj",
+                "bm": "T_JJR",
+                "zsbm": "T_JJR",
+                "bdkjlx": "datetimepicker",
+                "sfxs": "1",
+                "sfbj": "1",
+                "sfbt": "1",
+                "value": ""
+              },
+              {
+                "id": "f_hidden",
+                "title": "内部隐藏列",
+                "blm": "internal_col",
+                "bdkjlx": "input",
+                "sfxs": "0",
+                "sfbj": "1"
+              }
+            ]
+            """.trimIndent(),
+        )
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "离校信息", sjkyh = "sm", baseUrl = "api/sm-daily-mgr", flstdm = "stu", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        assertEquals(3, parsed.size)
+        assertEquals(BpmFieldKind.READONLY, parsed[0].field.kind)
+        assertEquals("离校去向", parsed[1].field.label)
+        assertEquals(BpmFieldKind.SELECT, parsed[1].field.kind)
+        assertEquals(2, parsed[1].field.options.size)
+        assertEquals(BpmFieldKind.DATETIME, parsed[2].field.kind)
+        assertTrue(parsed[2].field.required)
+
+        val session = YdxgFormSession(
+            lcid = meta.processId,
+            lcsqid = meta.docUnid,
+            isNewDocFlag = "true",
+            currentNodeId = meta.currentNodeId,
+            currentNodeName = meta.currentNodeName,
+            objId = "stu_01",
+            pkid = "pk_01",
+            jdid = "jd_01",
+            categories = listOf(cat),
+            fieldMetas = parsed.map { it.meta },
+            nextNodes = meta.nextNodes,
+        )
+        val saveAllJson = Json.parseToJsonElement(
+            BpmFormParser.buildYdxgSaveAllBody(
+                session = session,
+                fields = parsed.map { it.field },
+                values = mapOf("f_qx" to "1", "f_lxsj" to "2026-05-01 09:00:00"),
+            ),
+        ).jsonObject
+        assertTrue(saveAllJson["onedto"].toString().contains("回家"))
+        assertTrue(saveAllJson["onedto"].toString().contains("2026-05-01 09:00:00"))
+
+        val procJson = Json.parseToJsonElement(
+            BpmFormParser.buildYdxgSaveProcessBody(
+                session = session,
+                selectedApprover = meta.approvers.first(),
+                remark = "假期回家",
+            ),
+        ).jsonObject
+        val bpmApply = procJson["bpmApplyInfo"]?.jsonObject
+        assertEquals("EndUserTask", (bpmApply?.get("actionId") as? JsonPrimitive)?.contentOrNull)
+        assertEquals("T009\$T10002", (bpmApply?.get("nextUserList") as? JsonPrimitive)?.contentOrNull)
+        assertEquals("1", (procJson["spzt"] as? JsonPrimitive)?.contentOrNull)
+    }
 }

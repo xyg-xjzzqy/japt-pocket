@@ -25,9 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -81,6 +77,8 @@ import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
+import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
@@ -545,13 +543,13 @@ fun QzxyWaterScreen(
                 title = { Text("趣智热水") },
                 navigationIcon = {
                     IconButton(onClick = ::attemptBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     if (state.session.isLoggedIn) {
                         IconButton(onClick = onOpenScan) {
-                            Icon(AppIcons.QrCodeScanner, contentDescription = "扫码绑定设备")
+                            MorphIcon(AppIcons.QrCodeScanner, contentDescription = "扫码绑定设备", size = 20.dp)
                         }
                         TextButton(onClick = { showLogoutDialog = true }) { Text("退出") }
                     }
@@ -643,7 +641,7 @@ fun QzxyWaterScreen(
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
-                                Icon(AppIcons.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                MorphIcon(AppIcons.QrCodeScanner, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
                                 Text("扫码绑定", style = MaterialTheme.typography.labelMedium)
                             }
@@ -657,7 +655,7 @@ fun QzxyWaterScreen(
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
-                                Icon(AppIcons.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                MorphIcon(AppIcons.Bluetooth, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
                                 Text("附近蓝牙", style = MaterialTheme.typography.labelMedium)
                             }
@@ -666,7 +664,7 @@ fun QzxyWaterScreen(
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
-                                Icon(AppIcons.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                MorphIcon(AppIcons.Key, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
                                 Text("使用码", style = MaterialTheme.typography.labelMedium)
                             }
@@ -848,14 +846,14 @@ fun QzxyWaterScreen(
                             }
                         }
                         uc?.useCode?.takeIf { it.isNotBlank() }?.let { code ->
-                            IconButton(
-                                onClick = {
+                            MorphCopyIconButton(
+                                onCopy = {
                                     val cm = context.getSystemService(ClipboardManager::class.java)
                                     cm?.setPrimaryClip(ClipData.newPlainText("use_code", code))
                                 },
-                            ) {
-                                Icon(AppIcons.ContentCopy, contentDescription = "复制使用码")
-                            }
+                                contentDescription = "复制使用码",
+                                iconSize = 20.dp,
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -971,10 +969,10 @@ private fun QzxyLoginCard(
     }
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
-        Text("连接趣智校园", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("登录趣智校园", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "纯原生直连趣智云端与蓝牙水控表，支持热水器、直饮水、联网吹风机开关及账单查询。",
+            "支持控制热水器、直饮水、联网吹风机，以及查看余额和消费账单。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1110,7 +1108,7 @@ private fun QzxyAccountCard(
                 onClick = onRecharge,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
-                Icon(AppIcons.AddCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                 Spacer(Modifier.width(5.dp))
                 Text("支付宝充值", style = MaterialTheme.typography.labelLarge)
             }
@@ -1147,7 +1145,7 @@ private fun QzxyActiveOrderCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(active.device.deviceName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = if (active.viaBle) "蓝牙水表直连运行中" else "云端开阀运行中",
+                    text = if (active.viaBle) "蓝牙水表使用中" else "正在用水中",
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -1195,15 +1193,16 @@ private fun QzxyDeviceCard(
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when {
+                    MorphIcon(
+                        icon = when {
                             device.isHairDryer -> AppIcons.Bolt
                             device.isDrinkingWater -> AppIcons.WaterDrop
                             else -> AppIcons.Shower
                         },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        size = 20.dp,
+                        active = isRunning,
                     )
                 }
             }
@@ -1213,7 +1212,7 @@ private fun QzxyDeviceCard(
                 Text("MAC ${device.macPlain}", style = MaterialTheme.typography.labelSmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = onRemove) {
-                Icon(Icons.Rounded.Delete, contentDescription = "移除设备", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                MorphIcon(AppIcons.Delete, contentDescription = "移除设备", tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 18.dp)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1223,9 +1222,9 @@ private fun QzxyDeviceCard(
             FilterChip(
                 selected = device.isBle,
                 onClick = { onToggleBle(!device.isBle) },
-                label = { Text(if (device.isBle) "蓝牙水表模式" else "云端直连模式", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(if (device.isBle) "蓝牙模式" else "联网模式", style = MaterialTheme.typography.labelSmall) },
                 leadingIcon = if (device.isBle) {
-                    { Icon(AppIcons.Bluetooth, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                    { MorphIcon(AppIcons.Bluetooth, contentDescription = null, size = 14.dp) }
                 } else {
                     null
                 },

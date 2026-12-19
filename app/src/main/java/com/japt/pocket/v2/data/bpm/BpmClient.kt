@@ -34,6 +34,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,6 +52,7 @@ class BpmClient @Inject constructor(
     @BpmHttp private val http: OkHttpClient,
     @BpmProbeHttp private val probeHttp: OkHttpClient,
     private val auth: AuthSessionController,
+    private val swzxClient: SwzxAppClient,
     @BpmCookies private val cookieJar: MemoryCookieJar,
     private val uaHolder: AppUserAgent,
     private val cacheStore: EncryptedCacheStore,
@@ -81,6 +83,11 @@ class BpmClient @Inject constructor(
     suspend fun loadLeaveForm(
         processId: String = SchoolConfig.BPM_LEAVE_PROCESS_ID,
     ): BpmLeaveForm {
+        // 节假日离校登记等移动学工（ydxg）流程走 sm-bpm-expansion + sm-dynamic-form 接口
+        if (processId == SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID) {
+            return loadYdxgForm(processId)
+        }
+
         val diag = mutableListOf<String>()
         diag += "CAS：${auth.describeCasSessionForDiag()}"
 
@@ -92,11 +99,17 @@ class BpmClient @Inject constructor(
         if (looksLikeHtmlPage(formResp.body)) {
             throw AppError.Server(
                 formResp.code,
-                "事务中心请假接口暂时异常（HTTP ${formResp.code}），请稍后下拉重试",
+                "办事服务暂时异常（HTTP ${formResp.code}），请稍后重试",
             )
         }
         if (formResp.code !in 200..299 && formResp.body.isBlank()) {
-            throw AppError.Server(formResp.code, "请假表单接口暂不可用（HTTP ${formResp.code}）")
+            throw AppError.Server(formResp.code, "表单暂时无法加载（HTTP ${formResp.code}）")
+        }
+
+        // 若 /restfulBpm 返回的是移动学工 BPM 元数据（无 formNumber 与 FORMDESIGNERCONFIG），自动切换至 ydxg 动态表单
+        if (BpmFormParser.looksLikeYdxgBpmPayload(formResp.body)) {
+            val ydxgForm = runCatching { loadYdxgForm(processId) }.getOrNull()
+            if (ydxgForm != null) return ydxgForm
         }
 
         val formMeta = BpmFormParser.parseFormJson(formResp.body)
@@ -104,7 +117,7 @@ class BpmClient @Inject constructor(
         if (!metaCheck.success && formMeta.formNumber.isBlank() && formMeta.prefilledValues.isEmpty()) {
             val cleanMsg = metaCheck.message
                 .takeIf { it.isNotBlank() && !looksLikeHtmlPage(it) }
-                ?: "未能获取学生请假表单数据（HTTP ${formResp.code}）"
+                ?: "未能获取表单数据（HTTP ${formResp.code}）"
             throw AppError.Server(formResp.code, cleanMsg)
         }
         diag += "formNumber=${formMeta.formNumber.ifBlank { "(无)" }} 预填项=${formMeta.prefilledValues.size}"
@@ -130,7 +143,7 @@ class BpmClient @Inject constructor(
 
         if (fields.isEmpty()) {
             fields = BpmFormParser.synthesizeFieldsFromPrefill(formMeta.prefilledValues)
-            diag += "使用预填字段兜底生成 ${fields.size} 项"
+            diag += "兜底字段 ${fields.size} 项"
         } else {
             diag += "解析表单控件 ${fields.count { it.kind != BpmFieldKind.SECTION }} 项"
         }
@@ -173,11 +186,231 @@ class BpmClient @Inject constructor(
             initialValues = formMeta.prefilledValues,
             approvers = approvers,
             diagnostic = diag.joinToString("\n"),
+            fallbackUrl = "${SchoolConfig.PORTAL_BASE}${SchoolConfig.BPM_UI_PATH}#/formRender/run?processId=$processId",
         )
         if (form.hasSchemaFields && processId == SchoolConfig.BPM_LEAVE_PROCESS_ID) {
             cacheStore.put(KEY_LEAVE_FORM, AuthKind.CAS, form, BpmLeaveForm.serializer())
         }
         return form
+    }
+
+    /**
+     * 移动学工（`swzx.japt.com.cn/ydxg`）动态表单加载链路：
+     * 1. `GET /ydxg/bpm/rest/processes/tasks/form/json` 获取当前节点与后继节点配置；
+     * 2. `GET /ydxg/api/sm-bpm-expansion/processdefine/getProcessFormParams` 获取表单 `bdid` 与业务主体 `sqdxid`/`stsqzjid`；
+     * 3. `GET /ydxg/api/sm-dynamic-form/dynamicShow/queryZdflInfo` 获取字段分组；
+     * 4. `GET /ydxg/api/sm-dynamic-form/dynamicShow/queryBdzdInfo` 获取带真实中文标签与控件类型的字段列表。
+     */
+    private suspend fun loadYdxgForm(processId: String): BpmLeaveForm {
+        val generatedDocUnid = UUID.randomUUID().toString().replace("-", "")
+        val formEnv = swzxClient.get(
+            contextPath = YDXG_CTX,
+            relPath = "bpm/rest/processes/tasks/form/json",
+            params = mapOf("processId" to processId, "docUnid" to generatedDocUnid),
+        )
+        if (!formEnv.success || formEnv.data == null) {
+            throw AppError.Server(
+                formEnv.httpCode,
+                formEnv.message.ifBlank { "未能获取该流程表单（HTTP ${formEnv.httpCode}）" },
+            )
+        }
+        val ydxgMeta = BpmFormParser.parseYdxgFormMeta(
+            data = formEnv.data,
+            fallbackProcessId = processId,
+            fallbackDocUnid = generatedDocUnid,
+        )
+
+        val paramsEnv = swzxClient.get(
+            contextPath = YDXG_CTX,
+            relPath = "api/sm-bpm-expansion/processdefine/getProcessFormParams",
+            params = buildMap {
+                put("lcid", ydxgMeta.processId)
+                put("lcsqid", ydxgMeta.docUnid)
+                if (ydxgMeta.currentNodeId.isNotBlank()) put("bpmjdid", ydxgMeta.currentNodeId)
+                put("isNewDocFlag", ydxgMeta.isNewDocFlag)
+                put("personId", "")
+            },
+        )
+        if (!paramsEnv.success || paramsEnv.data == null) {
+            throw AppError.Server(
+                paramsEnv.httpCode,
+                paramsEnv.message.ifBlank { "未能获取流程表单配置，请稍后重试" },
+            )
+        }
+        val procParams = BpmFormParser.parseYdxgProcessParams(paramsEnv.data)
+            ?: throw AppError.Server(paramsEnv.httpCode, "流程配置不存在或暂未开放")
+        if (procParams.ended && ydxgMeta.isNewDocFlag == "true") {
+            throw AppError.Server(200, "该流程的申请时间已结束，当前暂无法填报")
+        }
+        if (procParams.formId.isBlank()) {
+            throw AppError.Server(200, "该流程暂未配置移动端填写表单")
+        }
+
+        val effectiveLcid = procParams.lcid.ifBlank { ydxgMeta.processId }
+        val effectiveLcsqid = procParams.lcsqid.ifBlank { ydxgMeta.docUnid }
+        val effectiveObjId = procParams.objId.ifBlank { swzxClient.currentUserId(YDXG_CTX) }
+        val isEditable = ydxgMeta.isFirstNodeFlag == "true" || ydxgMeta.status != "ARC"
+
+        val zdflEnv = swzxClient.get(
+            contextPath = YDXG_CTX,
+            relPath = "api/sm-dynamic-form/dynamicShow/queryZdflInfo",
+            params = buildMap {
+                put("id", effectiveObjId)
+                put("bdid", procParams.formId)
+                put("isExistMuitLayout", "0")
+                if (procParams.jdid.isNotBlank()) put("jdid", procParams.jdid)
+                put("lcid", procParams.jdLcid.ifBlank { effectiveLcid })
+                put("lcslid", effectiveLcsqid)
+                if (procParams.pkid.isNotBlank()) put("pkid", procParams.pkid)
+                if (procParams.pcid.isNotBlank()) put("pcid", procParams.pcid)
+                put("objId", effectiveObjId)
+            },
+        )
+        val categories = if (zdflEnv.success) BpmFormParser.parseYdxgCategories(zdflEnv.data) else emptyList()
+
+        val allFields = mutableListOf<BpmField>()
+        val allMetas = mutableListOf<YdxgFieldMeta>()
+        val initialValues = LinkedHashMap<String, String>()
+
+        categories.forEachIndexed { catIdx, cat ->
+            val bdzdParams = buildMap {
+                put("id", effectiveObjId)
+                put("bdid", procParams.formId)
+                put("type", if (isEditable) "2" else "1")
+                put("zdflid", cat.flid)
+                put("clientType", "mobile")
+                put("lcId", effectiveLcid)
+                put("lcsqid", effectiveLcsqid)
+                if (procParams.pkid.isNotBlank()) put("pkid", procParams.pkid)
+                if (procParams.rwid.isNotBlank()) put("rwid", procParams.rwid)
+            }
+            val bdzdEnv = runCatching {
+                swzxClient.get(YDXG_CTX, "api/sm-dynamic-form/dynamicShow/queryBdzdInfo", bdzdParams)
+            }.getOrNull() ?: return@forEachIndexed
+            if (!bdzdEnv.success || bdzdEnv.data == null) return@forEachIndexed
+
+            val parsedItems = BpmFormParser.parseYdxgFields(
+                data = bdzdEnv.data,
+                category = cat,
+                isEditForm = isEditable,
+            )
+            if (parsedItems.isEmpty()) return@forEachIndexed
+
+            if (cat.flmc.isNotBlank()) {
+                allFields += BpmField(
+                    key = "__ydxg_sec_$catIdx",
+                    label = cat.flmc,
+                    kind = BpmFieldKind.SECTION,
+                    componentType = "Section",
+                )
+            }
+
+            for (item in parsedItems) {
+                var field = item.field
+                var meta = item.meta
+
+                // 远程预填接口（jkUrl）：仅当字段无值时拉取默认值
+                item.remotePrefill?.let { prefill ->
+                    val preEnv = runCatching {
+                        swzxClient.get(YDXG_CTX, prefill.jkUrl.trimStart('/'), bdzdParams)
+                    }.getOrNull()
+                    val preObj = preEnv?.data as? JsonObject
+                    if (preObj != null) {
+                        val v = (preObj[prefill.valueField] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val t = (preObj[prefill.textField] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (v.isNotBlank() || t.isNotBlank()) {
+                            field = field.copy(value = if (field.kind == BpmFieldKind.READONLY && t.isNotBlank()) t else v.ifBlank { t })
+                            meta = meta.copy(initValue = v, initText = t)
+                        }
+                    }
+                }
+
+                // 远程下拉选项接口（bdkjcs.sign -> proData/selectDataList）
+                item.remoteOption?.let { optSpec ->
+                    val base = optSpec.baseUrl.trim('/').ifBlank { "api/sm-dynamic-form" }
+                    val path = optSpec.otherUrl.trimStart('/').ifBlank {
+                        if (optSpec.isCascader) "proData/selectCascaderList" else "proData/selectDataList"
+                    }
+                    val fullRel = if (path.startsWith("api/")) path else "$base/$path"
+                    val query = buildMap {
+                        put("sign", optSpec.sign)
+                        if (optSpec.isCascader) put("level", "1")
+                    }
+                    val optEnv = runCatching { swzxClient.get(YDXG_CTX, fullRel, query) }.getOrNull()
+                    val loadedOpts = if (optEnv?.success == true) {
+                        BpmFormParser.parseYdxgRemoteOptions(optEnv.data)
+                    } else {
+                        emptyList()
+                    }
+                    if (loadedOpts.isNotEmpty()) {
+                        field = field.copy(options = loadedOpts)
+                    }
+                }
+
+                allFields += field
+                allMetas += meta
+                if (field.value.isNotBlank()) {
+                    initialValues[field.key] = field.value
+                }
+            }
+        }
+
+        // 若审批人尚未带具体用户，尝试调用 getNextNodeInfo 补充
+        var approvers = ydxgMeta.approvers
+        if (approvers.none { it.userId.isNotBlank() } && ydxgMeta.nextNodes.isNotEmpty()) {
+            val firstNext = ydxgMeta.nextNodes.first()
+            val nextEnv = runCatching {
+                swzxClient.get(
+                    contextPath = YDXG_CTX,
+                    relPath = "api/sm-bpm-expansion/processdefine/getNextNodeInfo",
+                    params = buildMap {
+                        put("lcid", effectiveLcid)
+                        put("lcsqid", effectiveLcsqid)
+                        put("bpmjdid", ydxgMeta.currentNodeId)
+                        put("nextNodeId", firstNext.nodeId)
+                    },
+                )
+            }.getOrNull()
+            if (nextEnv?.success == true && nextEnv.data != null) {
+                val extra = BpmFormParser.parseApprovers(nextEnv.data.toString())
+                if (extra.isNotEmpty()) approvers = extra
+            }
+        }
+
+        val session = YdxgFormSession(
+            lcid = effectiveLcid,
+            lcsqid = effectiveLcsqid,
+            appId = ydxgMeta.appId,
+            status = ydxgMeta.status,
+            isNewDocFlag = ydxgMeta.isNewDocFlag,
+            isFirstNodeFlag = ydxgMeta.isFirstNodeFlag,
+            currentNodeId = ydxgMeta.currentNodeId,
+            currentNodeName = ydxgMeta.currentNodeName,
+            objId = effectiveObjId,
+            pkid = procParams.pkid,
+            rwid = procParams.rwid,
+            jdid = procParams.jdid,
+            fzbdsjjk = procParams.fzbdsjjk,
+            processApplyInfoJson = procParams.processApplyInfoJson,
+            categories = categories,
+            fieldMetas = allMetas,
+            nextNodes = ydxgMeta.nextNodes,
+        )
+
+        return BpmLeaveForm(
+            processId = effectiveLcid,
+            docUnid = effectiveLcsqid,
+            formNumber = procParams.formId,
+            title = procParams.processTitle.ifBlank { "节假日离校登记" },
+            currentNodeName = ydxgMeta.currentNodeName,
+            actionId = ydxgMeta.actionId,
+            nextNodeId = ydxgMeta.nextNodes.firstOrNull()?.nodeId.orEmpty(),
+            fields = allFields,
+            initialValues = initialValues,
+            approvers = approvers,
+            ydxgSession = session,
+            fallbackUrl = "${SchoolConfig.YDXG_BASE}/#/process/apply/$effectiveLcid",
+        )
     }
 
     suspend fun submitLeaveForm(
@@ -186,6 +419,17 @@ class BpmClient @Inject constructor(
         selectedApprover: BpmApproverOption? = null,
         remark: String = "",
     ): BpmSubmitResult {
+        val ydxgSession = form.ydxgSession
+        if (ydxgSession != null) {
+            return submitYdxgForm(
+                form = form,
+                session = ydxgSession,
+                values = values,
+                selectedApprover = selectedApprover,
+                remark = remark,
+            )
+        }
+
         val formFields = BpmFormParser.buildSubmitFormFields(
             form = form,
             values = values,
@@ -199,7 +443,7 @@ class BpmClient @Inject constructor(
         if (looksLikeHtmlPage(resp.body)) {
             return BpmSubmitResult(
                 success = false,
-                message = "事务中心返回异常响应（HTTP ${resp.code}），请稍后重试",
+                message = "服务返回异常响应（HTTP ${resp.code}），请稍后重试",
             )
         }
         val meta = BpmFormParser.extractMeta(resp.body)
@@ -207,7 +451,7 @@ class BpmClient @Inject constructor(
             resp.code in 200..299 && meta.success ->
                 BpmSubmitResult(
                     success = true,
-                    message = meta.message.ifBlank { "请假申请已提交成功" },
+                    message = meta.message.ifBlank { "申请已提交" },
                 )
             else ->
                 BpmSubmitResult(
@@ -215,6 +459,85 @@ class BpmClient @Inject constructor(
                     message = meta.message.ifBlank { "提交未成功（HTTP ${resp.code}）" },
                 )
         }
+    }
+
+    private suspend fun submitYdxgForm(
+        form: BpmLeaveForm,
+        session: YdxgFormSession,
+        values: Map<String, String>,
+        selectedApprover: BpmApproverOption?,
+        remark: String,
+    ): BpmSubmitResult {
+        // 1. 首次提交先校验申请次数/时间限制
+        if (session.isNewDocFlag == "true") {
+            val checkBody = BpmFormParser.buildYdxgCheckLimitBody(session, selectedApprover)
+            val checkEnv = swzxClient.postJson(
+                contextPath = YDXG_CTX,
+                relPath = "api/sm-bpm-expansion/processdefine/checkApplyLimit",
+                bodyJson = checkBody,
+            )
+            val checkObj = checkEnv.data as? JsonObject
+            val limitCode = (checkObj?.get("code") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            if (!checkEnv.success || (limitCode != null && limitCode != 0)) {
+                val msg = (checkObj?.get("msg") as? JsonPrimitive)?.contentOrNull
+                    ?: checkEnv.message.ifBlank { "当前暂不满足申请条件" }
+                return BpmSubmitResult(success = false, message = msg)
+            }
+        }
+
+        // 2. 保存动态表单填写内容
+        val saveAllBody = BpmFormParser.buildYdxgSaveAllBody(
+            session = session,
+            fields = form.fields,
+            values = values,
+        )
+        val saveEnv = swzxClient.postJson(
+            contextPath = YDXG_CTX,
+            relPath = "api/sm-dynamic-form/openapi/dynamic/save/all",
+            bodyJson = saveAllBody,
+        )
+        if (!saveEnv.success) {
+            return BpmSubmitResult(
+                success = false,
+                message = saveEnv.message.ifBlank { "保存表单内容失败，请检查填写项后重试" },
+            )
+        }
+
+        // 3. 若节点配置了分支条件表单接口，先获取分支数据
+        var branchData: JsonElement? = null
+        if (session.fzbdsjjk.isNotBlank()) {
+            val branchEnv = runCatching {
+                swzxClient.postJson(
+                    contextPath = YDXG_CTX,
+                    relPath = session.fzbdsjjk.trimStart('/'),
+                    bodyJson = session.processApplyInfoJson,
+                )
+            }.getOrNull()
+            val obj = branchEnv?.data as? JsonObject
+            branchData = obj?.get("formData")
+        }
+
+        // 4. 推进流程节点
+        val processBody = BpmFormParser.buildYdxgSaveProcessBody(
+            session = session,
+            selectedApprover = selectedApprover,
+            remark = remark,
+            branchFormData = branchData,
+        )
+        val submitEnv = swzxClient.postJson(
+            contextPath = YDXG_CTX,
+            relPath = "api/sm-bpm-expansion/processdefine/saveProcessInfo",
+            bodyJson = processBody,
+        )
+        val submitObj = submitEnv.data as? JsonObject
+        val bizCode = (submitObj?.get("code") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        val bizMsg = (submitObj?.get("msg") as? JsonPrimitive)?.contentOrNull
+            ?: submitEnv.message
+        val ok = submitEnv.success && (bizCode == null || bizCode == 0)
+        return BpmSubmitResult(
+            success = ok,
+            message = if (ok) bizMsg.ifBlank { "登记已提交" } else bizMsg.ifBlank { "提交未成功，请稍后重试" },
+        )
     }
 
     /** 直接查询事务中心 BPM 任务列表（作为智慧门户 affairCenter 缺失或异常时的双源兜底）。 */
@@ -576,6 +899,7 @@ class BpmClient @Inject constructor(
 
     companion object {
         const val KEY_LEAVE_FORM = "bpm_leave_form_v2"
+        private const val YDXG_CTX = "ydxg"
         private const val BPM_HOST = "swzx.japt.com.cn"
         private const val GATEWAY_APP_ID = "ly-bpm"
         private const val SYS_APP_ID = "bpm"

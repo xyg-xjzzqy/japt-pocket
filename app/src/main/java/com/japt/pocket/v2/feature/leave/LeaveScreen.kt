@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.leave
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -36,16 +38,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -55,7 +47,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +81,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -101,12 +93,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonHeroCard
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
@@ -539,7 +535,9 @@ fun LeaveScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val isStandardLeave = processId == SchoolConfig.BPM_LEAVE_PROCESS_ID
     var mainTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
     LaunchedEffect(processId) {
@@ -550,7 +548,6 @@ fun LeaveScreen(
     var dateField by remember { mutableStateOf<BpmField?>(null) }
     var pendingDateTimeDate by remember { mutableStateOf<Pair<BpmField, LocalDate>?>(null) }
     var timeOnlyField by remember { mutableStateOf<BpmField?>(null) }
-    var showDiagnostic by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val form = state.form
@@ -605,8 +602,8 @@ fun LeaveScreen(
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = { Text("放弃当前填写的请假单？") },
-            text = { Text("返回后当前尚未提交的表单内容将不会保存。") },
+            title = { Text("放弃当前填写的内容？") },
+            text = { Text("返回后尚未提交的内容不会保存。") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -642,7 +639,7 @@ fun LeaveScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = ::attemptBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -654,7 +651,7 @@ fun LeaveScreen(
                 .padding(padding),
         ) {
             PrimaryTabRow(selectedTabIndex = mainTab) {
-                listOf("发起请假", "我的申请与进度").forEachIndexed { idx, label ->
+                listOf(if (isStandardLeave) "发起请假" else "填写表单", "我的申请").forEachIndexed { idx, label ->
                     Tab(
                         selected = mainTab == idx,
                         onClick = {
@@ -701,9 +698,9 @@ fun LeaveScreen(
                     item(key = "not_connected") {
                         EmptyStateCard(
                             icon = AppIcons.EventNote,
-                            title = "先连接校园账号",
-                            message = "连接统一身份认证后即可自动拉取原生请假表单并直接提交，全程纯原生操作。",
-                            actionLabel = "一键连接校园账号",
+                            title = "先登录校园账号",
+                            message = "登录后即可填写表单并查看审批进度。",
+                            actionLabel = "登录校园账号",
                             onAction = { onOpenLogin(AuthKind.CAS) },
                         )
                     }
@@ -721,9 +718,9 @@ fun LeaveScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                                MorphIcon(AppIcons.CheckCircle, contentDescription = null, active = true, drawOnEnter = true)
                                 Text(
-                                    "请假申请已提交",
+                                    if (isStandardLeave) "请假申请已提交" else "申请已提交",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -742,7 +739,7 @@ fun LeaveScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("查看审批进度")
+                                    Text("查看进度")
                                 }
                                 OutlinedButton(
                                     onClick = viewModel::resetAfterSuccess,
@@ -784,32 +781,43 @@ fun LeaveScreen(
 
                 if (form == null) return@LazyColumn
 
-                // 1. 顶部流程状态卡
+                // 1. 顶部流程状态卡（Miuix 大圆角纯白卡片）
                 item(key = "form_header") {
                     Surface(
                         shape = MaterialTheme.shapes.extraLarge,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
+                        Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(AppIcons.EventNote, contentDescription = null)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        MorphIcon(AppIcons.EventNote, contentDescription = null, size = 18.dp, active = true)
+                                    }
+                                }
                                 Text(
                                     text = form.title.ifBlank { "学生请假申请" },
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (form.currentNodeName.isNotBlank()) {
                                     StatusPill(
                                         text = form.currentNodeName,
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        showDot = true,
+                                        dotColor = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             }
@@ -819,9 +827,9 @@ fun LeaveScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "原生表单直连事务中心 BPM",
+                                    text = if (isStandardLeave) "填写下方信息提交审批" else "请核对信息并填写",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
                                 FreshnessBadge(updatedAtMillis = state.updatedAtMillis)
@@ -830,22 +838,19 @@ fun LeaveScreen(
                     }
                 }
 
-                // 2. 自动预填的申请人信息（2 列 Bento 摘要）
+                // 2. 自动预填的申请人信息（2 列摘要）
                 if (readonlySummaryFields.isNotEmpty()) {
                     item(key = "readonly_summary") {
-                        BentoCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
+                        BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
+                                MorphIcon(
                                     AppIcons.PersonOutline,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
+                                    size = 18.dp,
                                 )
                                 Text(
                                     "自动预填信息",
@@ -884,15 +889,27 @@ fun LeaveScreen(
                     }
                 }
 
-                // 3. 动态 JSON 表单交互分组
+                // 3. 动态表单交互分组
                 if (editableGroups.isEmpty() && readonlySummaryFields.isEmpty()) {
                     item(key = "empty_schema") {
                         EmptyStateCard(
                             icon = AppIcons.EventNote,
-                            title = "未解析到可填字段",
-                            message = "学校请假流程字段结构暂未返回可填项，请下拉刷新重试。",
-                            actionLabel = "重新拉取",
-                            onAction = viewModel::loadForm,
+                            title = "该表单暂不支持直接填写",
+                            message = if (form.fallbackUrl.isNotBlank()) {
+                                "可尝试刷新重试，或在浏览器中打开学校页面办理。"
+                            } else {
+                                "暂未获取到可填写项目，请下拉刷新重试。"
+                            },
+                            actionLabel = if (form.fallbackUrl.isNotBlank()) "在浏览器中打开" else "重新加载",
+                            onAction = {
+                                if (form.fallbackUrl.isNotBlank()) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(form.fallbackUrl)))
+                                    }
+                                } else {
+                                    viewModel.loadForm()
+                                }
+                            },
                         )
                     }
                 } else {
@@ -943,7 +960,7 @@ fun LeaveScreen(
                                         onClick = { viewModel.selectApprover(option) },
                                         label = { Text(option.displayLabel) },
                                         leadingIcon = if (selected) {
-                                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                            { MorphIcon(AppIcons.Check, contentDescription = null, size = 16.dp) }
                                         } else {
                                             null
                                         },
@@ -959,7 +976,7 @@ fun LeaveScreen(
                     item(key = "submit_card") {
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "办理附言 / 备注（选填）",
+                                text = "备注（选填）",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -967,7 +984,7 @@ fun LeaveScreen(
                             HyperCompactTextField(
                                 value = state.remark,
                                 onValueChange = viewModel::updateRemark,
-                                placeholder = "可补充说明给审批老师的话",
+                                placeholder = "给审批老师的补充说明",
                                 singleLine = true,
                             )
                             Spacer(Modifier.height(14.dp))
@@ -976,12 +993,13 @@ fun LeaveScreen(
                                     viewModel.submit { missingLabels ->
                                         scope.launch {
                                             snackbar.showSnackbar(
-                                                "请先填写必填项：${missingLabels.take(3).joinToString("、")}",
+                                                "请先填写：${missingLabels.take(3).joinToString("、")}",
                                             )
                                         }
                                     }
                                 },
                                 enabled = !state.submitting && !state.loading,
+                                shape = CorporateButtonShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 if (state.submitting) {
@@ -991,64 +1009,15 @@ fun LeaveScreen(
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("正在提交请假申请…")
+                                    Text("正在提交…")
                                 } else {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.Send,
+                                    MorphIcon(
+                                        AppIcons.Send,
                                         contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
+                                        size = 18.dp,
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("提交请假申请")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 6. 折叠式安全诊断（不含令牌/表单内容）
-                if (form.diagnostic.isNotBlank()) {
-                    item(key = "diag") {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { showDiagnostic = !showDiagnostic }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Info,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "接口诊断信息",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    if (showDiagnostic) AppIcons.ExpandLess else AppIcons.ExpandMore,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            AnimatedVisibility(visible = showDiagnostic) {
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = form.diagnostic,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(12.dp),
-                                    )
+                                    Text(if (isStandardLeave) "提交请假" else "提交申请")
                                 }
                             }
                         }
@@ -1085,10 +1054,11 @@ fun LeaveScreen(
                         headlineContent = { Text(opt.label) },
                         trailingContent = if (selected) {
                             {
-                                Icon(
-                                    Icons.Rounded.Check,
+                                MorphIcon(
+                                    AppIcons.Check,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
+                                    size = 20.dp,
                                 )
                             }
                         } else {
@@ -1227,8 +1197,14 @@ private fun NativeBpmFieldControl(
                 HyperCompactTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    placeholder = field.placeholder.ifBlank { if (isPhone) "输入 11 位联系电话" else "请输入${field.label}" },
-                    leadingIcon = if (isPhone) Icons.Rounded.Call else null,
+                    placeholder = field.placeholder.ifBlank {
+                        when {
+                            isPhone -> "输入 11 位手机号"
+                            field.label.any { it in '\u4E00'..'\u9FFF' } -> "填写${field.label}"
+                            else -> "请填写"
+                        }
+                    },
+                    leadingIcon = if (isPhone) AppIcons.Call else null,
                     singleLine = true,
                     isError = isError,
                     keyboardOptions = KeyboardOptions(
@@ -1291,16 +1267,16 @@ private fun NativeBpmFieldControl(
                                 onValueChange(formatStepDays(next))
                             },
                             enabled = canDecrement,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (canDecrement) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                MaterialTheme.colorScheme.surfaceContainer
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f)
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
                             },
                             interactionSource = minusInteraction,
                             modifier = Modifier
                                 .size(44.dp)
-                                .hyperSpringPress(minusInteraction, pressedScale = 0.92f),
+                                .hyperSpringPress(minusInteraction),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Box(
@@ -1342,27 +1318,28 @@ private fun NativeBpmFieldControl(
                                 onValueChange(formatStepDays(next))
                             },
                             enabled = canIncrement,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (canIncrement) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                MaterialTheme.colorScheme.surfaceContainer
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f)
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
                             },
                             interactionSource = plusInteraction,
                             modifier = Modifier
                                 .size(44.dp)
-                                .hyperSpringPress(plusInteraction, pressedScale = 0.92f),
+                                .hyperSpringPress(plusInteraction),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
+                                MorphIcon(
+                                    icon = AppIcons.Add,
                                     contentDescription = "增加0.5天",
                                     tint = if (canIncrement) {
                                         MaterialTheme.colorScheme.onSurface
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                     },
-                                    modifier = Modifier.size(19.dp),
+                                    size = 19.dp,
+                                    interactionSource = plusInteraction,
                                 )
                             }
                         }
@@ -1536,7 +1513,7 @@ private fun NativeBpmFieldControl(
                                     onClick = { onValueChange(opt.value) },
                                     label = { Text(opt.label) },
                                     leadingIcon = if (selected) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        { MorphIcon(AppIcons.Check, contentDescription = null, size = 16.dp) }
                                     } else {
                                         null
                                     },
@@ -1562,7 +1539,7 @@ private fun NativeBpmFieldControl(
                         placeholder = field.placeholder.ifBlank { "点击选择${field.label}" },
                         isError = isError,
                         leadingIcon = null,
-                        trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                        trailingIcon = AppIcons.ExpandMore,
                         onClick = onOpenSelectSheet,
                         onClear = if (value.isNotBlank()) ({ onValueChange("") }) else null,
                     )
@@ -1616,7 +1593,7 @@ private fun NativeBpmFieldControl(
                                 },
                                 label = { Text(opt.label) },
                                 leadingIcon = if (selected) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    { MorphIcon(AppIcons.Check, contentDescription = null, size = 16.dp) }
                                 } else {
                                     null
                                 },
@@ -1636,7 +1613,7 @@ private fun NativeBpmFieldControl(
                 },
                 isError = isError,
                 leadingIcon = AppIcons.CalendarMonth,
-                trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                trailingIcon = AppIcons.ExpandMore,
                 onClick = onOpenDatePicker,
                 onClear = if (value.isNotBlank()) ({ onValueChange("") }) else null,
             )
@@ -1649,7 +1626,7 @@ private fun NativeBpmFieldControl(
                 placeholder = field.placeholder.ifBlank { "点击选择时间" },
                 isError = isError,
                 leadingIcon = AppIcons.Schedule,
-                trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                trailingIcon = AppIcons.ExpandMore,
                 onClick = onOpenTimePicker,
                 onClear = if (value.isNotBlank()) ({ onValueChange("") }) else null,
             )
@@ -1711,7 +1688,7 @@ private fun NativeBpmFieldControl(
                             style = MaterialTheme.typography.labelLarge,
                         )
                         Text(
-                            "扩展控件（${field.componentType.ifBlank { "附件/签名" }}）暂无需在此填写，可直接提交请假申请。",
+                            "此项（${field.componentType.ifBlank { "附件" }}）暂不支持在此上传，可先提交其余内容。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1736,7 +1713,7 @@ private fun HyperCompactTextField(
     maxLines: Int = if (singleLine) 1 else 4,
     textAlign: TextAlign = TextAlign.Start,
     textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    leadingIcon: MorphGlyph? = null,
     suffixText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
@@ -1747,26 +1724,27 @@ private fun HyperCompactTextField(
             focused -> MaterialTheme.colorScheme.primary
             else -> Color.Transparent
         },
-        animationSpec = tween(160),
+        animationSpec = tween(150),
         label = "compact_input_border",
     )
     val bgColor by animateColorAsState(
         targetValue = if (focused) {
             MaterialTheme.colorScheme.surfaceContainerLow
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
+            MaterialTheme.colorScheme.surfaceContainer
         },
-        animationSpec = tween(160),
+        animationSpec = tween(150),
         label = "compact_input_bg",
     )
 
+    // Miuix 柔灰圆润输入框（12dp 圆角，默认无硬框，聚焦平滑浮起主色描边）
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = tween(160)),
-        shape = RoundedCornerShape(14.dp),
+            .animateContentSize(animationSpec = tween(150)),
+        shape = RoundedCornerShape(12.dp),
         color = bgColor,
-        border = if (isError || focused) BorderStroke(1.5.dp, borderColor) else null,
+        border = if (focused || isError) BorderStroke(1.5.dp, borderColor) else null,
     ) {
         Row(
             modifier = Modifier
@@ -1776,13 +1754,12 @@ private fun HyperCompactTextField(
             verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
         ) {
             if (leadingIcon != null) {
-                Icon(
-                    imageVector = leadingIcon,
+                MorphIcon(
+                    icon = leadingIcon,
                     contentDescription = null,
                     tint = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(top = if (singleLine) 0.dp else 2.dp)
-                        .size(18.dp),
+                    size = 18.dp,
+                    modifier = Modifier.padding(top = if (singleLine) 0.dp else 2.dp),
                 )
                 Spacer(Modifier.width(10.dp))
             }
@@ -1839,8 +1816,8 @@ private fun PickerFieldBox(
     valueText: String,
     placeholder: String,
     isError: Boolean,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector?,
-    trailingIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    leadingIcon: MorphGlyph?,
+    trailingIcon: MorphGlyph,
     onClick: () -> Unit,
     onClear: (() -> Unit)?,
 ) {
@@ -1852,11 +1829,12 @@ private fun PickerFieldBox(
         )
         Spacer(Modifier.height(6.dp))
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = if (isError) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick),
         ) {
             Row(
@@ -1866,11 +1844,11 @@ private fun PickerFieldBox(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (leadingIcon != null) {
-                    Icon(
+                    MorphIcon(
                         leadingIcon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                        size = 18.dp,
                     )
                     Spacer(Modifier.width(10.dp))
                 }
@@ -1886,23 +1864,15 @@ private fun PickerFieldBox(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (onClear != null) {
-                    IconButton(
-                        onClick = onClear,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Clear,
-                            contentDescription = "清空",
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                } else {
-                    Icon(
-                        trailingIcon,
-                        contentDescription = null,
+                IconButton(
+                    onClick = { onClear?.invoke() ?: onClick() },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    MorphIcon(
+                        icon = if (onClear != null) AppIcons.Close else trailingIcon,
+                        contentDescription = if (onClear != null) "清空" else null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                        size = if (onClear != null) 16.dp else 20.dp,
                     )
                 }
             }
@@ -2053,9 +2023,9 @@ private fun AffairsTrackerTab(
                 item(key = "affairs_unauth") {
                     EmptyStateCard(
                         icon = AppIcons.EventNote,
-                        title = "连接统一身份认证追踪事务进度",
-                        message = "连接校园门户后可原生查看「我的申请」「待我办理」「已办结」与审批流转节点。",
-                        actionLabel = "一键连接校园账号",
+                        title = "登录校园账号查看进度",
+                        message = "登录后可查看我的申请、待办和审批节点。",
+                        actionLabel = "登录校园账号",
                         onAction = { onOpenLogin(AuthKind.CAS) },
                     )
                 }
@@ -2124,11 +2094,11 @@ private fun AffairsTrackerTab(
                         icon = AppIcons.EventNote,
                         title = "暂无「${state.affairTab.label}」记录",
                         message = if (state.affairTab == AffairTab.APPLY) {
-                            "你发起的请假与其他网上办事申请会实时汇总在这里，支持点击展开查看审批节点。"
+                            "提交后的申请会显示在这里，点击可查看审批进度。"
                         } else {
-                            "当前「${state.affairTab.label}」暂无事务，可下拉刷新或切换其他分类查看。"
+                            "暂无相关记录，可下拉刷新。"
                         },
-                        actionLabel = if (state.affairTab == AffairTab.APPLY) "去发起请假" else "重新同步",
+                        actionLabel = if (state.affairTab == AffairTab.APPLY) "去填写" else "刷新",
                         onAction = if (state.affairTab == AffairTab.APPLY) onSwitchToApply else onRefresh,
                     )
                 }
@@ -2231,11 +2201,11 @@ private fun AffairItemCard(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium,
             )
-            Icon(
-                imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+            MorphIcon(
+                icon = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
+                size = 18.dp,
             )
         }
 

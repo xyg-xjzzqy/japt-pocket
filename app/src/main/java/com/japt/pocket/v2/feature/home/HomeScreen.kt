@@ -22,13 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -50,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -64,7 +58,10 @@ import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.RelativeTime
+import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.countdown.CampusCountdown
@@ -126,7 +123,7 @@ fun HomeScreen(
                 if (state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true) {
                     viewModel.refreshOverview()
                 } else {
-                    scope.launch { snackbar.showSnackbar("请先连接校园账号后再刷新同步") }
+                    scope.launch { snackbar.showSnackbar("请先登录校园账号") }
                 }
             },
             modifier = Modifier
@@ -336,21 +333,25 @@ private fun MinimalTodayHeader(
                 WeatherMiniPill(weather = w, onClick = { onInspectWeather(w) })
             }
             val pendingCount = (state.overview.todo?.total ?: 0) + (state.overview.mail?.unread ?: 0)
+            val bellInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenMessages,
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
+                interactionSource = bellInteraction,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Notifications,
+                    MorphIcon(
+                        icon = AppIcons.Notifications,
                         contentDescription = "消息与待办",
                         tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp),
+                        size = 18.dp,
+                        active = pendingCount > 0,
+                        interactionSource = bellInteraction,
                     )
                     if (pendingCount > 0) {
                         Text(
@@ -378,15 +379,16 @@ private fun WeatherMiniPill(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                imageVector = weatherIconFor(weather.condition),
+            MorphIcon(
+                icon = weatherIconFor(weather.condition),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp),
+                size = 15.dp,
+                active = true,
             )
             Text(
                 text = temp,
@@ -398,8 +400,8 @@ private fun WeatherMiniPill(
 }
 
 /**
- * 参考 KernelSU 主页顶部 Hero 状态卡片：
- * 柔和 Material 3 色调大圆角容器，一眼传达账号健康态、核心学籍身份与三端连接概况。
+ * KernelSU 管理器 Miuix 风格顶部醒目状态 Hero 卡片：
+ * 柔和浅蓝大圆角（20dp、无描边无阴影、留白充足），异常切柔和红底，未登录切柔灰底。
  */
 @Composable
 private fun CampusHeroStatusCard(
@@ -416,40 +418,30 @@ private fun CampusHeroStatusCard(
 
     val containerColor = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.errorContainer
-        coreHealthy -> MaterialTheme.colorScheme.primaryContainer
-        connectedCount > 0 -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val contentColor = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.onErrorContainer
-        coreHealthy -> MaterialTheme.colorScheme.onPrimaryContainer
-        connectedCount > 0 -> MaterialTheme.colorScheme.onSecondaryContainer
+        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val badgeContainer = when {
+    val badgeBg = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.error
         coreHealthy -> MaterialTheme.colorScheme.primary
-        connectedCount > 0 -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        connectedCount > 0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
     val badgeTint = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.onError
-        coreHealthy -> MaterialTheme.colorScheme.onPrimary
-        connectedCount > 0 -> MaterialTheme.colorScheme.onSecondary
+        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.onPrimary
         else -> MaterialTheme.colorScheme.primary
     }
     val statusIcon = when {
-        state.requiresCasLogin -> Icons.Rounded.Warning
-        coreHealthy -> Icons.Rounded.CheckCircle
+        state.requiresCasLogin -> AppIcons.Warning
+        coreHealthy -> AppIcons.CheckCircle
         connectedCount > 0 -> AppIcons.Shield
         else -> AppIcons.School
-    }
-    val statusTitle = when {
-        state.requiresCasLogin -> "统一认证待续签"
-        coreHealthy && cardOk -> "校园服务正常"
-        coreHealthy -> "主服务运行正常"
-        connectedCount > 0 -> "已连接 $connectedCount/3 项服务"
-        else -> "未连接校园账号"
     }
 
     val prof = state.zfProfile
@@ -464,20 +456,31 @@ private fun CampusHeroStatusCard(
         ?: state.overview.academicCalendar?.totalWeeks?.takeIf { it > 0 }
         ?: state.courseFocus.totalWeeks
 
-    val primaryLine = listOfNotNull(userName, studentId).joinToString(" · ").ifBlank {
-        when {
-            state.requiresCasLogin -> "账密已预填，点击输入验证码完成续签"
-            !casOk && !zfOk -> "点击一键连接统一认证与正方教务"
-            !casOk -> "尚缺统一认证，点击补连解锁完整服务"
-            !zfOk -> "尚缺正方教务，点击补连同步课表成绩"
-            else -> "学籍与校园数据已就绪"
-        }
+    val statusTitle = when {
+        state.requiresCasLogin -> "登录已过期"
+        coreHealthy -> userName ?: "账号已登录"
+        connectedCount > 0 -> userName ?: "账号未完全登录"
+        else -> "未登录校园账号"
     }
-    val secondaryLine = buildList {
-        prof?.college?.takeIf { it.isNotBlank() }?.let(::add)
-        prof?.major?.takeIf { it.isNotBlank() }?.let(::add)
-        if (weekNum != null) add("第 $weekNum/$totalWeeks 周")
-    }.joinToString(" · ")
+
+    val primaryLine = when {
+        state.requiresCasLogin -> "点击重新登录统一认证"
+        !casOk && !zfOk -> "点击登录校园门户与教务"
+        !casOk -> "统一认证未登录，点击补齐"
+        !zfOk -> "教务未登录，点击同步课表成绩"
+        else -> buildList {
+            studentId?.let(::add)
+            prof?.college?.takeIf { it.isNotBlank() }?.let(::add)
+        }.joinToString(" · ").ifBlank { "校园数据已就绪" }
+    }
+    val secondaryLine = if (coreHealthy) {
+        buildList {
+            prof?.major?.takeIf { it.isNotBlank() }?.let(::add)
+            if (weekNum != null) add("第 $weekNum/$totalWeeks 周")
+        }.joinToString(" · ")
+    } else {
+        if (weekNum != null) "第 $weekNum/$totalWeeks 周" else ""
+    }
 
     val heroAction: () -> Unit = {
         when {
@@ -502,7 +505,7 @@ private fun CampusHeroStatusCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(AppSpacing.HeroPadding),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -511,15 +514,17 @@ private fun CampusHeroStatusCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = badgeContainer,
+                    color = badgeBg,
                     contentColor = badgeTint,
-                    modifier = Modifier.size(46.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = statusIcon,
+                        MorphIcon(
+                            icon = statusIcon,
                             contentDescription = null,
-                            modifier = Modifier.size(24.dp),
+                            size = 24.dp,
+                            drawOnEnter = true,
+                            interactionSource = interaction,
                         )
                     }
                 }
@@ -534,7 +539,7 @@ private fun CampusHeroStatusCard(
                     Text(
                         text = primaryLine,
                         style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = contentColor.copy(alpha = 0.86f),
+                        color = contentColor.copy(alpha = 0.82f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -542,21 +547,37 @@ private fun CampusHeroStatusCard(
                         Text(
                             text = secondaryLine,
                             style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = contentColor.copy(alpha = 0.72f),
+                            color = contentColor.copy(alpha = 0.68f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Icon(
-                    imageVector = AppIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = contentColor.copy(alpha = 0.65f),
-                    modifier = Modifier.size(20.dp),
-                )
+                when {
+                    state.requiresCasLogin -> StatusPill(
+                        text = "需重登",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.error,
+                        showDot = true,
+                        dotColor = MaterialTheme.colorScheme.error,
+                    )
+                    coreHealthy -> StatusPill(
+                        text = "正常",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        showDot = true,
+                        dotColor = MaterialTheme.colorScheme.tertiary,
+                    )
+                    else -> MorphIcon(
+                        icon = AppIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = contentColor.copy(alpha = 0.6f),
+                        size = 20.dp,
+                    )
+                }
             }
 
-            // 底部三端状态指示胶囊（点击缺项直达对应连接页）
+            // 底部三端状态圆润轻块（12dp 圆角、无描边、清晰状态圆点）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -564,21 +585,18 @@ private fun CampusHeroStatusCard(
                 HeroServiceChip(
                     label = "统一认证",
                     connected = casOk,
-                    contentColor = contentColor,
                     onClick = { if (!casOk) onOpenLogin(AuthKind.CAS) else onOpenAcademic() },
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
-                    label = "正方教务",
+                    label = "教务",
                     connected = zfOk,
-                    contentColor = contentColor,
                     onClick = { if (!zfOk) onOpenLogin(AuthKind.ZF) else onOpenAcademic() },
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
                     label = "校园卡",
                     connected = cardOk,
-                    contentColor = contentColor,
                     onClick = onOpenCampusCard,
                     modifier = Modifier.weight(1f),
                 )
@@ -591,21 +609,20 @@ private fun CampusHeroStatusCard(
 private fun HeroServiceChip(
     label: String,
     connected: Boolean,
-    contentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = if (connected) 0.56f else 0.28f),
-        contentColor = if (connected) MaterialTheme.colorScheme.onSurface else contentColor.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (connected) 0.78f else 0.48f),
+        contentColor = if (connected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -614,7 +631,7 @@ private fun HeroServiceChip(
                     .size(6.dp)
                     .clip(CircleShape)
                     .background(
-                        if (connected) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.35f),
+                        if (connected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                     ),
             )
             Spacer(Modifier.width(5.dp))
@@ -723,10 +740,10 @@ private fun LiveClassHeroCard(
                         if (ongoing != null) {
                             LivePulseDot(color = MaterialTheme.colorScheme.primary, size = 6.dp)
                         } else {
-                            Icon(
+                            MorphIcon(
                                 AppIcons.Schedule,
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp),
+                                size = 15.dp,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -819,10 +836,10 @@ private fun LiveClassHeroCard(
                     )
                     Spacer(Modifier.height(4.dp))
                     val sub = when {
-                        !focus.hasAnyCourseInSemester -> "连接正方教务后自动同步课表与官方校历"
+                        !focus.hasAnyCourseInSemester -> "登录教务后自动同步课表"
                         focus.tomorrowFirst != null ->
                             "明日首节：${focus.tomorrowFirst.course.name}（${focus.tomorrowFirst.timeRangeText().ifBlank { "第${focus.tomorrowFirst.sectionRangeLabel()}节" }}）"
-                        else -> "明日也暂无课程，去查一间安静的空教室自习吧"
+                        else -> "明天也没有课程"
                     }
                     Text(
                         text = sub,
@@ -836,7 +853,7 @@ private fun LiveClassHeroCard(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = if (focus.hasAnyCourseInSemester) onOpenFreeRoom else onOpenLogin),
@@ -878,11 +895,12 @@ private fun CountdownHighlightStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
+            MorphIcon(
                 AppIcons.Timer,
                 contentDescription = null,
                 tint = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
+                size = 18.dp,
+                interactionSource = cdInteraction,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1010,17 +1028,18 @@ private fun CampusMetricsStrip(
 
 @Composable
 private fun MetricColumn(
-    icon: ImageVector,
+    icon: MorphGlyph,
     label: String,
     value: String,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = colInteraction, indication = null, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1029,11 +1048,13 @@ private fun MetricColumn(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                imageVector = icon,
+            MorphIcon(
+                icon = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(13.dp),
+                size = 13.dp,
+                active = false,
+                interactionSource = colInteraction,
             )
             Text(
                 text = label,
@@ -1056,8 +1077,7 @@ private fun MetricColumn(
 
 private data class QuickShortcut(
     val label: String,
-    val icon: ImageVector,
-    val tint: Color,
+    val icon: MorphGlyph,
     val destination: AppDestination,
 )
 
@@ -1067,10 +1087,10 @@ private fun MinimalQuickRow(
 ) {
     val items = remember {
         listOf(
-            QuickShortcut("空教室", AppIcons.MeetingRoom, Color(0xFF0D9488), AppDestination.FreeRoom),
-            QuickShortcut("查成绩", AppIcons.Grade, Color(0xFF2563EB), AppDestination.Grades),
-            QuickShortcut("请假", AppIcons.EventNote, Color(0xFF059669), AppDestination.Leave(0)),
-            QuickShortcut("倒计时", AppIcons.Timer, Color(0xFFEA580C), AppDestination.Countdown),
+            QuickShortcut("空教室", AppIcons.MeetingRoom, AppDestination.FreeRoom),
+            QuickShortcut("查成绩", AppIcons.Grade, AppDestination.Grades),
+            QuickShortcut("请假", AppIcons.EventNote, AppDestination.Leave(0)),
+            QuickShortcut("倒计时", AppIcons.Timer, AppDestination.Countdown),
         )
     }
     Row(
@@ -1084,27 +1104,28 @@ private fun MinimalQuickRow(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .weight(1f)
-                    .hyperSpringPress(tileInteraction, pressedScale = 0.96f)
+                    .hyperSpringPress(tileInteraction)
                     .clip(MaterialTheme.shapes.large)
                     .clickable(interactionSource = tileInteraction, indication = null) { onSelect(item.destination) },
             ) {
                 Column(
-                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(item.tint.copy(alpha = 0.12f)),
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            item.icon,
+                        MorphIcon(
+                            icon = item.icon,
                             contentDescription = item.label,
-                            tint = item.tint,
-                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = 21.dp,
+                            interactionSource = tileInteraction,
                         )
                     }
                     Text(
@@ -1257,11 +1278,13 @@ private fun DormElectricityHomeStrip(
                 modifier = Modifier.size(34.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = AppIcons.Bolt,
+                    MorphIcon(
+                        icon = if (low) AppIcons.Warning else AppIcons.Bolt,
                         contentDescription = null,
                         tint = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                        size = 18.dp,
+                        active = low,
+                        interactionSource = interactionSource,
                     )
                 }
             }
@@ -1275,9 +1298,9 @@ private fun DormElectricityHomeStrip(
                 )
                 Text(
                     text = buildString {
-                        if (low) append("电量偏低，请及时充值")
-                        else if (estDays != null) append("预计还可稳用约 $estDays 天")
-                        else append("完美校园实时抄表")
+                        if (low) append("电量偏低，记得及时充值")
+                        else if (estDays != null) append("预计可用约 $estDays 天")
+                        else append("实时电量")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1289,11 +1312,11 @@ private fun DormElectricityHomeStrip(
                 fontWeight = FontWeight.Bold,
                 color = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
-            Icon(
+            MorphIcon(
                 AppIcons.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(16.dp),
+                size = 16.dp,
             )
         }
     }
@@ -1363,11 +1386,11 @@ private fun MinimalNoticesCard(
                             )
                         }
                     }
-                    Icon(
+                    MorphIcon(
                         AppIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.size(16.dp),
+                        size = 16.dp,
                     )
                 }
             }
@@ -1398,7 +1421,7 @@ private fun greetingOfNow(): String = when (LocalTime.now().hour) {
     else -> "夜深了"
 }
 
-private fun weatherIconFor(condition: String): ImageVector = when {
+private fun weatherIconFor(condition: String): MorphGlyph = when {
     condition.contains("雷") -> AppIcons.Thunderstorm
     condition.contains("雪") -> AppIcons.AcUnit
     condition.contains("雨") -> AppIcons.WaterDrop

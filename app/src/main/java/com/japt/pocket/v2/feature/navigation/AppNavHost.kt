@@ -4,8 +4,7 @@ import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -33,8 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -51,6 +47,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.feature.academic.AcademicScreen
@@ -88,7 +86,7 @@ import com.japt.pocket.v2.feature.volunteer.VolunteerScreen
 enum class TopLevelTab(
     val destination: AppDestination,
     val label: String,
-    val iconProvider: (Boolean) -> ImageVector,
+    val iconProvider: (Boolean) -> MorphGlyph,
 ) {
     HOME(AppDestination.Home, "今日", { selected -> if (selected) AppIcons.HomeFilled else AppIcons.HomeOutlined }),
     SCHEDULE(AppDestination.Schedule, "课表", { selected -> if (selected) AppIcons.CalendarMonthFilled else AppIcons.CalendarMonth }),
@@ -154,49 +152,40 @@ fun AppNavHost(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
-                // 澎湃 OS 贴底轻透导航栏：极淡顶分割 + 无呆板 M3 宽胶囊 + 灵动弹簧微缩放
+                // Miuix 贴底极简导航栏：纯白无重框 + 极淡分割线
                 Column {
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                     )
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 0.dp,
                         windowInsets = WindowInsets(0, 0, 0, 0),
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .height(62.dp),
+                            .height(64.dp),
                     ) {
                         TopLevelTab.entries.forEach { tab ->
                             val selected = currentDest?.hierarchy?.any {
                                 it.hasRoute(tab.destination::class)
                             } == true
-                            val iconScale by animateFloatAsState(
-                                targetValue = if (selected) 1.08f else 1f,
-                                animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
-                                label = "nav_icon_scale_${tab.name}",
-                            )
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { switchTab(tab, alreadySelected = selected) },
                                 icon = {
-                                    Icon(
-                                        imageVector = tab.iconProvider(selected),
+                                    MorphIcon(
+                                        icon = tab.iconProvider(selected),
                                         contentDescription = tab.label,
-                                        modifier = Modifier
-                                            .size(23.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            },
+                                        size = 22.dp,
+                                        active = selected,
                                     )
                                 },
                                 label = {
                                     Text(
                                         text = tab.label,
                                         fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
@@ -224,35 +213,35 @@ fun AppNavHost(
             modifier = Modifier.padding(innerPadding),
             enterTransition = {
                 if (isTopLevel(initialState.destination) && isTopLevel(targetState.destination)) {
-                    fadeIn(animationSpec = tween(150))
+                    fadeIn(animationSpec = tween(140, easing = FastOutSlowInEasing))
                 } else {
                     slideInHorizontally(
-                        animationSpec = tween(220, easing = hyperDecelerate),
-                        initialOffsetX = { it / 7 },
-                    ) + fadeIn(animationSpec = tween(180))
+                        animationSpec = tween(180, easing = hyperDecelerate),
+                        initialOffsetX = { it / 8 },
+                    ) + fadeIn(animationSpec = tween(160))
                 }
             },
             exitTransition = {
                 if (isTopLevel(initialState.destination) && isTopLevel(targetState.destination)) {
-                    fadeOut(animationSpec = tween(110))
+                    fadeOut(animationSpec = tween(100, easing = FastOutSlowInEasing))
                 } else {
                     slideOutHorizontally(
-                        animationSpec = tween(190, easing = hyperDecelerate),
+                        animationSpec = tween(160, easing = hyperDecelerate),
                         targetOffsetX = { -it / 12 },
-                    ) + fadeOut(animationSpec = tween(140))
+                    ) + fadeOut(animationSpec = tween(120))
                 }
             },
             popEnterTransition = {
                 slideInHorizontally(
-                    animationSpec = tween(190, easing = hyperDecelerate),
+                    animationSpec = tween(160, easing = hyperDecelerate),
                     initialOffsetX = { -it / 12 },
-                ) + fadeIn(animationSpec = tween(160))
+                ) + fadeIn(animationSpec = tween(140))
             },
             popExitTransition = {
                 slideOutHorizontally(
-                    animationSpec = tween(190, easing = hyperDecelerate),
-                    targetOffsetX = { it / 7 },
-                ) + fadeOut(animationSpec = tween(140))
+                    animationSpec = tween(160, easing = hyperDecelerate),
+                    targetOffsetX = { it / 8 },
+                ) + fadeOut(animationSpec = tween(120))
             },
         ) {
             composable<AppDestination.Home> {

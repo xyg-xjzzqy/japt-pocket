@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,7 +31,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,7 +53,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -120,7 +117,7 @@ fun HyperPullToRefreshBox(
     )
 }
 
-/** 澎湃 OS 标志性大号左对齐留白页面头栏。 */
+/** Miuix 大号左对齐页面头栏：充足留白、干净简约。 */
 @Composable
 fun HyperPageHeader(
     title: String,
@@ -131,7 +128,7 @@ fun HyperPageHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 4.dp),
+            .padding(top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -156,16 +153,19 @@ fun HyperPageHeader(
     }
 }
 
-/** 轻量物理弹簧按压微动效（纯 GPU graphicsLayer，零重新布局开销）。 */
+/** Miuix 按钮与输入框通用 12dp 圆润圆角。 */
+val CorporateButtonShape = RoundedCornerShape(12.dp)
+
+/** 轻盈按压微反馈：active 缩小至 0.98，150ms ease-out。 */
 fun Modifier.hyperSpringPress(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.982f,
+    pressedScale: Float = 0.98f,
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "hyper_press_scale",
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "miuix_press_scale",
     )
     this.graphicsLayer {
         scaleX = scale
@@ -173,6 +173,7 @@ fun Modifier.hyperSpringPress(
     }
 }
 
+/** Miuix 纯白无描边无阴影大圆角卡片（18dp 圆角 + 充足内边距）。 */
 @Composable
 fun BentoCard(
     modifier: Modifier = Modifier,
@@ -187,6 +188,7 @@ fun BentoCard(
         containerColor = containerColor,
         contentColor = contentColor,
     )
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Card(
@@ -195,6 +197,7 @@ fun BentoCard(
             shape = shape,
             colors = colors,
             border = border,
+            elevation = elevation,
             interactionSource = interactionSource,
         ) {
             Column(
@@ -208,6 +211,7 @@ fun BentoCard(
             shape = shape,
             colors = colors,
             border = border,
+            elevation = elevation,
         ) {
             Column(
                 modifier = Modifier.padding(AppSpacing.CardPadding),
@@ -230,7 +234,7 @@ fun ExpressiveSectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
@@ -244,21 +248,32 @@ fun StatusPill(
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
+    icon: MorphGlyph? = null,
+    border: BorderStroke? = null,
+    showDot: Boolean = false,
+    dotColor: Color = contentColor,
 ) {
     Surface(
         modifier = modifier,
         color = containerColor,
         contentColor = contentColor,
+        border = border,
         shape = RoundedCornerShape(999.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp))
+                MorphIcon(icon, contentDescription = null, size = 13.dp)
+            } else if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
             }
             Text(
                 text = text,
@@ -283,7 +298,7 @@ fun FreshnessBadge(
     }
     StatusPill(
         text = label,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier,
         icon = AppIcons.Schedule,
@@ -298,15 +313,14 @@ fun LoadingStateCard(
 ) {
     BentoCard(
         modifier = modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.dp,
             )
             Column {
                 Text(title, style = MaterialTheme.typography.titleSmall)
@@ -339,9 +353,9 @@ fun ErrorStateCard(
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(AppIcons.ErrorOutline, contentDescription = null)
-            Spacer(Modifier.width(10.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            MorphIcon(AppIcons.ErrorOutline, contentDescription = null, size = 19.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(6.dp))
         Text(message, style = MaterialTheme.typography.bodyMedium)
@@ -349,10 +363,10 @@ fun ErrorStateCard(
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (primaryLabel != null && onPrimary != null) {
-                    Button(onClick = onPrimary) { Text(primaryLabel) }
+                    Button(onClick = onPrimary, shape = CorporateButtonShape) { Text(primaryLabel) }
                 }
                 if (secondaryLabel != null && onSecondary != null) {
-                    OutlinedButton(onClick = onSecondary) { Text(secondaryLabel) }
+                    OutlinedButton(onClick = onSecondary, shape = CorporateButtonShape) { Text(secondaryLabel) }
                 }
             }
         }
@@ -361,7 +375,7 @@ fun ErrorStateCard(
 
 @Composable
 fun EmptyStateCard(
-    icon: ImageVector,
+    icon: MorphGlyph,
     title: String,
     message: String,
     modifier: Modifier = Modifier,
@@ -370,7 +384,6 @@ fun EmptyStateCard(
 ) {
     BentoCard(
         modifier = modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -382,12 +395,12 @@ fun EmptyStateCard(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.size(52.dp),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp))
+                        MorphIcon(icon, contentDescription = null, size = 24.dp, active = true)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -400,7 +413,7 @@ fun EmptyStateCard(
                 )
                 if (actionLabel != null && onAction != null) {
                     Spacer(Modifier.height(14.dp))
-                    Button(onClick = onAction) { Text(actionLabel) }
+                    Button(onClick = onAction, shape = CorporateButtonShape) { Text(actionLabel) }
                 }
             }
         }
@@ -504,7 +517,7 @@ fun SkeletonListItems(
     }
 }
 
-/** 平滑数字滚动组件（用于余额、绩点、均分、温度等等宽数字指标）。 */
+/** 平滑数字滚动组件（用于余额、绩点、均分、温度等等宽数字指标，严控 ≤200ms）。 */
 @Composable
 fun AnimatedNumberText(
     targetValue: Double,
@@ -513,7 +526,7 @@ fun AnimatedNumberText(
     modifier: Modifier = Modifier,
     color: Color = LocalContentColor.current,
     fontWeight: FontWeight? = null,
-    durationMillis: Int = 620,
+    durationMillis: Int = 180,
 ) {
     val animated by animateFloatAsState(
         targetValue = targetValue.toFloat(),

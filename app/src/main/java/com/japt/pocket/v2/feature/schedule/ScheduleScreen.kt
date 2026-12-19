@@ -38,18 +38,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -80,7 +72,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -96,6 +87,9 @@ import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
+import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
@@ -202,11 +196,11 @@ fun ScheduleScreen(
                             letterSpacing = (-0.4).sp,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        Icon(
-                            AppIcons.ExpandMore,
+                        MorphIcon(
+                            icon = if (showWeekPicker) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             contentDescription = "选择周次",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
+                            size = 22.dp,
                         )
                         AnimatedVisibility(
                             visible = state.selectedWeek != state.currentWeek,
@@ -265,12 +259,12 @@ fun ScheduleScreen(
                         )
                     }
                     HyperHeaderIconButton(
-                        icon = Icons.Rounded.Add,
+                        icon = AppIcons.Add,
                         contentDescription = "手动添加课程",
                         onClick = { showCreateSheet = true },
                     )
                     HyperHeaderIconButton(
-                        icon = Icons.Rounded.Settings,
+                        icon = AppIcons.Settings,
                         contentDescription = "课表设置",
                         onClick = onOpenSettings,
                     )
@@ -344,10 +338,10 @@ fun ScheduleScreen(
                 ) {
                     EmptyStateCard(
                         icon = AppIcons.CalendarMonth,
-                        title = "还没有导入本学期课程",
-                        message = "支持「正方教务原生一键自动同步」与官方校历自动校准，也可点右上角「+」手工录入，断网随时可看。",
+                        title = "还没有本学期课表",
+                        message = "登录教务系统可自动同步课表，也可以点右上角「+」手动添加。",
                         actionLabel = when {
-                            state.zfConnected -> "一键同步教务课表"
+                            state.zfConnected -> "同步课表"
                             !state.casConnected -> "一键连接校园账号"
                             else -> "连接教务同步课表"
                         },
@@ -477,7 +471,7 @@ fun ScheduleScreen(
 
 @Composable
 private fun HyperHeaderIconButton(
-    icon: ImageVector,
+    icon: MorphGlyph,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
@@ -493,10 +487,11 @@ private fun HyperHeaderIconButton(
             .hyperSpringPress(interactionSource, pressedScale = 0.92f),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
+            MorphIcon(
+                icon = icon,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(19.dp),
+                size = 19.dp,
+                interactionSource = interactionSource,
             )
         }
     }
@@ -1209,19 +1204,17 @@ private fun CourseDetailBottomSheet(
                         ) {
                             Box(modifier = Modifier.weight(1f)) {
                                 CourseDetailInfoRow(
-                                    icon = Icons.Rounded.LocationOn,
+                                    icon = AppIcons.LocationOn,
                                     label = "上课地点",
                                     value = place,
                                 )
                             }
                             if (course.room.isNotBlank()) {
-                                IconButton(onClick = { onCopyRoom(course.room) }) {
-                                    Icon(
-                                        AppIcons.ContentCopy,
-                                        contentDescription = "复制教室",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                MorphCopyIconButton(
+                                    onCopy = { onCopyRoom(course.room) },
+                                    contentDescription = "复制教室",
+                                    iconSize = 18.dp,
+                                )
                             }
                         }
                     }
@@ -1234,7 +1227,7 @@ private fun CourseDetailBottomSheet(
                     }
                     if (weeksText.isNotBlank()) {
                         CourseDetailInfoRow(
-                            icon = Icons.Rounded.DateRange,
+                            icon = AppIcons.CalendarMonth,
                             label = "上课周次",
                             value = weeksText,
                         )
@@ -1255,7 +1248,7 @@ private fun CourseDetailBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(onClick = onEdit, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    MorphIcon(AppIcons.Edit, contentDescription = null, size = 18.dp)
                     Spacer(Modifier.width(6.dp))
                     Text("编辑课程")
                 }
@@ -1270,7 +1263,7 @@ private fun CourseDetailBottomSheet(
 
 @Composable
 private fun CourseDetailInfoRow(
-    icon: ImageVector,
+    icon: MorphGlyph,
     label: String,
     value: String,
 ) {
@@ -1278,11 +1271,11 @@ private fun CourseDetailInfoRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
+        MorphIcon(
             icon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
+            size = 18.dp,
         )
         Column {
             Text(

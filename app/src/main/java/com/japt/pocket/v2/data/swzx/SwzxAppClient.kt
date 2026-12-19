@@ -70,6 +70,7 @@ class SwzxAppClient @Inject constructor(
         @Volatile var casVersion: Long = -1L
         @Volatile var tokenId: String? = null
         @Volatile var userId: String = ""
+        @Volatile var orgId: String = ""
 
         fun reset() {
             runCatching { cookieJar.clear() }
@@ -77,6 +78,7 @@ class SwzxAppClient @Inject constructor(
             casVersion = -1L
             tokenId = null
             userId = ""
+            orgId = ""
         }
     }
 
@@ -204,8 +206,10 @@ class SwzxAppClient @Inject constructor(
                     if (!info.needsRelogin && info.data != null) {
                         val tok = info.data.deepString("tokenId") ?: info.data.deepString("accessToken")
                         val uid = info.data.deepString("userId") ?: info.data.deepString("yhbh")
+                        val oid = info.data.deepString("orgId") ?: info.data.deepString("bmid")
                         if (!tok.isNullOrBlank()) ctx.tokenId = tok
                         if (!uid.isNullOrBlank()) ctx.userId = uid
+                        if (!oid.isNullOrBlank()) ctx.orgId = oid
                         break
                     }
                 }
@@ -350,6 +354,7 @@ class SwzxAppClient @Inject constructor(
                 }
                 ctx.tokenId?.takeIf { it.isNotBlank() }?.let { add("Authorization", it) }
                 if (ctx.userId.isNotBlank()) add("loginUserId", ctx.userId)
+                if (ctx.orgId.isNotBlank()) add("loginUserOrgId", ctx.orgId)
             }
             .build()
     }

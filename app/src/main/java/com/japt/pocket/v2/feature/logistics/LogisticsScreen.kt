@@ -16,14 +16,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -59,6 +55,7 @@ import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
@@ -107,7 +104,7 @@ fun LogisticsScreen(
                 title = { Text("后勤与校园生活", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -125,7 +122,7 @@ fun LogisticsScreen(
                                 }
                             },
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.Add, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 when (selectedTab) {
@@ -342,9 +339,9 @@ private fun BoxLoginPrompt(onOpenLogin: () -> Unit) {
     ) {
         EmptyStateCard(
             icon = AppIcons.Build,
-            title = "连接统一身份认证后直通后勤平台",
-            message = "报修、意见通、失物招领与校园二手市场均支持统一身份认证免密直连，无需微信授权。",
-            actionLabel = "前往连接校园账号",
+            title = "登录校园账号",
+            message = "登录后可使用报修、意见通、失物招领和二手市场。",
+            actionLabel = "去登录",
             onAction = onOpenLogin,
         )
     }
@@ -380,7 +377,7 @@ private fun RepairOrdersTab(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "支持宿舍水电木工报修与宿舍宽带服务，全流程原生进度追踪",
+                            text = "宿舍水电、木工及宽带报修，实时查看处理进度",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

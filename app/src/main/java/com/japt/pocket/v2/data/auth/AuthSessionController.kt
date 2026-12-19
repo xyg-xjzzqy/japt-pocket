@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -199,7 +200,9 @@ class AuthSessionController @Inject constructor(
 
     /**
      * 后台静默续签 CAS TGT（仅在开启加密凭据保活且已保存凭据时尝试）。
-     * 若学校网关要求图形验证码，则保留加密凭据以便登录页预填（用户只需补填 4 位验证码）。
+     * 学校 CAS 现在每次登录都要图形验证码：这里会先取一张验证码、离线识别出算式答案再提交；
+     * 识别失败/验证码过期时自动换图重试（最多 [CAPTCHA_MAX_ATTEMPTS] 次），全程无需用户参与。
+     * 只有明确返回「账号或密码错误」才会清除本地保存的密码，验证码问题不会影响已保存凭据。
      */
     suspend fun trySilentReloginCas(): Boolean {
         if (!tokenStore.autoReloginEnabled) return false
@@ -212,22 +215,33 @@ class AuthSessionController @Inject constructor(
             }
             lastCasSilentAttemptAt = now
             try {
-                val res = casClient.login(
-                    account = account,
-                    password = password,
-                    service = SchoolConfig.CAS_DEFAULT_SERVICE,
-                    captcha = null,
-                    captchaCode = null,
-                    otpCode = null,
-                )
-                tokenStore.casTgt = res.tgt
-                tokenStore.casTgtIssuedAt = System.currentTimeMillis()
-                portalCookieJar.clear()
-                libCookieJar.clear()
-                bpmCookieJar.clear()
-                _casSessionVersion.value += 1L
-                publish()
-                true
+                var attempt = 0
+                while (attempt < CAPTCHA_MAX_ATTEMPTS) {
+                    attempt++
+                    val solved = fetchSolvedCasCaptcha() ?: continue
+                    val res = try {
+                        casClient.login(
+                            account = account,
+                            password = password,
+                            service = SchoolConfig.CAS_DEFAULT_SERVICE,
+                            captcha = solved.first,
+                            captchaCode = solved.second,
+                            otpCode = null,
+                        )
+                    } catch (_: AppError.CaptchaRequired) {
+                        // 识别偏差或验证码已失效：换一张重试，绝不清除已保存的密码
+                        continue
+                    }
+                    tokenStore.casTgt = res.tgt
+                    tokenStore.casTgtIssuedAt = System.currentTimeMillis()
+                    portalCookieJar.clear()
+                    libCookieJar.clear()
+                    bpmCookieJar.clear()
+                    _casSessionVersion.value += 1L
+                    publish()
+                    return@withLock true
+                }
+                false
             } catch (_: AppError.BadCredentials) {
                 // 密码已修改，清除失效密码避免重复错误尝试锁号
                 tokenStore.casSavedPassword = null
@@ -237,6 +251,21 @@ class AuthSessionController @Inject constructor(
                 false
             }
         }
+    }
+
+    /**
+     * 预取一张 CAS 图形验证码并在后台线程完成本地离线识别。
+     * @return 「验证码 + 答案」；网络抖动、空白图或字形不在已知样式内时返回 null，由调用方换图重试。
+     */
+    private suspend fun fetchSolvedCasCaptcha(): Pair<CasClient.Captcha, String>? {
+        repeat(CAPTCHA_FETCH_ATTEMPTS) {
+            val captcha = runCatching { casClient.fetchKaptcha() }.getOrNull() ?: return@repeat
+            val solution = withContext(Dispatchers.Default) {
+                runCatching { CasCaptchaDecoder.solve(captcha.content) }.getOrNull()
+            } ?: return@repeat
+            return captcha to solution.answer
+        }
+        return null
     }
 
     suspend fun requireServiceTicket(service: String): String {
@@ -419,5 +448,11 @@ class AuthSessionController @Inject constructor(
 
     private companion object {
         const val SILENT_RETRY_COOLDOWN_MS = 8_000L
+
+        /** 一次静默续签里最多向服务端提交几次验证码答案（含首次）。 */
+        const val CAPTCHA_MAX_ATTEMPTS = 3
+
+        /** 单次答案获取中最多拉取/识别几张验证码（服务端偶尔返回空白图或无法识别的图）。 */
+        const val CAPTCHA_FETCH_ATTEMPTS = 2
     }
 }

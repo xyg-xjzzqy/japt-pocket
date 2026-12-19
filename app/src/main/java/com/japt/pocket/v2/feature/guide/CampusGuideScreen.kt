@@ -19,14 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.LocationOn
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -43,14 +38,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
+import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
+import com.japt.pocket.v2.core.designsystem.MorphGlyph
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
 import com.japt.pocket.v2.feature.navigation.AppDestination
@@ -60,7 +58,7 @@ private data class NativeGuideShortcut(
     val destination: AppDestination,
     val title: String,
     val subtitle: String,
-    val icon: ImageVector,
+    val icon: MorphGlyph,
     val tag: String,
 )
 
@@ -93,7 +91,7 @@ fun CampusGuideScreen(
             NativeGuideShortcut(AppDestination.Notice("xgc_jdzx"), "奖贷助学", "奖学金、助学金与资助", AppIcons.CardGiftcard, "资助"),
             NativeGuideShortcut(AppDestination.Notice("jwc_tzgg"), "教务公告", "选课、考试与教学通知", AppIcons.Campaign, "教务"),
             NativeGuideShortcut(AppDestination.Academic, "校历与选课", "官方周历、选课与学籍", AppIcons.CalendarMonth, "学业"),
-            NativeGuideShortcut(AppDestination.Leave(0), "学生请假", "原生填报与审批进度", AppIcons.EventNote, "事务"),
+            NativeGuideShortcut(AppDestination.Leave(0), "学生请假", "在线填报与审批进度", AppIcons.EventNote, "事务"),
         )
     }
 
@@ -155,7 +153,7 @@ fun CampusGuideScreen(
                 title = { Text("吉职校园指南") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
             )
@@ -193,7 +191,7 @@ fun CampusGuideScreen(
                                     modifier = Modifier.size(36.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(link.icon, contentDescription = null, modifier = Modifier.size(19.dp))
+                                        MorphIcon(link.icon, contentDescription = null, size = 19.dp)
                                     }
                                 }
                                 Spacer(Modifier.weight(1f))
@@ -245,8 +243,8 @@ fun CampusGuideScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Icon(
-                            if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                        MorphIcon(
+                            icon = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             contentDescription = null,
                         )
                     }
@@ -268,7 +266,7 @@ fun CampusGuideScreen(
                 val slots = if (summer) ScheduleDefaults.SUMMER_SLOTS else ScheduleDefaults.DEFAULT_SLOTS
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(AppIcons.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        MorphIcon(AppIcons.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, size = 18.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (summer) "夏季作息（下午 14:30 起）" else "秋冬季作息（下午 14:00 起）",
@@ -308,20 +306,28 @@ fun CampusGuideScreen(
 
             item(key = "address_card") {
                 val addr = "江西省吉安市吉州区吉安南大道133号"
+                val (addrCopied, markAddrCopied) = rememberCopyMorphTrigger()
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    onClick = { copyText("address", addr) },
+                    onClick = {
+                        copyText("address", addr)
+                        markAddrCopied()
+                    },
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.LocationOn, contentDescription = null)
+                        MorphIcon(AppIcons.LocationOn, contentDescription = null, active = true)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("吉安职业技术学院地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(addr, style = MaterialTheme.typography.bodySmall)
                         }
-                        Icon(AppIcons.ContentCopy, contentDescription = "复制地址", modifier = Modifier.size(18.dp))
+                        MorphIcon(
+                            icon = if (addrCopied) AppIcons.Check else AppIcons.ContentCopy,
+                            contentDescription = "复制地址",
+                            size = 18.dp,
+                        )
                     }
                 }
             }
@@ -345,11 +351,13 @@ fun CampusGuideScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { copyText(contact.department, contact.phone) }) {
-                                Icon(AppIcons.ContentCopy, contentDescription = "复制号码", modifier = Modifier.size(18.dp))
-                            }
+                            MorphCopyIconButton(
+                                onCopy = { copyText(contact.department, contact.phone) },
+                                contentDescription = "复制号码",
+                                iconSize = 18.dp,
+                            )
                             IconButton(onClick = { dialPhone(contact.phone) }) {
-                                Icon(Icons.Rounded.Call, contentDescription = "拨打电话", tint = MaterialTheme.colorScheme.primary)
+                                MorphIcon(AppIcons.Call, contentDescription = "拨打电话", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }

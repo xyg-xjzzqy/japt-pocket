@@ -1,336 +1,687 @@
 package com.japt.pocket.v2.core.designsystem
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.unit.dp
-
 /**
- * 轻量级 24dp Material Rounded 矢量图标集（替代 40MB 的 material-icons-extended）。
- * 仅按需内联 App 实际用到的约 45 个图标，全部采用 lazy 单例缓存，零额外 DEX 负担。
+ * 全 App 统一 Lucide 风格 24×24 圆角等宽线性矢量图标库（2dp 描边 + 选中态轻双色微填充），
+ * 全部原生驱动 [MorphIcon] 弹簧路径变形引擎，彻底取代呆板的实心 Material 图标。
  */
 object AppIcons {
 
-    private fun icon(
+    private fun p(d: String, fillable: Boolean = false): StrokeSpec =
+        StrokeSpec.PathData(d, fillable)
+
+    private fun line(x1: Float, y1: Float, x2: Float, y2: Float): StrokeSpec =
+        StrokeSpec.Line(x1, y1, x2, y2)
+
+    private fun circle(cx: Float, cy: Float, r: Float, fillable: Boolean = false): StrokeSpec =
+        StrokeSpec.Circle(cx, cy, r, fillable)
+
+    private fun rect(x: Float, y: Float, w: Float, h: Float, rx: Float = 0f, fillable: Boolean = false): StrokeSpec =
+        StrokeSpec.Rect(x, y, w, h, rx, fillable)
+
+    private fun dot(x: Float, y: Float): StrokeSpec = StrokeSpec.Dot(x, y)
+
+    private fun glyph(
         name: String,
-        pathData: String,
+        vararg specs: StrokeSpec,
         autoMirror: Boolean = false,
-    ): Lazy<ImageVector> = lazy(LazyThreadSafetyMode.NONE) {
-        val nodes = PathParser().parsePathString(pathData).toNodes()
-        ImageVector.Builder(
-            name = name,
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-            autoMirror = autoMirror,
-        ).addPath(
-            pathData = nodes,
-            fill = SolidColor(Color.Black),
-        ).build()
-    }
-
-    // ── 导航与通用动作（底栏：选中圆角实心 / 未选中圆角线框；正文统一圆角面型） ──
-    val HomeFilled by icon(
-        "HomeFilled",
-        "M10,19v-5h4v5c0,0.55 0.45,1 1,1h3c0.55,0 1,-0.45 1,-1v-7h1.7c0.46,0 0.68,-0.57 0.33,-0.87L12.67,3.6c-0.38,-0.34 -0.96,-0.34 -1.34,0l-8.36,7.53c-0.34,0.3 -0.13,0.87 0.33,0.87H5v7c0,0.55 0.45,1 1,1h3c0.55,0 1,-0.45 1,-1z",
+        defaultActiveFill: Boolean = false,
+        strokeWidth: Float = 2.0f,
+    ): MorphGlyph = MorphGlyph(
+        name = name,
+        specs = specs.toList(),
+        strokeWidth = strokeWidth,
+        autoMirror = autoMirror,
+        defaultActiveFill = defaultActiveFill,
     )
-    val HomeOutlined by icon(
+
+    // ── 底栏导航（未选中清爽线性 ↔ 选中态变形 + 轻双色微填充） ─────────────────
+    val HomeOutlined = glyph(
         "HomeOutlined",
-        "M12,5.69l5,4.5V18h-2v-6H9v6H7v-7.81l5,-4.5M12,3L2,12h3v8h6v-6h2v6h6v-8h3L12,3z",
+        p("M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", fillable = true),
+        p("M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"),
     )
-    val PersonFilled by icon(
-        "PersonFilled",
-        "M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v1c0,0.55 0.45,1 1,1h14c0.55,0 1,-0.45 1,-1v-1c0,-2.66 -5.33,-4 -8,-4z",
-    )
-    val GridFilled by icon(
-        "GridFilled",
-        "M4,11h5c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM15,11h5c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2h-5c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM4,22h5c1.1,0 2,-0.9 2,-2v-5c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM15,22h5c1.1,0 2,-0.9 2,-2v-5c0,-1.1 -0.9,-2 -2,-2h-5c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2z",
-    )
-    val GridOutlined by icon(
-        "GridOutlined",
-        "M4,11h5c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM4,4h5v5H4V4zM15,11h5c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2h-5c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM15,4h5v5h-5V4zM4,22h5c1.1,0 2,-0.9 2,-2v-5c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM4,15h5v5H4v-5zM15,22h5c1.1,0 2,-0.9 2,-2v-5c0,-1.1 -0.9,-2 -2,-2h-5c-1.1,0 -2,0.9 -2,2v5c0,1.1 0.9,2 2,2zM15,15h5v5h-5v-5z",
-    )
-    val CalendarMonth by icon(
-        "CalendarMonth",
-        "M19,4h-1V3c0,-0.55 -0.45,-1 -1,-1s-1,0.45 -1,1v1H8V3c0,-0.55 -0.45,-1 -1,-1S6,2.45 6,3v1H5C3.89,4 3,4.9 3,6v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V6C21,4.9 20.1,4 19,4zM19,20H5V10h14V20zM9,14H7v-2h2V14zM13,14h-2v-2h2V14zM17,14h-2v-2h2V14zM9,18H7v-2h2V18zM13,18h-2v-2h2V18zM17,18h-2v-2h2V18z",
-    )
-    val CalendarMonthFilled by icon(
-        "CalendarMonthFilled",
-        "M19,4h-1V3c0,-0.55 -0.45,-1 -1,-1s-1,0.45 -1,1v1H8V3c0,-0.55 -0.45,-1 -1,-1S6,2.45 6,3v1H5C3.89,4 3,4.9 3,6v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V6C21,4.9 20.1,4 19,4zM9,14H7v-2h2V14zM13,14h-2v-2h2V14zM17,14h-2v-2h2V14zM9,18H7v-2h2V18zM13,18h-2v-2h2V18zM17,18h-2v-2h2V18zM5,8V6h14v2H5z",
-    )
-    val ChevronRight by icon(
-        "ChevronRight",
-        "M9.29,6.71c-0.39,0.39 -0.39,1.02 0,1.41L13.17,12l-3.88,3.88c-0.39,0.39 -0.39,1.02 0,1.41 0.39,0.39 1.02,0.39 1.41,0l4.59,-4.59c0.39,-0.39 0.39,-1.02 0,-1.41L10.7,6.7c-0.38,-0.38 -1.02,-0.38 -1.41,0.01z",
-        autoMirror = true,
-    )
-    val ExpandMore by icon(
-        "ExpandMore",
-        "M15.88,9.29L12,13.17 8.12,9.29c-0.39,-0.39 -1.02,-0.39 -1.41,0 -0.39,0.39 -0.39,1.02 0,1.41l4.59,4.59c0.39,0.39 1.02,0.39 1.41,0l4.59,-4.59c0.39,-0.39 0.39,-1.02 0,-1.41 -0.39,-0.38 -1.03,-0.39 -1.42,0z",
-    )
-    val ExpandLess by icon(
-        "ExpandLess",
-        "M11.29,8.71L6.7,13.3c-0.39,0.39 -0.39,1.02 0,1.41 0.39,0.39 1.02,0.39 1.41,0L12,10.83l3.88,3.88c0.39,0.39 1.02,0.39 1.41,0 0.39,-0.39 0.39,-1.02 0,-1.41L12.7,8.71c-0.38,-0.39 -1.02,-0.39 -1.41,0z",
-    )
-    val ContentCopy by icon(
-        "ContentCopy",
-        "M15,20H5V7c0,-0.55 -0.45,-1 -1,-1s-1,0.45 -1,1v13c0,1.1 0.9,2 2,2h10c0.55,0 1,-0.45 1,-1s-0.45,-1 -1,-1zM20,16V4c0,-1.1 -0.9,-2 -2,-2H9C7.9,2 7,2.9 7,4v12c0,1.1 0.9,2 2,2h9c1.1,0 2,-0.9 2,-2zM18,16H9V4h9v12z",
-    )
-    val OpenInNew by icon(
-        "OpenInNew",
-        "M19,19H5V5h7V3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z",
-        autoMirror = true,
-    )
-    val QrCodeScanner by icon(
-        "QrCodeScanner",
-        "M9.5,6.5v3h-3v-3H9.5M11,5H5v6h6V5L11,5zM9.5,14.5v3h-3v-3H9.5M11,13H5v6h6V13L11,13zM17.5,6.5v3h-3v-3H17.5M19,5h-6v6h6V5L19,5zM13,13h1.5v1.5H13V13zM14.5,14.5H16V16h-1.5V14.5zM16,13h1.5v1.5H16V13zM13,16h1.5v1.5H13V16zM14.5,17.5H16V19h-1.5V17.5zM16,16h1.5v1.5H16V16zM17.5,14.5H19V16h-1.5V14.5zM17.5,17.5H19V19h-1.5V17.5zM22,7h-2V4h-3V2h5V7zM22,22v-5h-2v3h-3v2H22zM2,22h5v-2H4v-3H2V22zM2,2v5h2V4h3V2H2z",
-    )
-    val Bluetooth by icon(
-        "Bluetooth",
-        "M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41V22h1l5.71,-5.71 -4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z",
-    )
-    val FlashOn by icon(
-        "FlashOn",
-        "M7,2v11h3v9l7,-12h-4l4,-8z",
-    )
-    val FlashOff by icon(
-        "FlashOff",
-        "M3.27,3L2,4.27l5,5V13h3v9l3.58,-6.14L17.73,20 19,18.73 3.27,3zM17,10h-4l4,-8H7v2.18l8.46,8.46L17,10z",
-    )
-    val PhotoLibrary by icon(
-        "PhotoLibrary",
-        "M22,16V4c0,-1.1 -0.9,-2 -2,-2H8c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2zM11,12l2.03,2.71L16,11l4,5H8l3,-4zM2,6v14c0,1.1 0.9,2 2,2h14v-2H4V6H2z",
-    )
-    val Shower by icon(
-        "Shower",
-        "M13,5.08V3h-2v2.08C7.61,5.57 5,8.47 5,12v2h14v-2c0,-3.53 -2.61,-6.43 -6,-6.92zM7,12c0,-2.76 2.24,-5 5,-5s5,2.24 5,5H7zM8,17c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1zM12,17c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1zM16,17c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1zM8,20c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1zM12,20c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1zM16,20c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1z",
-    )
-    val LocalLaundry by icon(
-        "LocalLaundry",
-        "M18,2.01L6,2c-1.11,0 -2,0.89 -2,2v16c0,1.11 0.89,2 2,2h12c1.11,0 2,-0.89 2,-2V4c0,-1.11 -0.89,-1.99 -2,-1.99zM10,5.5c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1 0.45,-1 1,-1 1,0.45 1,1zM7,5.5c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1 0.45,-1 1,-1 1,0.45 1,1zM12,19c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,11c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z",
-    )
-    val Key by icon(
-        "Key",
-        "M12.65,10C11.83,7.67 9.61,6 7,6c-3.31,0 -6,2.69 -6,6s2.69,6 6,6c2.61,0 4.83,-1.67 5.65,-4H17v4h4v-4h2v-4H12.65zM7,14c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2z",
-    )
-    val Visibility by icon(
-        "Visibility",
-        "M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z",
-    )
-    val VisibilityOff by icon(
-        "VisibilityOff",
-        "M12,6.5c2.76,0 5,2.24 5,5 0,0.51 -0.1,1 -0.24,1.46l3.06,3.06c1.39,-1.23 2.49,-2.77 3.18,-4.53C21.27,7.11 17,4 12,4c-1.27,0 -2.49,0.2 -3.64,0.57l2.17,2.17C11,6.6 11.49,6.5 12,6.5zM2.71,3.16c-0.39,0.39 -0.39,1.02 0,1.41l1.97,1.97C3.06,7.83 1.77,9.53 1,11.5 2.73,15.89 7,19 12,19c1.52,0 2.97,-0.3 4.31,-0.82l2.72,2.72c0.39,0.39 1.02,0.39 1.41,0 0.39,-0.39 0.39,-1.02 0,-1.41L4.13,3.16c-0.39,-0.39 -1.03,-0.39 -1.42,0zM11.53,9.62l3.35,3.35c-0.46,1.18 -1.61,2.03 -2.97,2.03 -1.66,0 -3,-1.34 -3,-3 0,-1.36 0.85,-2.51 2.03,-2.97l0.59,0.59z",
-    )
-    val ErrorOutline by icon(
-        "ErrorOutline",
-        "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,17c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1 -0.45,1 -1,1zM12,13c-0.55,0 -1,-0.45 -1,-1V8c0,-0.55 0.45,-1 1,-1s1,0.45 1,1v4c0,0.55 -0.45,1 -1,1z",
-    )
-    val Schedule by icon(
-        "Schedule",
-        "M12,2C6.5,2 2,6.5 2,12s4.5,10 10,10 10,-4.5 10,-10S17.5,2 12,2zM15.55,16.55L11,13.5V7h1.5v5.65l3.9,2.6 -0.85,1.3z",
-    )
-    val Timer by icon(
-        "Timer",
-        "M15,1H9v2h6V1zM12,4c-4.97,0 -9,4.03 -9,9s4.02,9 9,9 9,-4.03 9,-9c0,-2.12 -0.74,-4.07 -1.97,-5.61l1.42,-1.42c-0.43,-0.51 -0.9,-0.99 -1.41,-1.41l-1.42,1.42C16.07,4.74 14.12,4 12,4zM13,14h-2V8h2v6z",
-    )
-    val Shield by icon(
-        "Shield",
-        "M12,2L4,5v6.09c0,5.05 3.41,9.76 8,10.91 4.59,-1.15 8,-5.86 8,-10.91V5l-8,-3zM10.59,15.59L7,12l1.41,-1.41 2.18,2.17 5,-5L17,9.17l-6.41,6.42z",
-    )
-    val CloudDownload by icon(
-        "CloudDownload",
-        "M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96zM17,13l-5,5 -5,-5h3V9h4v4h3z",
-    )
-    val SystemUpdate by icon(
-        "SystemUpdate",
-        "M17,1.01L7,1c-1.1,0 -2,0.9 -2,2v18c0,1.1 0.9,2 2,2h10c1.1,0 2,-0.9 2,-2V3c0,-1.1 -0.9,-1.99 -2,-1.99zM12,16l-4,-4h3V8h2v4h3l-4,4z",
-    )
-    val Code by icon(
-        "Code",
-        "M9.4,16.6L4.8,12l4.6,-4.6L8,6l-6,6 6,6 1.4,-1.4zM14.6,16.6l4.6,-4.6 -4.6,-4.6L16,6l6,6 -6,6 -1.4,-1.4z",
-    )
-    val DoneAll by icon(
-        "DoneAll",
-        "M18,7l-1.41,-1.41 -6.34,6.34 1.41,1.41L18,7zM22.24,5.59L11.66,16.17 7.48,12l-1.41,1.41L11.66,19l12,-12 -1.42,-1.41zM0.41,13.41L6,19l1.41,-1.41L1.83,12 0.41,13.41z",
-    )
-    val DeleteSweep by icon(
-        "DeleteSweep",
-        "M15,16h4v2h-4v-2zM15,8h7v2h-7V8zM15,12h6v2h-6v-2zM3,18c0,1.1 0.9,2 2,2h6c1.1,0 2,-0.9 2,-2V8H3v10zM14,5h-3l-1,-1H6L5,5H2v2h12V5z",
-    )
-    val ColorLens by icon(
-        "ColorLens",
-        "M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9c0.83,0 1.5,-0.67 1.5,-1.5 0,-0.39 -0.15,-0.74 -0.39,-1.01 -0.23,-0.26 -0.38,-0.61 -0.38,-0.99 0,-0.83 0.67,-1.5 1.5,-1.5H16c2.76,0 5,-2.24 5,-5 0,-4.42 -4.03,-8 -9,-8zM6.5,12c-0.83,0 -1.5,-0.67 -1.5,-1.5S5.67,9 6.5,9 8,9.67 8,10.5 7.33,12 6.5,12zM9.5,8C8.67,8 8,7.33 8,6.5S8.67,5 9.5,5s1.5,0.67 1.5,1.5S10.33,8 9.5,8zM14.5,8c-0.83,0 -1.5,-0.67 -1.5,-1.5S13.67,5 14.5,5s1.5,0.67 1.5,1.5S15.33,8 14.5,8zM17.5,12c-0.83,0 -1.5,-0.67 -1.5,-1.5S16.67,9 17.5,9s1.5,0.67 1.5,1.5 -0.67,1.5 -1.5,1.5z",
-    )
-    val Shuffle by icon(
-        "Shuffle",
-        "M10.59,9.17L5.41,4 4,5.41l5.17,5.17 1.42,-1.41zM14.5,4l2.04,2.04L4,18.59 5.41,20 17.96,7.46 20,9.5V4h-5.5zM14.83,13.41l-1.41,1.41 3.13,3.13L14.5,20H20v-5.5l-2.04,2.04 -3.13,-3.13z",
-    )
-    val AttachFile by icon(
-        "AttachFile",
-        "M16.5,6v11.5c0,2.21 -1.79,4 -4,4s-4,-1.79 -4,-4V5c0,-1.38 1.12,-2.5 2.5,-2.5s2.5,1.12 2.5,2.5v10.5c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1V6H10v9.5c0,1.38 1.12,2.5 2.5,2.5s2.5,-1.12 2.5,-2.5V5c0,-2.21 -1.79,-4 -4,-4S7,2.79 7,5v12.5c0,3.04 2.46,5.5 5.5,5.5s5.5,-2.46 5.5,-5.5V6h-1.5z",
-    )
-    val PersonOutline by icon(
-        "PersonOutline",
-        "M12,5.9c1.16,0 2.1,0.94 2.1,2.1s-0.94,2.1 -2.1,2.1S9.9,9.16 9.9,8s0.94,-2.1 2.1,-2.1m0,9c2.97,0 6.1,1.46 6.1,2.1v1.1H5.9V17c0,-0.64 3.13,-2.1 6.1,-2.1M12,4C9.79,4 8,5.79 8,8s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zM12,13c-2.67,0 -8,1.34 -8,4v2c0,0.55 0.45,1 1,1h14c0.55,0 1,-0.45 1,-1v-2c0,-2.66 -5.33,-4 -8,-4z",
+    val HomeFilled = glyph(
+        "HomeFilled",
+        p("M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", fillable = true),
+        p("M9 21v-6a3 3 0 0 1 6 0v6"),
+        defaultActiveFill = true,
     )
 
-    // ── 校园业务图标 ──────────────────────────────────────────────────────────
-    val School by icon(
+    val CalendarMonth = glyph(
+        "CalendarMonth",
+        line(8f, 2f, 8f, 6f),
+        line(16f, 2f, 16f, 6f),
+        rect(3f, 4f, 18f, 18f, rx = 2f, fillable = true),
+        line(3f, 10f, 21f, 10f),
+    )
+    val CalendarMonthFilled = glyph(
+        "CalendarMonthFilled",
+        line(8f, 2f, 8f, 6f),
+        line(16f, 2f, 16f, 6f),
+        rect(3f, 4f, 18f, 18f, rx = 2f, fillable = true),
+        line(3f, 10f, 21f, 10f),
+        dot(8f, 14f),
+        dot(12f, 14f),
+        dot(16f, 14f),
+        dot(8f, 18f),
+        dot(12f, 18f),
+        defaultActiveFill = true,
+    )
+
+    val GridOutlined = glyph(
+        "GridOutlined",
+        rect(3f, 3f, 7f, 7f, rx = 1.5f, fillable = true),
+        rect(14f, 3f, 7f, 7f, rx = 1.5f, fillable = true),
+        rect(14f, 14f, 7f, 7f, rx = 1.5f, fillable = true),
+        rect(3f, 14f, 7f, 7f, rx = 1.5f, fillable = true),
+    )
+    val GridFilled = glyph(
+        "GridFilled",
+        rect(3f, 3f, 7f, 7f, rx = 1.5f, fillable = true),
+        // 右上角方格自然 Procrustes 旋转 45° 化作菱形亮点
+        p("M17.5 2.5 21.5 6.5 17.5 10.5 13.5 6.5Z", fillable = true),
+        rect(14f, 14f, 7f, 7f, rx = 1.5f, fillable = true),
+        rect(3f, 14f, 7f, 7f, rx = 1.5f, fillable = true),
+        defaultActiveFill = true,
+    )
+
+    val PersonOutline = glyph(
+        "PersonOutline",
+        circle(12f, 8f, 4f, fillable = true),
+        p("M20 21a8 8 0 0 0-16 0"),
+    )
+    val PersonFilled = glyph(
+        "PersonFilled",
+        circle(12f, 7.5f, 4.2f, fillable = true),
+        p("M4 20.5a8 8 0 0 1 16 0Z", fillable = true),
+        defaultActiveFill = true,
+    )
+
+    // ── 通用导航与交互图标（全量替代 Material Rounded 图标） ───────────────────
+    val ArrowBack = glyph(
+        "ArrowBack",
+        line(19f, 12f, 5f, 12f),
+        p("M12 19l-7-7 7-7"),
+        autoMirror = true,
+    )
+    val ChevronRight = glyph(
+        "ChevronRight",
+        p("M9 18l6-6-6-6"),
+        autoMirror = true,
+    )
+    val ExpandMore = glyph(
+        "ExpandMore",
+        p("M6 9l6 6 6-6"),
+    )
+    val ExpandLess = glyph(
+        "ExpandLess",
+        p("M18 15l-6-6-6 6"),
+    )
+    val Search = glyph(
+        "Search",
+        circle(11f, 11f, 8f, fillable = true),
+        line(21f, 21f, 16.65f, 16.65f),
+    )
+    val Close = glyph(
+        "Close",
+        line(18f, 6f, 6f, 18f),
+        line(6f, 6f, 18f, 18f),
+    )
+    val Add = glyph(
+        "Add",
+        line(12f, 5f, 12f, 19f),
+        line(5f, 12f, 19f, 12f),
+    )
+    val Check = glyph(
+        "Check",
+        p("M20 6 9 17l-5-5"),
+    )
+    val CheckCircle = glyph(
+        "CheckCircle",
+        circle(12f, 12f, 10f, fillable = true),
+        p("M9 12l2 2 4-4"),
+    )
+    val DoneAll = glyph(
+        "DoneAll",
+        p("M18 6 7 17l-5-5"),
+        p("M22 10l-7.5 7.5L13 16"),
+    )
+    val Warning = glyph(
+        "Warning",
+        p("M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z", fillable = true),
+        line(12f, 9f, 12f, 13f),
+        dot(12f, 17f),
+    )
+    val ErrorOutline = glyph(
+        "ErrorOutline",
+        circle(12f, 12f, 10f, fillable = true),
+        line(12f, 8f, 12f, 12f),
+        dot(12f, 16f),
+    )
+    val Info = glyph(
+        "Info",
+        circle(12f, 12f, 10f, fillable = true),
+        line(12f, 16f, 12f, 12f),
+        dot(12f, 8f),
+    )
+    val Refresh = glyph(
+        "Refresh",
+        p("M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"),
+        p("M3 3v5h5"),
+        p("M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"),
+        p("M16 16h5v5"),
+    )
+    val Settings = glyph(
+        "Settings",
+        p(
+            "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
+            fillable = true,
+        ),
+        circle(12f, 12f, 3f),
+    )
+    val Notifications = glyph(
+        "Notifications",
+        p("M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9", fillable = true),
+        p("M10.3 21a1.94 1.94 0 0 0 3.4 0"),
+    )
+    val Delete = glyph(
+        "Delete",
+        line(3f, 6f, 21f, 6f),
+        p("M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", fillable = true),
+        p("M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"),
+        line(10f, 11f, 10f, 17f),
+        line(14f, 11f, 14f, 17f),
+    )
+    val DeleteSweep = glyph(
+        "DeleteSweep",
+        line(3f, 6f, 15f, 6f),
+        p("M14 6v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6", fillable = true),
+        p("M7 6V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"),
+        line(17f, 10f, 21f, 10f),
+        line(17f, 14f, 21f, 14f),
+        line(17f, 18f, 20f, 18f),
+    )
+    val Edit = glyph(
+        "Edit",
+        p("M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z", fillable = true),
+        line(15f, 5f, 19f, 9f),
+    )
+    val Send = glyph(
+        "Send",
+        p(
+            "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z",
+            fillable = true,
+        ),
+        line(21.854f, 2.147f, 10.914f, 13.086f),
+        autoMirror = true,
+    )
+    val Call = glyph(
+        "Call",
+        p(
+            "M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z",
+            fillable = true,
+        ),
+    )
+    val LocationOn = glyph(
+        "LocationOn",
+        p("M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0", fillable = true),
+        circle(12f, 10f, 3f),
+    )
+    val Star = glyph(
+        "Star",
+        p("M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z", fillable = true),
+    )
+    val Lock = glyph(
+        "Lock",
+        rect(3f, 11f, 18f, 11f, rx = 2f, fillable = true),
+        p("M7 11V7a5 5 0 0 1 10 0v4"),
+    )
+    val AccountCircle = glyph(
+        "AccountCircle",
+        circle(12f, 12f, 10f, fillable = true),
+        circle(12f, 10f, 3f),
+        p("M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662"),
+    )
+    val Smartphone = glyph(
+        "Smartphone",
+        rect(5f, 2f, 14f, 20f, rx = 2f, fillable = true),
+        dot(12f, 18f),
+    )
+    val ContentCopy = glyph(
+        "ContentCopy",
+        rect(8f, 8f, 14f, 14f, rx = 2f, fillable = true),
+        p("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"),
+    )
+    val OpenInNew = glyph(
+        "OpenInNew",
+        p("M15 3h6v6"),
+        line(10f, 14f, 21f, 3f),
+        p("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"),
+        autoMirror = true,
+    )
+    val Visibility = glyph(
+        "Visibility",
+        p("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0", fillable = true),
+        circle(12f, 12f, 3f),
+    )
+    val VisibilityOff = glyph(
+        "VisibilityOff",
+        p("M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"),
+        p("M14.084 14.158a3 3 0 0 1-4.242-4.242"),
+        p("M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"),
+        line(2f, 2f, 22f, 22f),
+    )
+    val FlashOn = glyph(
+        "FlashOn",
+        p(
+            "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z",
+            fillable = true,
+        ),
+        defaultActiveFill = true,
+    )
+    val FlashOff = glyph(
+        "FlashOff",
+        p("M10.513 4.856 13.12 2.17a.5.5 0 0 1 .86.46l-1.377 4.317"),
+        p("M15.656 10H20a1 1 0 0 1 .78 1.63l-1.72 1.773"),
+        p("M16.273 16.273 10.88 21.83a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14H4a1 1 0 0 1-.78-1.63l4.507-4.643"),
+        line(2f, 2f, 22f, 22f),
+    )
+    val QrCodeScanner = glyph(
+        "QrCodeScanner",
+        p("M3 7V5a2 2 0 0 1 2-2h2"),
+        p("M17 3h2a2 2 0 0 1 2 2v2"),
+        p("M21 17v2a2 2 0 0 1-2 2h-2"),
+        p("M7 21H5a2 2 0 0 1-2-2v-2"),
+        rect(7f, 7f, 4f, 4f, rx = 0.8f, fillable = true),
+        rect(13f, 7f, 4f, 4f, rx = 0.8f),
+        rect(7f, 13f, 4f, 4f, rx = 0.8f),
+        p("M14 14h3v3"),
+    )
+    val Bluetooth = glyph(
+        "Bluetooth",
+        p("M7 7l10 10-5 5V2l5 5L7 17"),
+    )
+    val PhotoLibrary = glyph(
+        "PhotoLibrary",
+        rect(3f, 3f, 18f, 18f, rx = 2f, fillable = true),
+        circle(9f, 9f, 2f),
+        p("M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21"),
+    )
+    val Shower = glyph(
+        "Shower",
+        p("M4 4l2.5 2.5"),
+        p("M13.5 6.5a4.95 4.95 0 0 0-7 7", fillable = true),
+        line(15f, 5f, 5f, 15f),
+        dot(14f, 17f),
+        dot(10f, 16f),
+        dot(13f, 13f),
+        dot(16f, 10f),
+        dot(17f, 14f),
+        dot(19f, 17f),
+    )
+    val LocalLaundry = glyph(
+        "LocalLaundry",
+        rect(3f, 2f, 18f, 20f, rx = 2f, fillable = true),
+        line(3f, 6f, 21f, 6f),
+        circle(12f, 13f, 5f),
+        p("M12 18a2.5 2.5 0 0 0 0-5 2.5 2.5 0 0 1 0-5"),
+        dot(17f, 4f),
+    )
+    val Key = glyph(
+        "Key",
+        p(
+            "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z",
+            fillable = true,
+        ),
+        circle(16.5f, 7.5f, 0.75f),
+    )
+    val Schedule = glyph(
+        "Schedule",
+        circle(12f, 12f, 10f, fillable = true),
+        p("M12 6v6l4 2"),
+    )
+    val Timer = glyph(
+        "Timer",
+        line(10f, 2f, 14f, 2f),
+        line(12f, 14f, 15f, 11f),
+        circle(12f, 14f, 8f, fillable = true),
+    )
+    val Shield = glyph(
+        "Shield",
+        p(
+            "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+            fillable = true,
+        ),
+        p("M9 12l2 2 4-4"),
+    )
+    val CloudDownload = glyph(
+        "CloudDownload",
+        p("M12 13v8l-4-4"),
+        p("M12 21l4-4"),
+        p("M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284"),
+    )
+    val SystemUpdate = glyph(
+        "SystemUpdate",
+        rect(5f, 2f, 14f, 20f, rx = 2f, fillable = true),
+        line(12f, 8f, 12f, 15f),
+        p("M9.5 12.5 12 15l2.5-2.5"),
+    )
+    val Code = glyph(
+        "Code",
+        p("M18 16l4-4-4-4"),
+        p("M6 8l-4 4 4 4"),
+        line(14.5f, 4f, 9.5f, 20f),
+    )
+    val ColorLens = glyph(
+        "ColorLens",
+        p(
+            "M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z",
+            fillable = true,
+        ),
+        dot(13.5f, 6.5f),
+        dot(17.5f, 10.5f),
+        dot(8.5f, 7.5f),
+        dot(6.5f, 12.5f),
+    )
+    val Shuffle = glyph(
+        "Shuffle",
+        p("M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"),
+        p("M18 2l4 4-4 4"),
+        p("M2 6h1.9c1.5 0 2.9.9 3.6 2.2"),
+        p("M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"),
+        p("M18 14l4 4-4 4"),
+    )
+    val AttachFile = glyph(
+        "AttachFile",
+        p("M13.234 20.252 21 12.3a4.95 4.95 0 0 0-7-7l-9.2 9.19a3.5 3.5 0 0 0 4.95 4.95l8.48-8.49a2 2 0 0 0-2.83-2.83l-7.07 7.07"),
+    )
+
+    // ── 校园业务图标（全量 Lucide 现代圆角线性风格） ───────────────────────────
+    val School = glyph(
         "School",
-        "M5,13.18v4L12,21l7,-3.82v-4L12,17l-7,-3.82zM12,3L1,9l11,6 9,-4.91V17h2V9L12,3z",
+        p(
+            "M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z",
+            fillable = true,
+        ),
+        line(22f, 10f, 22f, 16f),
+        p("M6 12.5V16a6 3 0 0 0 12 0v-3.5"),
     )
-    val Grade by icon(
+    val Grade = glyph(
         "Grade",
-        "M12,17.27L18.18,21l-1.64,-7.03L22,9.24l-7.19,-0.61L12,2 9.19,8.63 2,9.24l5.46,4.73L5.82,21 12,17.27z",
+        circle(12f, 8f, 6f, fillable = true),
+        p("M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"),
     )
-    val MeetingRoom by icon(
+    val MeetingRoom = glyph(
         "MeetingRoom",
-        "M13,3H6C4.9,3 4,3.9 4,5v14H3c-0.55,0 -1,0.45 -1,1s0.45,1 1,1h12v-2h3v2h2c0.55,0 1,-0.45 1,-1s-0.45,-1 -1,-1h-1V6c0,-1.1 -0.9,-2 -2,-2h-3V5c0,-1.1 -0.9,-2 -2,-2zM11,13c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1 -0.45,1 -1,1zM17,19h-2V6h2v13z",
+        p("M13 4h3a2 2 0 0 1 2 2v14"),
+        line(2f, 20f, 5f, 20f),
+        line(13f, 20f, 22f, 20f),
+        dot(10f, 12f),
+        p("M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z", fillable = true),
     )
-    val AccountBalanceWallet by icon(
+    val AccountBalanceWallet = glyph(
         "AccountBalanceWallet",
-        "M21,18v1c0,1.1 -0.9,2 -2,2H5c-1.11,0 -2,-0.9 -2,-2V5c0,-1.1 0.89,-2 2,-2h14c1.1,0 2,0.9 2,2v1h-9c-1.11,0 -2,0.9 -2,2v8c0,1.1 0.89,2 2,2h9zM12,16h10V8H12v8zM16,13.5c-0.83,0 -1.5,-0.67 -1.5,-1.5s0.67,-1.5 1.5,-1.5 1.5,0.67 1.5,1.5 -0.67,1.5 -1.5,1.5z",
+        p("M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"),
+        p("M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"),
     )
-    val CreditCard by icon(
+    val CreditCard = glyph(
         "CreditCard",
-        "M20,4H4C2.89,4 2.01,4.89 2.01,6L2,18c0,1.11 0.89,2 2,2h16c1.11,0 2,-0.89 2,-2V6c0,-1.11 -0.89,-2 -2,-2zM4,8h16v2H4V8z",
+        rect(2f, 5f, 20f, 14f, rx = 2f, fillable = true),
+        line(2f, 10f, 22f, 10f),
     )
-    val AddCard by icon(
+    val AddCard = glyph(
         "AddCard",
-        "M20,4H4C2.89,4 2.01,4.89 2.01,6L2,18c0,1.11 0.89,2 2,2h10v-2H4v-6h18V6c0,-1.11 -0.89,-2 -2,-2zM20,8H4V6h16v2zM24,17v2h-3v3h-2v-3h-3v-2h3v-3h2v3h3z",
+        p("M22 10V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h9"),
+        line(2f, 10f, 22f, 10f),
+        line(19f, 15f, 19f, 21f),
+        line(16f, 18f, 22f, 18f),
     )
-    val MenuBook by icon(
+    val MenuBook = glyph(
         "MenuBook",
-        "M18,2H6C4.9,2 4,2.9 4,4v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM9,4h2v5l-1,-0.75L9,9V4zM16,18H8v-1.5h8V18zM16,15H8v-1.5h8V15z",
+        line(12f, 7f, 12f, 21f),
+        p(
+            "M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
+            fillable = true,
+        ),
         autoMirror = true,
     )
-    val Campaign by icon(
+    val Campaign = glyph(
         "Campaign",
-        "M18,11v2h4v-2h-4zM16,17.61c0.96,0.71 2.21,1.65 3.2,2.39 0.4,-0.53 0.8,-1.07 1.2,-1.6 -0.99,-0.74 -2.24,-1.68 -3.2,-2.4 -0.4,0.54 -0.8,1.08 -1.2,1.61zM20.4,5.6c-0.4,-0.53 -0.8,-1.07 -1.2,-1.6 -0.99,0.74 -2.24,1.68 -3.2,2.4 0.4,0.53 0.8,1.07 1.2,1.6 0.96,-0.72 2.21,-1.65 3.2,-2.4zM4,9c-1.1,0 -2,0.9 -2,2v2c0,1.1 0.9,2 2,2h1v4h2v-4h1l5,3V6L8,9H4zM15.5,12c0,-1.33 -0.58,-2.53 -1.5,-3.35v6.69c0.92,-0.81 1.5,-2.01 1.5,-3.34z",
+        p("M3 11l18-5v12L3 14v-3z", fillable = true),
+        p("M11.6 16.8a3 3 0 1 1-5.8-1.6"),
     )
-    val EventNote by icon(
+    val EventNote = glyph(
         "EventNote",
-        "M19,3h-1V2c0,-0.55 -0.45,-1 -1,-1s-1,0.45 -1,1v1H8V2c0,-0.55 -0.45,-1 -1,-1S6,1.45 6,2v1H5C3.9,3 3,3.9 3,5v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM17,12H7v-2h10v2zM14,16H7v-2h7v2z",
+        rect(8f, 2f, 8f, 4f, rx = 1f),
+        p("M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2", fillable = true),
+        line(12f, 11f, 16f, 11f),
+        line(12f, 16f, 16f, 16f),
+        dot(8f, 11f),
+        dot(8f, 16f),
         autoMirror = true,
     )
-    val Explore by icon(
+    val Explore = glyph(
         "Explore",
-        "M12,10.9c-0.61,0 -1.1,0.49 -1.1,1.1s0.49,1.1 1.1,1.1c0.61,0 1.1,-0.49 1.1,-1.1s-0.49,-1.1 -1.1,-1.1zM12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM14.19,14.19L6,18l3.81,-8.19L18,6l-3.81,8.19z",
+        circle(12f, 12f, 10f, fillable = true),
+        p("M16.24 7.76l-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"),
     )
-    val TaskAlt by icon(
+    val TaskAlt = glyph(
         "TaskAlt",
-        "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM10,17l-5,-5 1.41,-1.41L10,14.17l7.59,-7.59L19,8l-9,9z",
+        p("M3 17l2 2 4-4"),
+        p("M3 7l2 2 4-4"),
+        line(13f, 6f, 21f, 6f),
+        line(13f, 12f, 21f, 12f),
+        line(13f, 18f, 21f, 18f),
     )
-    val RateReview by icon(
+    val RateReview = glyph(
         "RateReview",
-        "M20,2H4c-1.1,0 -1.99,0.9 -1.99,2L2,22l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,14v-2.47l6.88,-6.88c0.2,-0.2 0.51,-0.2 0.71,0l1.77,1.77c0.2,0.2 0.2,0.51 0,0.71L8.47,14H6zM18,14h-7.5l2,-2H18v2z",
+        p("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z", fillable = true),
+        line(13f, 8f, 7f, 8f),
+        line(17f, 12f, 7f, 12f),
     )
-    val Description by icon(
+    val Description = glyph(
         "Description",
-        "M14,2H6c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2H18c1.1,0 2,-0.9 2,-2V8l-6,-6zM16,18H8v-2h8v2zM16,14H8v-2h8v2zM13,9V3.5L18.5,9H13z",
+        p("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", fillable = true),
+        p("M14 2v4a2 2 0 0 0 2 2h4"),
+        line(10f, 9f, 8f, 9f),
+        line(16f, 13f, 8f, 13f),
+        line(16f, 17f, 8f, 17f),
     )
-    val WorkOutline by icon(
+    val WorkOutline = glyph(
         "WorkOutline",
-        "M20,6h-4V4c0,-1.11 -0.89,-2 -2,-2h-4c-1.11,0 -2,0.89 -2,2v2H4c-1.11,0 -1.99,0.89 -1.99,2L2,19c0,1.11 0.89,2 2,2h16c1.11,0 2,-0.89 2,-2V8c0,-1.11 -0.89,-2 -2,-2zM14,6h-4V4h4v2z",
+        rect(2f, 6f, 20f, 14f, rx = 2f, fillable = true),
+        p("M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"),
     )
-    val CardGiftcard by icon(
+    val CardGiftcard = glyph(
         "CardGiftcard",
-        "M20,6h-2.18c0.11,-0.31 0.18,-0.65 0.18,-1 0,-1.66 -1.34,-3 -3,-3 -1.05,0 -1.96,0.54 -2.5,1.35l-0.5,0.67 -0.5,-0.68C10.96,2.54 10.05,2 9,2 7.34,2 6,3.34 6,5c0,0.35 0.07,0.69 0.18,1H4c-1.11,0 -1.99,0.89 -1.99,2L2,19c0,1.11 0.89,2 2,2h16c1.11,0 2,-0.89 2,-2V8c0,-1.11 -0.89,-2 -2,-2zM15,4c0.55,0 1,0.45 1,1s-0.45,1 -1,1 -1,-0.45 -1,-1 0.45,-1 1,-1zM9,4c0.55,0 1,0.45 1,1s-0.45,1 -1,1 -1,-0.45 -1,-1 0.45,-1 1,-1zM20,19H4v-2h16v2zM20,14H4V8h5.08L7,10.83 8.62,12 11,8.76l1,-1.36 1,1.36L15.38,12 17,10.83 14.92,8H20v6z",
+        rect(3f, 8f, 18f, 4f, rx = 1f, fillable = true),
+        line(12f, 8f, 12f, 21f),
+        p("M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"),
+        p("M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"),
     )
-    val Build by icon(
+    val Build = glyph(
         "Build",
-        "M22.7,19l-9.1,-9.1c0.9,-2.3 0.4,-5 -1.5,-6.9 -2,-2 -5,-2.4 -7.4,-1.3L9,6 6,9 1.6,4.7C0.4,7.1 0.9,10.1 2.9,12.1c1.9,1.9 4.6,2.4 6.9,1.5l9.1,9.1c0.4,0.4 1,0.4 1.4,0l2.3,-2.3c0.5,-0.4 0.5,-1.1 0.1,-1.4z",
+        p(
+            "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+            fillable = true,
+        ),
     )
-    val Forum by icon(
+    val Forum = glyph(
         "Forum",
-        "M21,6h-2v9H6v2c0,0.55 0.45,1 1,1h11l4,4V7c0,-0.55 -0.45,-1 -1,-1zM17,12V3c0,-0.55 -0.45,-1 -1,-1H3c-0.55,0 -1,0.45 -1,1v14l4,-4h10c0.55,0 1,-0.45 1,-1z",
+        p("M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z", fillable = true),
+        p("M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"),
     )
-    val Storefront by icon(
+    val Storefront = glyph(
         "Storefront",
-        "M21.9,8.89l-1.05,-4.37c-0.22,-0.9 -1,-1.52 -1.91,-1.52H5.05c-0.9,0 -1.69,0.63 -1.9,1.52L2.1,8.89C1.96,9.48 2.09,10.09 2.43,10.58c0.1,0.14 0.22,0.26 0.35,0.38V20c0,1.1 0.9,2 2,2h14.44c1.1,0 2,-0.9 2,-2v-9.04c0.13,-0.12 0.25,-0.24 0.35,-0.38 0.34,-0.49 0.47,-1.1 0.33,-1.69zM18.91,5l0.96,4H4.13l0.96,-4h13.82zM19.22,20H4.78v-7.5c0.4,0.18 0.85,0.28 1.33,0.28 0.85,0 1.62,-0.33 2.2,-0.88 0.58,0.55 1.35,0.88 2.2,0.88 0.85,0 1.62,-0.33 2.2,-0.88 0.58,0.55 1.35,0.88 2.2,0.88 0.85,0 1.62,-0.33 2.2,-0.88 0.58,0.55 1.35,0.88 2.2,0.88 0.48,0 0.93,-0.1 1.33,-0.28V20z",
+        p("M2 7l4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"),
+        p("M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8", fillable = true),
+        p("M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"),
+        line(2f, 7f, 22f, 7f),
+        p("M22 7v3a2 2 0 0 1-2 2a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7"),
     )
-    val VolunteerHeart by icon(
+    val VolunteerHeart = glyph(
         "VolunteerHeart",
-        "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z",
+        p(
+            "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
+            fillable = true,
+        ),
     )
-    val HallService by icon(
+    val HallService = glyph(
         "HallService",
-        "M12,7V3H2v18h20V7H12zM6,19H4v-2h2v2zM6,15H4v-2h2v2zM6,11H4V9h2v2zM6,7H4V5h2v2zM10,19H8v-2h2v2zM10,15H8v-2h2v2zM10,11H8V9h2v2zM10,7H8V5h2v2zM18,17h-2v-2h2v2zM18,13h-2v-2h2v2z",
+        p("M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z", fillable = true),
+        p("M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"),
+        p("M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"),
+        line(10f, 6f, 14f, 6f),
+        line(10f, 10f, 14f, 10f),
+        line(10f, 14f, 14f, 14f),
+        line(10f, 18f, 14f, 18f),
     )
-    val FindLost by icon(
+    val FindLost = glyph(
         "FindLost",
-        "M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z",
+        p("M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"),
+        line(7.5f, 4.27f, 16.5f, 9.42f),
+        p("M3.29 7 12 12l8.71-5"),
+        line(12f, 22f, 12f, 12f),
+        circle(18.5f, 15.5f, 2.5f, fillable = true),
+        line(20.27f, 17.27f, 22f, 19f),
     )
-    val MarkEmailUnread by icon(
+    val MarkEmailUnread = glyph(
         "MarkEmailUnread",
-        "M20,4H4C2.9,4 2,4.9 2,6v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6C22,4.9 21.1,4 20,4zM20,8l-8,5 -8,-5V6l8,5 8,-5v2z",
+        rect(2f, 4f, 20f, 16f, rx = 2f, fillable = true),
+        p("M22 7l-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"),
     )
 
     // ── 一卡通分类与统计 ──────────────────────────────────────────────────────
-    val Restaurant by icon(
+    val Restaurant = glyph(
         "Restaurant",
-        "M11,9H9V2H7v7H5V2H3v7c0,2.12 1.66,3.84 3.75,3.97V22h2.5v-9.03C11.34,12.84 13,11.12 13,9V2h-2v7zM16,6v8h2.5v8H21V2c-2.76,0 -5,2.24 -5,4z",
+        p("M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"),
+        line(7f, 2f, 7f, 22f),
+        p("M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"),
     )
-    val Bolt by icon(
+    val Bolt = glyph(
         "Bolt",
-        "M11,21h-1l1,-7H7.5c-0.88,0 -0.33,-0.75 -0.31,-0.78C8.48,10.94 10.42,7.54 13.01,3h1l-1,7h3.51c0.4,0 0.62,0.19 0.4,0.66C12.97,17.55 11,21 11,21z",
+        p(
+            "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z",
+            fillable = true,
+        ),
     )
-    val ShoppingBag by icon(
+    val ShoppingBag = glyph(
         "ShoppingBag",
-        "M18,6h-2c0,-2.21 -1.79,-4 -4,-4S8,3.79 8,6H6c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2zM10,10c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1V8h2v2zM12,4c1.1,0 2,0.9 2,2h-4c0,-1.1 0.9,-2 2,-2zM16,10c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1V8h2v2z",
+        p("M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z", fillable = true),
+        line(3f, 6f, 21f, 6f),
+        p("M16 10a4 4 0 0 1-8 0"),
     )
-    val ReceiptLong by icon(
+    val ReceiptLong = glyph(
         "ReceiptLong",
-        "M19.5,3.5L18,2l-1.5,1.5L15,2l-1.5,1.5L12,2l-1.5,1.5L9,2 7.5,3.5 6,2v14H3v3c0,1.66 1.34,3 3,3h12c1.66,0 3,-1.34 3,-3V2l-1.5,1.5zM15,20H6c-0.55,0 -1,-0.45 -1,-1v-1h10v2zM17,13H9v-2h8v2zM17,9H9V7h8v2z",
+        p("M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z", fillable = true),
+        line(14f, 8f, 8f, 8f),
+        line(16f, 12f, 8f, 12f),
+        line(13f, 16f, 8f, 16f),
         autoMirror = true,
     )
 
     // ── 数据分析与收藏 ────────────────────────────────────────────────────────
-    val TrendingUp by icon(
+    val TrendingUp = glyph(
         "TrendingUp",
-        "M16,6l2.29,2.29 -4.88,4.88 -4,-4L2,16.59 3.41,18l6,-6 4,4 6.3,-6.29L22,12V6h-6z",
+        p("M22 7l-8.5 8.5-5-5L2 17"),
+        p("M16 7h6v6"),
     )
-    val Calculate by icon(
+    val Calculate = glyph(
         "Calculate",
-        "M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM13.03,7.06L14.09,6l1.41,1.41L16.91,6l1.06,1.06 -1.41,1.41 1.41,1.41 -1.06,1.06L15.5,9.54l-1.41,1.41 -1.06,-1.06 1.41,-1.41 -1.41,-1.42zM6.25,7.72h5v1.5h-5v-1.5zM11.5,16h-2v2H8v-2H6v-1.5h2v-2h1.5v2h2V16zM18,17.25h-5v-1.5h5v1.5zM18,14.75h-5v-1.5h5v1.5z",
+        rect(4f, 2f, 16f, 20f, rx = 2f, fillable = true),
+        line(8f, 6f, 16f, 6f),
+        line(16f, 14f, 16f, 18f),
+        dot(8f, 10f),
+        dot(12f, 10f),
+        dot(16f, 10f),
+        dot(8f, 14f),
+        dot(12f, 14f),
+        dot(8f, 18f),
+        dot(12f, 18f),
     )
-    val Bookmark by icon(
-        "Bookmark",
-        "M17,3H7c-1.1,0 -2,0.9 -2,2v16l7,-3 7,3V5c0,-1.1 -0.9,-2 -2,-2z",
-    )
-    val BookmarkBorder by icon(
+    val BookmarkBorder = glyph(
         "BookmarkBorder",
-        "M17,3H7c-1.1,0 -2,0.9 -2,2v16l7,-3 7,3V5c0,-1.1 -0.9,-2 -2,-2zM17,18l-5,-2.18L7,18V5h10v13z",
+        p("M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z", fillable = true),
     )
-    val AutoAwesome by icon(
+    val Bookmark = glyph(
+        "Bookmark",
+        p("M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z", fillable = true),
+        line(9.5f, 9f, 14.5f, 9f),
+        defaultActiveFill = true,
+    )
+    val AutoAwesome = glyph(
         "AutoAwesome",
-        "M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4 6.5,9.5 1,12l5.5,2.5L9,20l2.5,-5.5L17,12l-5.5,-2.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z",
+        p(
+            "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z",
+            fillable = true,
+        ),
+        line(20f, 3f, 20f, 7f),
+        line(18f, 5f, 22f, 5f),
+        line(4f, 17f, 4f, 19f),
+        line(3f, 18f, 5f, 18f),
     )
 
     // ── 天气图标 ──────────────────────────────────────────────────────────────
-    val WbSunny by icon(
+    val WbSunny = glyph(
         "WbSunny",
-        "M6.76,4.84l-1.8,-1.79 -1.41,1.41 1.79,1.79 1.42,-1.41zM4,10.5H1v2h3v-2zM13,0.55h-2V3.5h2V0.55zM20.45,4.46l-1.41,-1.41 -1.79,1.79 1.41,1.41 1.79,-1.79zM17.24,18.16l1.79,1.8 1.41,-1.41 -1.8,-1.79 -1.4,1.4zM20,10.5v2h3v-2h-3zM12,5.5c-3.31,0 -6,2.69 -6,6s2.69,6 6,6 6,-2.69 6,-6 -2.69,-6 -6,-6zM11,22.45h2V19.5h-2v2.95zM3.55,18.54l1.41,1.41 1.79,-1.8 -1.41,-1.41 -1.79,1.8z",
+        circle(12f, 12f, 4f, fillable = true),
+        line(12f, 2f, 12f, 4f),
+        line(12f, 20f, 12f, 22f),
+        line(4.93f, 4.93f, 6.34f, 6.34f),
+        line(17.66f, 17.66f, 19.07f, 19.07f),
+        line(2f, 12f, 4f, 12f),
+        line(20f, 12f, 22f, 12f),
+        line(6.34f, 17.66f, 4.93f, 19.07f),
+        line(19.07f, 4.93f, 17.66f, 6.34f),
     )
-    val Cloud by icon(
+    val Cloud = glyph(
         "Cloud",
-        "M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96z",
+        p("M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z", fillable = true),
     )
-    val WaterDrop by icon(
+    val WaterDrop = glyph(
         "WaterDrop",
-        "M12,2c-5.33,4.55 -8,8.48 -8,11.8 0,4.98 3.8,8.2 8,8.2s8,-3.22 8,-8.2c0,-3.32 -2.67,-7.25 -8,-11.8z",
+        p("M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z", fillable = true),
     )
-    val Thunderstorm by icon(
+    val Thunderstorm = glyph(
         "Thunderstorm",
-        "M17.92,7.02C17.45,4.18 14.97,2 12,2 9.82,2 7.83,3.18 6.78,5.06 4.09,5.41 2,7.74 2,10.5 2,13.53 4.47,16 7.5,16h10c2.48,0 4.5,-2.02 4.5,-4.5 0,-2.34 -1.79,-4.27 -4.08,-4.48zM14.8,17l-2.9,3.32 2,1 -2.35,2.68 2.65,0 3.2,-3.65 -2,-1L17.4,17h-2.6zM8.8,17l-2.9,3.32 2,1 -2.35,2.68 2.65,0 3.2,-3.65 -2,-1L11.4,17H8.8z",
+        p("M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973"),
+        p("M13 12l-3 5h4l-3 5"),
     )
-    val AcUnit by icon(
+    val AcUnit = glyph(
         "AcUnit",
-        "M22,11h-4.17l3.24,-3.24 -1.41,-1.42L15,11h-2V9l4.66,-4.66 -1.42,-1.41L13,6.17V2h-2v4.17L7.76,2.93 6.34,4.34 11,9v2H9L4.34,6.34 2.93,7.76 6.17,11H2v2h4.17l-3.24,3.24 1.41,1.42L9,13h2v2l-4.66,4.66 1.42,1.41L11,17.83V22h2v-4.17l3.24,3.24 1.42,-1.41L13,15v-2h2l4.66,4.66 1.41,-1.42L17.83,13H22v-2z",
+        line(2f, 12f, 22f, 12f),
+        line(12f, 2f, 12f, 22f),
+        p("M20 16l-4-4 4-4"),
+        p("M4 8l4 4-4 4"),
+        p("M16 4l-4 4-4-4"),
+        p("M8 20l4-4 4 4"),
     )
-    val NightsStay by icon(
+    val NightsStay = glyph(
         "NightsStay",
-        "M11.1,12.08c-2.33,-4.51 -0.5,-8.48 0.53,-10.07C6.27,2.2 1.98,6.59 1.98,12c0,5.52 4.48,10 10,10 3.93,0 7.34,-2.27 8.97,-5.58 -4.05,0.62 -7.91,-0.55 -9.85,-4.34z",
+        p("M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z", fillable = true),
     )
+
+    /** 全量图标索引（用于单测验证每个图标都合法解析且处于 24×24 视口内）。 */
+    val allGlyphs: List<MorphGlyph> by lazy {
+        listOf(
+            HomeOutlined, HomeFilled, CalendarMonth, CalendarMonthFilled,
+            GridOutlined, GridFilled, PersonOutline, PersonFilled,
+            ArrowBack, ChevronRight, ExpandMore, ExpandLess,
+            Search, Close, Add, Check, CheckCircle, DoneAll,
+            Warning, ErrorOutline, Info, Refresh, Settings, Notifications,
+            Delete, DeleteSweep, Edit, Send, Call, LocationOn, Star, Lock,
+            AccountCircle, Smartphone, ContentCopy, OpenInNew,
+            Visibility, VisibilityOff, FlashOn, FlashOff,
+            QrCodeScanner, Bluetooth, PhotoLibrary, Shower, LocalLaundry, Key,
+            Schedule, Timer, Shield, CloudDownload, SystemUpdate, Code,
+            ColorLens, Shuffle, AttachFile,
+            School, Grade, MeetingRoom, AccountBalanceWallet, CreditCard, AddCard,
+            MenuBook, Campaign, EventNote, Explore, TaskAlt, RateReview,
+            Description, WorkOutline, CardGiftcard, Build, Forum, Storefront,
+            VolunteerHeart, HallService, FindLost, MarkEmailUnread,
+            Restaurant, Bolt, ShoppingBag, ReceiptLong,
+            TrendingUp, Calculate, BookmarkBorder, Bookmark, AutoAwesome,
+            WbSunny, Cloud, WaterDrop, Thunderstorm, AcUnit, NightsStay,
+        )
+    }
 }

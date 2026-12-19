@@ -24,15 +24,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -156,24 +154,29 @@ fun NoticeDetailScreen(
                 title = { Text("公告详情") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     IconButton(onClick = ::openExternal) {
-                        Icon(AppIcons.OpenInNew, contentDescription = "在系统浏览器打开原文")
+                        MorphIcon(AppIcons.OpenInNew, contentDescription = "在系统浏览器打开原文", size = 20.dp)
                     }
-                    IconButton(
-                        onClick = {
+                    MorphCopyIconButton(
+                        onCopy = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("notice_url", url))
                             scope.launch { snackbar.showSnackbar("已复制公告链接") }
                         },
-                    ) {
-                        Icon(AppIcons.ContentCopy, contentDescription = "复制公告链接")
-                    }
+                        contentDescription = "复制公告链接",
+                        iconSize = 20.dp,
+                    )
                     IconButton(onClick = { viewModel.load(url) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "重新加载")
+                        MorphIcon(
+                            AppIcons.Refresh,
+                            contentDescription = "重新加载",
+                            size = 20.dp,
+                            spinning = state is NoticeDetailState.Loading,
+                        )
                     }
                 },
             )
@@ -241,7 +244,7 @@ fun NoticeDetailScreen(
                                             onClick = { runCatching { uriHandler.openUri(block.url) } },
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Icon(AppIcons.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            MorphIcon(AppIcons.AttachFile, contentDescription = null, size = 18.dp)
                                             Spacer(Modifier.width(6.dp))
                                             Text(block.text)
                                         }
@@ -272,7 +275,7 @@ fun NoticeDetailScreen(
                                 onClick = ::openExternal,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 18.dp)
                                 Spacer(Modifier.width(6.dp))
                                 Text("在系统浏览器打开原文")
                             }
@@ -292,11 +295,11 @@ fun NoticeDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Icon(
-                                        imageVector = if (showDiag) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                    MorphIcon(
+                                        icon = if (showDiag) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
+                                        size = 16.dp,
                                     )
                                 }
                                 AnimatedVisibility(visible = showDiag) {

@@ -18,14 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -63,6 +60,7 @@ import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.error.AppError
@@ -285,13 +283,13 @@ fun MessageCenterScreen(
                 title = { Text("消息与待办中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     if (state.casConnected && selectedTab == 0 && state.snapshot.unreadCount > 0) {
                         TextButton(onClick = viewModel::markAllRead) {
-                            Icon(AppIcons.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.DoneAll, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(4.dp))
                             Text("全部已读")
                         }
@@ -423,7 +421,7 @@ fun MessageCenterScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 18.dp)
                         Spacer(Modifier.width(6.dp))
                         Text("查看关联链接")
                     }

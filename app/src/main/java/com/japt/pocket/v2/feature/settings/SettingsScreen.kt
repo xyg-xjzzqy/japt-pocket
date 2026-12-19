@@ -1,10 +1,7 @@
 package com.japt.pocket.v2.feature.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,7 +21,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,11 +53,11 @@ import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
-import com.japt.pocket.v2.core.designsystem.SchemeVariant
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
+import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.data.prefs.DarkMode
 import com.japt.pocket.v2.data.prefs.StartTabPref
-import com.japt.pocket.v2.data.prefs.ThemePreset
 import com.japt.pocket.v2.data.update.ApkDownloadState
 import com.japt.pocket.v2.data.update.ApkInstallLaunchResult
 import com.japt.pocket.v2.data.update.AppUpdateProtocol
@@ -115,7 +105,7 @@ fun SettingsScreen(
                 title = { Text("设置", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -138,10 +128,10 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             // ── 1. 外观与启动习惯 ────────────────────────────────────────────────
-            SettingsSectionLabel("外观与启动习惯")
+            SettingsSectionLabel("外观")
 
             BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Text("默认启动首屏", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text("启动页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -157,66 +147,27 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(12.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        AppIcons.ColorLens,
+                    MorphIcon(
+                        icon = when (prefs.darkMode) {
+                            DarkMode.LIGHT -> AppIcons.WbSunny
+                            DarkMode.DARK -> AppIcons.NightsStay
+                            DarkMode.SYSTEM -> AppIcons.Smartphone
+                        },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                        size = 18.dp,
+                        active = true,
                     )
-                    Text("配色主题", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("外观模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ThemePreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = prefs.themePreset == preset,
-                            onClick = { viewModel.setThemePreset(preset) },
-                            leadingIcon = preset.seedArgb?.let { argb ->
-                                {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(argb)),
-                                    )
-                                }
-                            },
-                            label = { Text(preset.labelZh) },
-                        )
-                    }
-                }
-
-                if (prefs.themePreset != ThemePreset.DYNAMIC) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SchemeVariant.entries.forEach { variant ->
-                            FilterChip(
-                                selected = prefs.schemeVariant == variant,
-                                onClick = { viewModel.setSchemeVariant(variant) },
-                                label = { Text(variant.labelZh) },
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -249,11 +200,12 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
+                    MorphIcon(
                         AppIcons.CalendarMonthFilled,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
+                        size = 22.dp,
+                        active = false,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text("课表与作息设置", style = MaterialTheme.typography.titleSmall)
@@ -263,16 +215,17 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Icon(
+                    MorphIcon(
                         AppIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 20.dp,
                     )
                 }
             }
 
-            // ── 3. 隐私与本地存储 ────────────────────────────────────────────────
-            SettingsSectionLabel("隐私与本地存储")
+            // ── 3. 账号与缓存 ───────────────────────────────────────────────────
+            SettingsSectionLabel("账号与缓存")
 
             Surface(
                 shape = MaterialTheme.shapes.large,
@@ -284,24 +237,25 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
+                        MorphIcon(
                             AppIcons.Shield,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
+                            size = 20.dp,
+                            active = account.autoReloginEnabled,
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("本地硬件加密无感续签", style = MaterialTheme.typography.titleSmall)
+                            Text("自动保持登录", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 if (account.autoReloginEnabled) {
                                     if (account.hasSavedCredentials) {
-                                        "已开启并托管加密凭据 · 超时自动静默重登"
+                                        "登录过期时自动重新登录"
                                     } else {
-                                        "已开启 · 下次登录后自动接管超时静默续签"
+                                        "下次登录后生效"
                                     }
                                 } else {
-                                    "已关闭 · 已清除本地加密密码，过期需手动登录"
+                                    "已关闭，过期后需手动登录"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -313,7 +267,7 @@ fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 viewModel.setAutoReloginEnabled(enabled)
                                 showMessage(
-                                    if (enabled) "已开启本地硬件加密无感续签" else "已关闭无感续签并擦除本地加密密码",
+                                    if (enabled) "已开启自动保持登录" else "已关闭并清除保存的密码",
                                 )
                             },
                         )
@@ -326,13 +280,13 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                Icons.Rounded.Lock,
+                            MorphIcon(
+                                AppIcons.Lock,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
+                                size = 18.dp,
                             )
-                            Text("本地加密离线快照", style = MaterialTheme.typography.titleSmall)
+                            Text("本地缓存", style = MaterialTheme.typography.titleSmall)
                             Spacer(Modifier.weight(1f))
                             StatusPill(
                                 text = "$cacheCount 项",
@@ -342,7 +296,7 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "课表、成绩、一卡通与速览均通过 Android Keystore AES-256-GCM 加密存于本机沙盒，不经任何中转服务器。",
+                            "课表、成绩和校园卡等数据仅保存在本机。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -350,14 +304,15 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.clearAllCache()
-                                showMessage("已清空全部本地离线快照")
+                                showMessage("已清除缓存")
                             },
                             enabled = cacheCount > 0,
+                            shape = CorporateButtonShape,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(AppIcons.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                            MorphIcon(AppIcons.DeleteSweep, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text("清空本地离线快照")
+                            Text("清除缓存")
                         }
                     }
                 }
@@ -412,11 +367,11 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        Icons.Rounded.Info,
+                    MorphIcon(
+                        AppIcons.Info,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
+                        size = 22.dp,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text("关于吉职口袋", style = MaterialTheme.typography.titleSmall)
@@ -426,10 +381,11 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Icon(
+                    MorphIcon(
                         AppIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 20.dp,
                     )
                 }
             }
@@ -468,11 +424,11 @@ private fun SoftwareUpdateCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
+            MorphIcon(
                 AppIcons.SystemUpdate,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
+                size = 20.dp,
             )
             Text("当前版本", style = MaterialTheme.typography.titleSmall)
             StatusPill(
@@ -488,12 +444,6 @@ private fun SoftwareUpdateCard(
             )
         }
 
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "请选择更新方式",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Spacer(Modifier.height(10.dp))
 
         Row(
@@ -503,6 +453,7 @@ private fun SoftwareUpdateCard(
             Button(
                 onClick = onCheckGithub,
                 enabled = !state.checking && state.downloadState !is ApkDownloadState.Downloading,
+                shape = CorporateButtonShape,
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.checking) {
@@ -514,7 +465,7 @@ private fun SoftwareUpdateCard(
                     Spacer(Modifier.width(6.dp))
                     Text("检查中…", maxLines = 1, softWrap = false)
                 } else {
-                    Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                    MorphIcon(AppIcons.CloudDownload, contentDescription = null, size = 17.dp)
                     Spacer(Modifier.width(6.dp))
                     Text("GitHub 更新", maxLines = 1, softWrap = false)
                 }
@@ -522,9 +473,10 @@ private fun SoftwareUpdateCard(
 
             FilledTonalButton(
                 onClick = onOpenCloudDrive,
+                shape = CorporateButtonShape,
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(AppIcons.Cloud, contentDescription = null, modifier = Modifier.size(17.dp))
+                MorphIcon(AppIcons.Cloud, contentDescription = null, size = 17.dp)
                 Spacer(Modifier.width(6.dp))
                 Text("网盘更新", maxLines = 1, softWrap = false)
             }
@@ -553,7 +505,7 @@ private fun SoftwareUpdateCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(AppIcons.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    MorphIcon(AppIcons.ErrorOutline, contentDescription = null, size = 18.dp)
                     Text(errorMsg, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -635,7 +587,7 @@ private fun SoftwareUpdateCard(
                                         onClick = { onOpenUrl(release.htmlUrl) },
                                         modifier = if (release.hasApkAsset) Modifier else Modifier.fillMaxWidth(),
                                     ) {
-                                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 16.dp)
                                         Spacer(Modifier.width(4.dp))
                                         Text("浏览器", maxLines = 1, softWrap = false)
                                     }
