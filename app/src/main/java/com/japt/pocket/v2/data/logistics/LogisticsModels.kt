@@ -180,6 +180,8 @@ data class LogisticsCacheSnapshot(
     val lostFoundFound: List<LostFoundItem> = emptyList(),
     val lostFoundLost: List<LostFoundItem> = emptyList(),
     val secondHand: List<SecondHandItem> = emptyList(),
+    // 旧版本缓存没有该字段（反序列化为 -1），视为账号未知，不再展示或混用。
+    val casVersion: Long = -1L,
 )
 
 data class CreateRepairRequest(

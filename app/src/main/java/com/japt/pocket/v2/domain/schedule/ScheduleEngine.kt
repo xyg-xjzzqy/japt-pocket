@@ -295,35 +295,164 @@ object GridLayout {
 
 object WeeksSpec {
 
+    const val MAX_WEEK = 30
+
     enum class Parity { ALL, ODD, EVEN }
 
-    data class Spec(val from: Int, val to: Int, val parity: Parity = Parity.ALL) {
+    /**
+     * @param exact 非连续周次（如 {1,2,5,6}）的原始集合。UI 只提供“起止周 + 单双周”时
+     * 无法表达空洞，保留 exact 可确保“打开编辑但不改周次”时不会把原周次展开成连续区间。
+     * 用户一旦修改起止周或单双周，应传入不带 exact 的新 Spec。
+     */
+    data class Spec(
+        val from: Int,
+        val to: Int,
+        val parity: Parity = Parity.ALL,
+        val exact: Set<Int>? = null,
+    ) {
         fun weeks(): Set<Int> {
-            val lo = minOf(from, to).coerceAtLeast(1)
-            val hi = maxOf(from, to).coerceAtLeast(1)
-            return (lo..hi).filter {
-                when (parity) {
-                    Parity.ALL -> true
-                    Parity.ODD -> it % 2 == 1
-                    Parity.EVEN -> it % 2 == 0
-                }
-            }.toSet()
+            exact?.let { return normalize(it) }
+            return range(from, to, parity)
         }
     }
 
+    /** 统一数字规范化：全角数字 → ASCII。 */
+    fun normalizeDigits(raw: String): String = buildString(raw.length) {
+        raw.forEach { c ->
+            if (c in '０'..'９') append(('0' + (c - '０'))) else append(c)
+        }
+    }
+
+    /**
+     * 统一周次文本清洗：全角数字/标点、波浪线/全角破折号、顿号/分号/撇号/空白分隔、
+     * “第/周/节/小节”等修饰词。清洗后逗号分隔的每个片段形如 `1-16单`、`3`、`单`。
+     */
+    fun normalizeText(spec: String): String {
+        var s = normalizeDigits(spec)
+        val replacements = mapOf(
+            '，' to ',', '、' to ',', '；' to ',', ';' to ',', '|' to ',', '/' to ',',
+            '′' to ',', '’' to ',', '‘' to ',', '`' to ',', '\'' to ',',
+            '～' to '-', '∼' to '-', '~' to '-', '–' to '-', '—' to '-', '−' to '-', '－' to '-',
+        )
+        s = buildString(s.length) { s.forEach { c -> append(replacements[c] ?: c) } }
+        // 先吃掉连字符两侧的空白，避免把 "1 - 16" 拆成两段；剩余空白一律当作分隔符。
+        s = s.replace(Regex("\\s*-\\s*"), "-")
+        s = s.replace(Regex("[至到]"), "-")
+        // “1-16周 单周”“1-16周（单）”里的单双是前面范围的修饰语，不能拆成独立片段。
+        s = s.replace(Regex("\\s*[（(]\\s*([单双])(?:周)?\\s*[)）]"), "$1")
+        s = s.replace(Regex("(?<=[\\d周)）])\\s*(?=[单双])"), "")
+        s = s.replace(Regex("[\\s\\u00A0\\u3000]+"), ",")
+        s = s.replace("小节", "").replace("第", "").replace("节", "").replace("周", "")
+        s = s.replace("（", "").replace("）", "").replace("(", "").replace(")", "")
+        s = s.replace("[", "").replace("]", "").replace("【", "").replace("】", "")
+        s = s.replace("—", "-").replace("—单", "单")
+        return s.trim().trim(',').replace(Regex(",+"), ",")
+    }
+
+    /** 仅保留 1..[MAX_WEEK] 内且去重排序后的周次。 */
+    fun normalize(weeks: Iterable<Int>): Set<Int> =
+        weeks.filter { it in 1..MAX_WEEK }.toSortedSet()
+
+    /** 周次文本 → 规范周次集合。这是课表导入、引擎与课程编辑共用的唯一入口。 */
+    fun normalize(spec: String): Set<Int> = parse(spec)
+
+    fun filterParity(values: Iterable<Int>, parity: Parity): Set<Int> = when (parity) {
+        Parity.ALL -> values.filter { it in 1..MAX_WEEK }.toSortedSet()
+        Parity.ODD -> values.filter { it in 1..MAX_WEEK && it % 2 == 1 }.toSortedSet()
+        Parity.EVEN -> values.filter { it in 1..MAX_WEEK && it % 2 == 0 }.toSortedSet()
+    }
+
+    fun range(from: Int, to: Int, parity: Parity = Parity.ALL): Set<Int> {
+        val lo = minOf(from, to).coerceIn(1, MAX_WEEK)
+        val hi = maxOf(from, to).coerceIn(lo, MAX_WEEK)
+        return filterParity(lo..hi, parity)
+    }
+
+    fun parse(spec: String): Set<Int> {
+        val text = normalizeText(spec)
+        if (text.isBlank()) return emptySet()
+        val result = sortedSetOf<Int>()
+        var pendingParity: Parity? = null
+        text.split(',').forEach { rawToken ->
+            val token = rawToken.trim()
+            if (token.isEmpty()) return@forEach
+            val hasOdd = token.contains('单')
+            val hasEven = token.contains('双')
+            val tokenParity = when {
+                hasOdd && !hasEven -> Parity.ODD
+                hasEven && !hasOdd -> Parity.EVEN
+                hasOdd && hasEven -> Parity.ALL
+                else -> null
+            }
+            val numeric = token.replace("单", "").replace("双", "").trim()
+            if (numeric.isEmpty() || numeric.all { !it.isDigit() }) {
+                // 独立的“单周/双周”片段：作用于其后的周次片段，直到出现新的单双标记。
+                if (tokenParity != null && tokenParity != Parity.ALL) pendingParity = tokenParity
+                if (tokenParity == Parity.ALL) pendingParity = null
+                return@forEach
+            }
+            val effective = when (tokenParity) {
+                null -> pendingParity ?: Parity.ALL
+                else -> tokenParity
+            }
+            if (tokenParity != null) pendingParity = null
+            val values = parseInts(numeric)
+            result += filterParity(values, effective)
+        }
+        return result
+    }
+
+    /**
+     * 解析编号列表（节次、周次）：支持 `3-4`、`1,2,3`、全角数字与标点，
+     * 以及正方紧凑写法 `0102` → [1, 2]；非法/越界值忽略。
+     */
+    fun parseInts(spec: String): List<Int> {
+        val out = mutableListOf<Int>()
+        val range = Regex("^(\\d+)-(\\d+)$")
+        normalizeText(spec).split(',').forEach { part ->
+            val t = part.replace("单", "").replace("双", "").trim()
+            if (t.isEmpty()) return@forEach
+            val m = range.find(t)
+            if (m != null) {
+                val a = m.groupValues[1].toIntOrNull() ?: return@forEach
+                val b = m.groupValues[2].toIntOrNull() ?: return@forEach
+                val lo = minOf(a, b)
+                val hi = maxOf(a, b)
+                if (hi in 1..MAX_WEEK) out += (lo.coerceAtLeast(1)..hi)
+                return@forEach
+            }
+            if (t.length >= 4 && t.length % 2 == 0 && t.all { it.isDigit() }) {
+                t.chunked(2).forEach { c ->
+                    c.toIntOrNull()?.takeIf { it in 1..MAX_WEEK }?.let { out += it }
+                }
+                return@forEach
+            }
+            Regex("\\d+").findAll(t).forEach { num ->
+                num.value.toIntOrNull()?.takeIf { it in 1..MAX_WEEK }?.let { out += it }
+            }
+        }
+        return out.distinct()
+    }
+
     fun from(weeks: Set<Int>, totalWeeks: Int): Spec {
-        if (weeks.isEmpty()) return Spec(1, totalWeeks.coerceAtLeast(1), Parity.ALL)
-        val sorted = weeks.sorted()
+        val maxWeek = totalWeeks.coerceIn(1, MAX_WEEK)
+        if (weeks.isEmpty()) return Spec(1, maxWeek, Parity.ALL)
+        val sorted = normalize(weeks).toList()
+        if (sorted.isEmpty()) return Spec(1, maxWeek, Parity.ALL)
         val from = sorted.first()
         val to = sorted.last()
-        val odds = (from..to).filter { it % 2 == 1 }
-        val evens = (from..to).filter { it % 2 == 0 }
-        val parity = when {
-            sorted.size > 1 && sorted == odds -> Parity.ODD
-            sorted == evens -> Parity.EVEN
-            else -> Parity.ALL
+        val full = (from..to).toList()
+        val odds = full.filter { it % 2 == 1 }
+        val evens = full.filter { it % 2 == 0 }
+        return when {
+            sorted == full -> Spec(from, to, Parity.ALL)
+            // 单双周范围按“包含该奇偶周的完整起止边界”还原：如 {1,3,…,15} 还原为 1-16 周（单周），
+            // 避免打开编辑页后把原来的 1-16 周（单）显示成 1-15 周（单）。扩展出来的边界是偶数周，
+            // 不改变 Spec.weeks() 的实际周次；偶数上界 / 奇数下界已在原范围内，无需扩展。
+            sorted == odds -> Spec(from, to + 1, Parity.ODD)
+            sorted == evens -> Spec(from - 1, to, Parity.EVEN)
+            else -> Spec(from, to, Parity.ALL, exact = sorted.toSet())
         }
-        return Spec(from, to, parity)
     }
 
     fun describe(spec: Spec): String {

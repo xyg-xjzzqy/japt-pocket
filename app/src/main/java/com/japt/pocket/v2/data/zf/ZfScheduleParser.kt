@@ -6,6 +6,7 @@ import com.japt.pocket.v2.core.json.JsonTree.objectKeys
 import com.japt.pocket.v2.core.json.JsonTree.pickRows
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.domain.schedule.Course
+import com.japt.pocket.v2.domain.schedule.WeeksSpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -51,9 +52,61 @@ object ZfScheduleParser {
         "ROOM", "room", "CLASSROOM", "classroom",
     )
     private val CAMPUS_KEYS = arrayOf("XQMC", "xqmc", "XQH_ID", "xqh_id")
+    private val KB_CONTAINER_KEYS = setOf("kbList", "sjkList", "rows", "items", "data", "list", "records", "datas")
 
     fun parse(raw: String): List<KbEntry> =
         runCatching { json.parseToJsonElement(raw) }.getOrNull()?.let(::parseElement).orEmpty()
+
+    /**
+     * 严格版：区分“真实空课表”和登录页/网关错误页/业务失败/未知结构。
+     * 只有响应是合法 JSON、包含课表容器（或 total=0）且没有业务失败标志时才返回 Data。
+     */
+    fun parseChecked(raw: String): ZfRowsResult<List<KbEntry>> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return ZfRowsResult.Failure("课表接口返回空响应，可能登录已失效，请重新登录后重试。")
+        }
+        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
+            ?: return ZfRowsResult.Failure("课表数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
+        if (root !is JsonObject && root !is JsonArray) {
+            return ZfRowsResult.Failure("课表数据格式异常，可能登录已失效或教务接口变更，请重新登录后重试。")
+        }
+        val entries = parseElement(root)
+        ZfResponseChecks.businessFailure(root, hasRows = entries.isNotEmpty())?.let {
+            return ZfRowsResult.Failure(it)
+        }
+        val containerArrays = scheduleRowArrays(root)
+        val explicit = hasScheduleContainer(root) || ZfResponseChecks.totalIsZero(root)
+        if (!explicit) {
+            return ZfRowsResult.Failure("课表响应中未找到课程列表，可能登录已失效或接口变更，请重新登录后重试。")
+        }
+        // 容器里明明有记录却一门课都识别不出来：属于结构异常（教务改版/错误页），不能当成真实空课表。
+        if (entries.isEmpty() && containerArrays.any { it.isNotEmpty() }) {
+            return ZfRowsResult.Failure("课表数据格式异常（未识别到课程字段），已保留原有课表，请稍后重试。")
+        }
+        return ZfRowsResult.Data(entries, explicitRows = true)
+    }
+
+    private fun scheduleRowArrays(node: JsonElement): List<JsonArray> = when (node) {
+        is JsonArray -> listOf(node)
+        is JsonObject -> node.flatMap { (key, value) ->
+            when {
+                key in KB_CONTAINER_KEYS && value is JsonArray -> listOf(value)
+                value is JsonObject -> scheduleRowArrays(value)
+                else -> emptyList()
+            }
+        }
+        else -> emptyList()
+    }
+
+    private fun hasScheduleContainer(node: JsonElement): Boolean = when (node) {
+        is JsonArray -> true
+        is JsonObject -> node.any { (key, value) ->
+            (key in KB_CONTAINER_KEYS && value is JsonArray) ||
+                (value is JsonObject && hasScheduleContainer(value))
+        }
+        else -> false
+    }
 
     fun parseElement(root: JsonElement): List<KbEntry> =
         pickRows(root) { it.looksLikeCourse() }.mapNotNull(::rowToEntry).distinct()
@@ -132,64 +185,47 @@ object ZfScheduleParser {
 
     fun weekNumbersIn(text: String): Set<Int> {
         if (text.isBlank()) return emptySet()
-        val out = sortedSetOf<Int>()
-        Regex("(\\d+)\\s*[-~–—]\\s*(\\d+)\\s*周").findAll(text).forEach { m ->
-            val a = m.groupValues[1].toIntOrNull() ?: return@forEach
-            val b = m.groupValues[2].toIntOrNull() ?: return@forEach
-            if (a in 1..MAX_NUM && b in a..MAX_NUM) out += (a..b)
+        val normalized = WeeksSpec.normalizeDigits(text)
+        val duration = Regex("共\\s*(\\d+)\\s*周").find(normalized)?.groupValues?.get(1)?.toIntOrNull()
+        val starts = Regex("第\\s*(\\d+)\\s*周").findAll(normalized)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        val hasRange = Regex("\\d+\\s*[-~～–—−－至到]\\s*\\d+\\s*周").containsMatchIn(normalized)
+        if (!hasRange && duration != null && starts.isNotEmpty()) {
+            // 兼容“共18周，第9周开始”的起止写法。
+            val out = sortedSetOf<Int>()
+            starts.forEach { start -> (start until start + duration).forEach { if (it in 1..MAX_NUM) out += it } }
+            val odd = normalized.contains('单')
+            val even = normalized.contains('双')
+            return when {
+                odd && !even -> WeeksSpec.filterParity(out, WeeksSpec.Parity.ODD)
+                even && !odd -> WeeksSpec.filterParity(out, WeeksSpec.Parity.EVEN)
+                else -> out
+            }
         }
-        if (out.isNotEmpty()) return out
-        val duration = Regex("共\\s*(\\d+)\\s*周").find(text)?.groupValues?.get(1)?.toIntOrNull()
-        Regex("第\\s*(\\d+)\\s*周").findAll(text).forEach { m ->
-            val start = m.groupValues[1].toIntOrNull() ?: return@forEach
-            val n = duration ?: 1
-            (start until start + n).forEach { if (it in 1..MAX_NUM) out += it }
-        }
-        return out
+        // 统一走 WeeksSpec：范围、单/双周（含 “1-16周(单)”）、逗号/顿号、全角数字都同一语义。
+        val cleaned = normalized.replace(Regex("共\\s*\\d+\\s*周"), "")
+        return WeeksSpec.parse(cleaned)
     }
 
+    /**
+     * 与 WeeksSpec.parse / 课程编辑页共用同一套周次语义。
+     * 正方 `zcd` 常把教学周编码为定长 0/1 位串（如 18 位 "111…"），这里先还原为周次集合；
+     * 阈值取 8 位以上，避免把紧凑写法 "1011"（第 10、11 周）误判成位串。
+     */
     fun expandWeeks(spec: String): Set<Int> {
-        val odd = spec.contains('单')
-        val even = spec.contains('双')
-        val all = expandInts(spec).toSet()
-        return when {
-            odd && !even -> all.filter { it % 2 == 1 }.toSet()
-            even && !odd -> all.filter { it % 2 == 0 }.toSet()
-            else -> all
+        val compact = WeeksSpec.normalizeDigits(spec).trim()
+        if (compact.length >= 8 && compact.all { it == '0' || it == '1' }) {
+            return compact.mapIndexedNotNull { index, c ->
+                val week = index + 1
+                if (c == '1' && week <= WeeksSpec.MAX_WEEK) week else null
+            }.toSortedSet()
         }
+        return WeeksSpec.parse(spec)
     }
 
-    fun expandInts(spec: String): List<Int> {
-        val out = mutableListOf<Int>()
-        val range = Regex("^(\\d+)-(\\d+)$")
-        normalize(spec).split(',').forEach { part ->
-            val t = part.trim()
-            if (t.isEmpty()) return@forEach
-            val m = range.find(t)
-            if (m != null) {
-                val a = m.groupValues[1].toIntOrNull() ?: return@forEach
-                val b = m.groupValues[2].toIntOrNull() ?: return@forEach
-                if (a in 1..MAX_NUM && b in a..MAX_NUM) out += (a..b)
-                return@forEach
-            }
-            if (t.length >= 4 && t.length % 2 == 0 && t.all { it.isDigit() }) {
-                t.chunked(2).forEach { c ->
-                    c.toIntOrNull()?.takeIf { it in 1..MAX_NUM }?.let { out += it }
-                }
-                return@forEach
-            }
-            t.toLooseInt()?.takeIf { it in 1..MAX_NUM }?.let { out += it }
-        }
-        return out
-    }
+    /** 节次与周次共用编号解析（含全角数字、逗号/顿号、区间与 0102 紧凑写法）。 */
+    fun expandInts(spec: String): List<Int> = WeeksSpec.parseInts(spec)
 
-    private fun normalize(spec: String): String = spec
-        .replace('，', ',').replace('、', ',').replace('；', ',').replace(';', ',')
-        .replace('～', '-').replace('–', '-').replace('—', '-').replace('−', '-').replace('~', '-')
-        .replace("小节", "").replace("第", "").replace("节", "").replace("周", "")
-        .replace("（", "").replace("）", "").replace("(", "").replace(")", "")
-        .replace("单", "").replace("双", "")
-        .replace(" ", "").replace("\t", "").replace("\u00A0", "")
-
-    private fun String?.toLooseInt(): Int? = this?.trim()?.toDoubleOrNull()?.toInt()
+    private fun String?.toLooseInt(): Int? =
+        this?.let { WeeksSpec.normalizeDigits(it) }?.trim()?.toDoubleOrNull()?.toInt()
 }

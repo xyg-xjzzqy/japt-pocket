@@ -63,9 +63,11 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.zf.RoomEntry
 import com.japt.pocket.v2.data.zf.ZfClient
+import com.japt.pocket.v2.data.zf.ZfGradeParser
 import com.japt.pocket.v2.data.zf.ZfRoomFilterOptions
 import com.japt.pocket.v2.data.zf.ZfRoomOption
 import com.japt.pocket.v2.data.zf.ZfRoomParser
+import com.japt.pocket.v2.data.zf.ZfRowsResult
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Semester
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
@@ -79,6 +81,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -102,6 +105,7 @@ data class RoomUiState(
     val casConnected: Boolean = false,
     val zfConnected: Boolean = false,
     val week: Int = 1,
+    val maxWeek: Int = 18,
     val dayOfWeek: Int = LocalDate.now().dayOfWeek.value,
     val selectedSections: Set<Int> = defaultSectionsForNow(),
     val campuses: List<ZfRoomOption> = ZfRoomFilterOptions.DEFAULT_CAMPUSES,
@@ -135,16 +139,25 @@ class RoomViewModel @Inject constructor(
     private var lastAutoVersion: Long = Long.MIN_VALUE
     private var liveTermCache: Pair<String, String>? = null
     private var optionsLoaded = false
-    private var maxWeek: Int = 20
     private var queryJob: Job? = null
+    /** 每次查询递增；只有最新一次查询的结果/错误可以落盘到 UI 状态，避免旧响应覆盖新条件。 */
+    private var queryGeneration: Long = 0L
 
     init {
+        // 教学周上限与当前周始终跟随当前 active 学期；用户在教室内手选的周次只做范围收敛，不因同一学期元数据刷新被重置。
         viewModelScope.launch {
-            val sem = scheduleRepository.activeSemester.firstOrNull()
-            if (sem != null) {
-                maxWeek = sem.totalWeeks.coerceIn(1, 30)
-                _state.update { it.copy(week = WeekCalculator.currentWeek(sem)) }
+            var lastSemesterId: Long? = null
+            scheduleRepository.activeSemester.filterNotNull().distinctUntilChanged().collect { sem ->
+                val cap = sem.totalWeeks.coerceIn(1, 30)
+                val switchingSemester = lastSemesterId != sem.id
+                lastSemesterId = sem.id
+                _state.update { cur ->
+                    val week = if (switchingSemester) WeekCalculator.currentWeek(sem) else cur.week
+                    cur.copy(maxWeek = cap, week = week.coerceIn(1, cap))
+                }
             }
+        }
+        viewModelScope.launch {
             if (authSession.isConnected(AuthKind.ZF)) {
                 delay(220L)
                 loadServerOptionsIfNeeded()
@@ -189,7 +202,7 @@ class RoomViewModel @Inject constructor(
         }
     }
 
-    fun setWeek(week: Int) = _state.update { it.copy(week = week.coerceIn(1, maxWeek)) }
+    fun setWeek(week: Int) = _state.update { it.copy(week = week.coerceIn(1, it.maxWeek.coerceAtLeast(1))) }
     fun setDay(day: Int) = _state.update { it.copy(dayOfWeek = day.coerceIn(1, 7)) }
     fun setCampus(code: String) {
         if (_state.value.selectedCampusCode == code) return
@@ -226,15 +239,20 @@ class RoomViewModel @Inject constructor(
             return
         }
         val cur = _state.value
+        val generation = ++queryGeneration
         queryJob = viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, requiresZfLogin = false) }
+            // 条件变化/重新查询时清掉上一次的结果，避免加载中或失败后把旧条件的教室当成当前结果展示。
+            _state.update { it.copy(loading = true, error = null, requiresZfLogin = false, rooms = emptyList(), queried = false) }
             try {
                 val sem = scheduleRepository.activeSemester.firstOrNull()
                 val live = liveTermCache ?: runCatching { zfClient.fetchActiveTerm() }.getOrNull()?.also { liveTermCache = it }
-                val xnm = live?.first
-                    ?: sem?.name?.substringBefore('-')?.takeIf { it.length == 4 }
+                val liveXnm = live?.first?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+                val liveXqm = live?.second?.trim()?.let { ZfGradeParser.normalizeXqm(it) ?: it }
+                    ?.takeIf { it in setOf("3", "12", "16") }
+                val xnm = liveXnm
+                    ?: sem?.name?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
                     ?: LocalDate.now().let { if (it.monthValue >= 9) it.year else it.year - 1 }.toString()
-                val xqm = live?.second
+                val xqm = liveXqm
                     ?: Semester.xqmBitFromTerm(sem?.term ?: 1).toString()
                 val raw = zfClient.fetchFreeRooms(
                     xnm = xnm,
@@ -245,14 +263,22 @@ class RoomViewModel @Inject constructor(
                     jxl = cur.selectedBuildingCode,
                     xqhId = cur.selectedCampusCode,
                 )
-                val parsed = withContext(Dispatchers.Default) { ZfRoomParser.parse(raw) }
-                _state.update { it.copy(loading = false, queried = true, rooms = parsed) }
+                val parsed = withContext(Dispatchers.Default) {
+                    when (val result = ZfRoomParser.parseChecked(raw)) {
+                        is ZfRowsResult.Data -> result.value
+                        is ZfRowsResult.Failure -> throw AppError.Parse(result.message)
+                    }
+                }
+                if (generation != queryGeneration) return@launch
+                _state.update { it.copy(loading = false, queried = true, rooms = parsed, error = null, requiresZfLogin = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
-                _state.update { it.copy(loading = false, error = e.toUserMessage(), requiresZfLogin = true) }
+                if (generation != queryGeneration) return@launch
+                _state.update { it.copy(loading = false, error = e.toUserMessage(), requiresZfLogin = true, rooms = emptyList(), queried = false) }
             } catch (e: Throwable) {
-                _state.update { it.copy(loading = false, error = e.toUserMessage()) }
+                if (generation != queryGeneration) return@launch
+                _state.update { it.copy(loading = false, error = e.toUserMessage(), rooms = emptyList(), queried = false) }
             }
         }
     }
@@ -279,7 +305,8 @@ fun RoomScreen(
         val q = roomKeyword.trim()
         state.rooms.filter { r ->
             val matchBld = selectedBuilding.isBlank() || r.building.trim() == selectedBuilding
-            val matchFree = !onlyFree || ZfRoomParser.isFree(r.statusText) != false
+            // 只有明确判定为空闲才命中“仅看空闲”；状态未知不能被当成空闲。
+            val matchFree = !onlyFree || ZfRoomParser.isFree(r.statusText) == true
             val matchKw = q.isEmpty() ||
                 r.name.contains(q, ignoreCase = true) ||
                 r.building.contains(q, ignoreCase = true)
@@ -412,7 +439,7 @@ fun RoomScreen(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            (1..18).forEach { w ->
+                            (1..state.maxWeek.coerceAtLeast(1)).forEach { w ->
                                 FilterChip(selected = state.week == w, onClick = { viewModel.setWeek(w) }, label = { Text("${w}周") })
                             }
                         }

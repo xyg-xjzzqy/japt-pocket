@@ -20,7 +20,8 @@ object ZfGradeParser {
     private val SCORE_KEYS = arrayOf("bfzcj", "zpcj", "cj", "zzcj", "zscj", "cjmc", "cj_name")
     private val GPA_KEYS = arrayOf("jd", "JD", "xfjd", "gradePoint")
     private val CREDIT_KEYS = arrayOf("xf", "XF", "credit", "xf_id")
-    private val EXAM_KEYS = arrayOf("ksxz", "ksxzmc", "KSXZ", "ksxzdm", "ksxzmc_name")
+    // 优先读取可读的考试性质文案；部分班级接口同时给出数值代码 ksxz（如 1/2），不能被它遮住“重修/补考”。
+    private val EXAM_KEYS = arrayOf("ksxzmc", "ksxzmc_name", "KSXZ", "ksxz", "ksxzdm")
     private val COURSE_TYPE_KEYS = arrayOf("kcxzmc", "kcxz", "kclbmc", "kklxmc", "kcxzdm")
     private val COLLEGE_KEYS = arrayOf("kkbmmc", "yxmc", "kkbm", "kkbmmc_name")
     private val NOTE_KEYS = arrayOf("bz", "cjbz", "BZ", "fxbj")
@@ -53,49 +54,64 @@ object ZfGradeParser {
     fun parseElement(root: JsonElement): List<ZfGrade> =
         pickRows(root) { it.hasAny(*NAME_KEYS) }.mapNotNull(::rowToGrade)
 
-    fun stats(grades: List<ZfGrade>): GradeStats {
-        var creditTotal = 0.0
-        var creditEarned = 0.0
-        var failed = 0
-        var unknown = 0
-        var weightedSum = 0.0
-        var weightedCredit = 0.0
-        var gpSum = 0.0
-        var gpCredit = 0.0
-
-        grades.forEach { g ->
-            val credit = g.credit ?: 0.0
-            creditTotal += credit
-            when (g.passed) {
-                true -> creditEarned += credit
-                false -> failed += 1
-                null -> unknown += 1
-            }
-            val effective = g.score ?: GradeScale.estimatedScore(g.scoreText)
-            if (effective != null && credit > 0) {
-                weightedSum += effective * credit
-                weightedCredit += credit
-            }
-            val gp = g.gradePoint
-            if (gp != null && credit > 0) {
-                gpSum += gp * credit
-                gpCredit += credit
-            }
+    /**
+     * 严格解析成绩响应：空白/非 JSON/业务失败/无数据容器 → Failure，绝不当作“真实无成绩”。
+     * 显式空数组或 total=0 才返回 Data(emptyList(), explicitRows=true)。
+     */
+    fun parseChecked(raw: String): ZfRowsResult<List<ZfGrade>> {
+        if (raw.isBlank()) return ZfRowsResult.Failure("教务返回了空响应，可能登录已失效，请重新登录后重试。")
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+            ?: return ZfRowsResult.Failure("成绩数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
+        if (root !is JsonObject && root !is JsonArray) {
+            return ZfRowsResult.Failure("成绩数据格式异常，未更新成绩与缓存。")
         }
-        return GradeStats(
-            count = grades.size,
-            creditTotal = round1(creditTotal),
-            creditEarned = round1(creditEarned),
-            weightedAvg = if (weightedCredit > 0) round2(weightedSum / weightedCredit) else null,
-            gpa = if (gpCredit > 0) round2(gpSum / gpCredit) else null,
-            failedCount = failed,
-            unknownCount = unknown,
-        )
+        val parsed = runCatching { parseElement(root) }.getOrNull()
+            ?: return ZfRowsResult.Failure("成绩数据解析失败，未更新成绩与缓存。")
+        ZfResponseChecks.businessFailure(root, parsed.isNotEmpty())?.let { return ZfRowsResult.Failure(it) }
+        val explicit = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.totalIsZero(root)
+        if (parsed.isEmpty() && !explicit) {
+            return ZfRowsResult.Failure("教务响应中未找到成绩列表，可能登录已失效或接口变更，已保留原成绩缓存。")
+        }
+        // 显式给出了记录却一条都识别不出来（字段改名/错误结构）：不是真实空成绩，不能覆盖旧缓存。
+        if (parsed.isEmpty() && collectRowObjects(root).isNotEmpty()) {
+            return ZfRowsResult.Failure("成绩数据格式异常（未识别到课程字段），已保留原成绩缓存，请稍后重试。")
+        }
+        return ZfRowsResult.Data(parsed, explicitRows = explicit)
     }
 
+    private fun collectRowObjects(node: JsonElement): List<JsonObject> = when (node) {
+        is JsonArray -> node.filterIsInstance<JsonObject>()
+        is JsonObject -> node.flatMap { (key, value) ->
+            when {
+                key in ROW_CONTAINER_KEYS && value is JsonArray -> value.filterIsInstance<JsonObject>()
+                value is JsonObject || value is JsonArray -> collectRowObjects(value)
+                else -> emptyList()
+            }
+        }
+        else -> emptyList()
+    }
+
+    private val ROW_CONTAINER_KEYS = setOf("rows", "items", "data", "list", "records", "datas")
+
+    /** 统计按课程去重，正常/补考/重修多次记录不重复计入。 */
+    fun stats(grades: List<ZfGrade>): GradeStats = ZfGradeSyncPolicy.stats(grades)
+
+    /** 按课程去重后的有效成绩（用于统计与等级分布；原始明细列表不受影响）。 */
+    fun effectiveGrades(grades: List<ZfGrade>): List<ZfGrade> = ZfGradeSyncPolicy.effectiveGrades(grades)
+
     fun parseSemesters(html: String): List<ZfSemesterOption> {
-        val xnms = optionsOf(html, "xnm").filter { it.first.toIntOrNull() != null }
-        val xqms = optionsOf(html, "xqm").filter { it.first in setOf("3", "12", "16") }
+        // 页面 value 可能是 3/12/16，也可能是旧版 1/2 或直接是“第一学期”等文案；统一归一成正方规范代码。
+        val xnms = optionsOf(html, "xnm").mapNotNull { (raw, label) ->
+            val year = listOf(raw, label).firstOrNull { candidate ->
+                val y = candidate.trim().substringBefore('-')
+                y.length == 4 && y.all(Char::isDigit)
+            }?.trim()?.substringBefore('-') ?: return@mapNotNull null
+            year to label
+        }.distinctBy { it.first }
+        val xqms = optionsOf(html, "xqm").mapNotNull { (raw, label) ->
+            val code = normalizeXqm(raw) ?: normalizeXqm(label) ?: return@mapNotNull null
+            code to label
+        }.distinctBy { it.first }
         if (xnms.isEmpty() || xqms.isEmpty()) return emptyList()
         val pairs = xnms.flatMap { y -> xqms.map { q -> ZfSemesterOption(y.first, q.first) } }
             .distinctBy { it.key }
@@ -194,6 +210,4 @@ object ZfGradeParser {
         }.distinctBy { it.first }.toList()
     }
 
-    private fun round1(v: Double): Double = Math.round(v * 10.0) / 10.0
-    private fun round2(v: Double): Double = Math.round(v * 100.0) / 100.0
 }

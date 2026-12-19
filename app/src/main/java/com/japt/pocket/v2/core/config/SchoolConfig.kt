@@ -44,11 +44,16 @@ object SchoolConfig {
     const val BX_SSO_URL = "$BX_BASE/api/member/ssologin"
     const val BX_IMG_PREFIX = "$BX_BASE/img_upload"
 
-    // ── 3. 正方教务（独立登录，不认统一认证） ──────────────────────────────────
+    // ── 3. 正方教务（新教务支持 CAS 票据免密，保留本地密码直登作为兜底） ────────
+    const val ZF_ORIGIN = "https://jwxt.japt.com.cn"
+    const val ZF_SSO_PATH = "/sso/lyiotlogin"
+    const val ZF_SSO_URL = "$ZF_ORIGIN$ZF_SSO_PATH"
+    const val ZF_SSO_LOGIN_TOKEN = "loginToken"
     const val ZF_BASE = "https://jwxt.japt.com.cn/jwglxt"
     const val ZF_LOCAL_LOGIN_MARK = "login_slogin.html"
     const val ZF_LOGIN_URL = "$ZF_BASE/xtgl/$ZF_LOCAL_LOGIN_MARK"
     const val ZF_PUBLIC_KEY_PATH = "/xtgl/login_getPublicKey.html"
+    const val ZF_PASSWORD_RETAKE_URL = "$ZF_BASE/pwdmgr/retake/index.zf"
     const val ZF_HOME_MARK = "index_initMenu.html"
     const val ZF_HOME_URL = "$ZF_BASE/xtgl/index_initMenu.html?jsdm=xs&echarts=1"
 

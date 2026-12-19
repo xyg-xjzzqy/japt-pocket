@@ -71,6 +71,7 @@ import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.hall.HolidayBatch
 import com.japt.pocket.v2.data.hall.ServiceHallApp
+import com.japt.pocket.v2.data.hall.ServiceHallRefreshOutcome
 import com.japt.pocket.v2.data.hall.ServiceHallRepository
 import com.japt.pocket.v2.data.hall.ServiceHallSnapshot
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -111,7 +112,11 @@ class ServiceHallViewModel @Inject constructor(
     val state: StateFlow<ServiceHallUiState> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var detailJob: Job? = null
+    private var refreshSeq = 0L
+    private var detailSeq = 0L
     private var lastCasVersion = Long.MIN_VALUE
+    private var lastCasEpoch = Long.MIN_VALUE
 
     init {
         viewModelScope.launch {
@@ -126,62 +131,121 @@ class ServiceHallViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            combine(authSession.connectedKinds, authSession.casSessionVersion) { kinds, ver ->
-                (AuthKind.CAS in kinds) to ver
-            }.distinctUntilChanged().collect { (connected, ver) ->
+            combine(
+                authSession.connectedKinds,
+                authSession.casSessionVersion,
+                authSession.casAccountEpoch,
+            ) { kinds, ver, epoch ->
+                Triple(AuthKind.CAS in kinds, ver, epoch)
+            }.distinctUntilChanged().collect { (connected, ver, epoch) ->
                 val changed = lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion
+                val accountChanged = lastCasEpoch != Long.MIN_VALUE && epoch != lastCasEpoch
                 lastCasVersion = ver
-                _state.update {
-                    it.copy(
-                        casConnected = connected,
-                        requiresLogin = if (connected) false else it.requiresLogin,
-                    )
+                lastCasEpoch = epoch
+                if (accountChanged) {
+                    // 换号/退出：丢弃旧账号全部在途结果并清空页面状态，避免旧账号缓存/弹窗串号。
+                    refreshSeq++
+                    detailSeq++
+                    refreshJob?.cancel()
+                    refreshJob = null
+                    detailJob?.cancel()
+                    detailJob = null
+                    _state.value = ServiceHallUiState(casConnected = connected)
+                } else {
+                    _state.update {
+                        it.copy(
+                            casConnected = connected,
+                            requiresLogin = if (connected) false else it.requiresLogin,
+                        )
+                    }
                 }
                 if (connected) {
-                    refresh(silent = !changed && _state.value.updatedAtMillis > 0L)
+                    refresh(silent = !changed && !accountChanged && _state.value.updatedAtMillis > 0L)
                 }
             }
         }
     }
 
+    private fun isCurrentRefresh(seq: Long, epoch: Long): Boolean =
+        seq == refreshSeq && epoch == authSession.currentCasAccountEpoch()
+
     fun refresh(silent: Boolean = false) {
         if (!_state.value.casConnected) return
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = ++refreshSeq
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            if (!silent) _state.update { it.copy(loading = true, error = null) }
-            try {
-                val snap = repo.refreshAll()
+            if (!silent) {
                 _state.update {
-                    it.copy(
-                        snapshot = snap,
-                        updatedAtMillis = System.currentTimeMillis(),
-                        loading = false,
-                        error = null,
-                        requiresLogin = false,
-                    )
+                    if (!isCurrentRefresh(seq, epoch)) it else it.copy(loading = true, error = null)
+                }
+            }
+            try {
+                when (val outcome = repo.refreshAllOutcome()) {
+                    is ServiceHallRefreshOutcome.Complete -> if (isCurrentRefresh(seq, epoch)) {
+                        _state.update {
+                            it.copy(
+                                snapshot = outcome.snapshot,
+                                updatedAtMillis = System.currentTimeMillis(),
+                                loading = false,
+                                error = null,
+                                requiresLogin = false,
+                            )
+                        }
+                    }
+                    is ServiceHallRefreshOutcome.Partial -> if (isCurrentRefresh(seq, epoch)) {
+                        _state.update {
+                            it.copy(
+                                // 成功源用新值（可为空）；仅失败源保留旧值，但不推进 updatedAt、不写缓存。
+                                snapshot = outcome.snapshot,
+                                loading = false,
+                                requiresLogin = false,
+                                error = "部分数据刷新失败（${outcome.failedSources.joinToString("、")}）：" +
+                                    "${outcome.firstError.toUserMessage()}。已保留失败来源的上次内容",
+                            )
+                        }
+                    }
+                    is ServiceHallRefreshOutcome.Failed -> throw outcome.error
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        error = e.toUserMessage(),
-                    )
+                if (isCurrentRefresh(seq, epoch)) {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            error = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
     }
+
+    private fun isCurrentDetail(seq: Long, epoch: Long, appId: String): Boolean =
+        seq == detailSeq &&
+            epoch == authSession.currentCasAccountEpoch() &&
+            _state.value.inspectingApp?.id == appId
 
     fun openApp(app: ServiceHallApp, onLaunchBpm: (String, String) -> Unit) {
         if (app.canRunNativeBpm) {
             onLaunchBpm(app.processId, app.name)
             return
         }
+        detailJob?.cancel()
+        val seq = ++detailSeq
+        val epoch = authSession.currentCasAccountEpoch()
         _state.update { it.copy(inspectingApp = app, detailLoading = true) }
-        viewModelScope.launch {
-            val resolved = runCatching { repo.resolveAppDetail(app) }.getOrDefault(app)
+        detailJob = viewModelScope.launch {
+            val resolved = try {
+                repo.resolveAppDetail(app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                app
+            }
+            if (!isCurrentDetail(seq, epoch, app.id)) return@launch
             if (resolved.canRunNativeBpm) {
                 _state.update { it.copy(inspectingApp = null, detailLoading = false) }
                 onLaunchBpm(resolved.processId, resolved.name)
@@ -192,25 +256,34 @@ class ServiceHallViewModel @Inject constructor(
     }
 
     fun dismissInspect() {
+        detailSeq++
+        detailJob?.cancel()
+        detailJob = null
         _state.update { it.copy(inspectingApp = null, detailLoading = false) }
     }
 
     fun confirmBack(batch: HolidayBatch) {
+        val epoch = authSession.currentCasAccountEpoch()
         viewModelScope.launch {
+            if (epoch != authSession.currentCasAccountEpoch()) return@launch
             _state.update { it.copy(confirmingBatchId = batch.pkid) }
             try {
                 val msg = repo.confirmHolidayBack(batch)
-                _state.update { it.copy(confirmingBatchId = null, toastMessage = msg) }
-                refresh(silent = true)
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    _state.update { it.copy(confirmingBatchId = null, toastMessage = msg) }
+                    refresh(silent = true)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        confirmingBatchId = null,
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        toastMessage = e.toUserMessage(),
-                    )
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    _state.update {
+                        it.copy(
+                            confirmingBatchId = null,
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
@@ -393,24 +466,31 @@ fun ServiceHallScreen(
                         }
                     }
 
-                    if (state.error != null && currentApps.isEmpty()) {
+                    if (state.error != null) {
                         item(key = "hall_err") {
                             ErrorStateCard(
-                                title = "办事大厅加载失败",
+                                title = if (state.snapshot.flowApps.isEmpty() && state.snapshot.systemApps.isEmpty()) {
+                                    "办事大厅加载失败"
+                                } else {
+                                    "刷新失败，以下为上次内容"
+                                },
                                 message = state.error.orEmpty(),
                                 primaryLabel = "重试",
                                 onPrimary = { viewModel.refresh(silent = false) },
                             )
                         }
-                    } else if (state.loading && currentApps.isEmpty()) {
+                    }
+                    if (state.loading && currentApps.isEmpty() && state.error == null) {
                         item(key = "hall_skel") { SkeletonListItems(count = 5) }
                     } else if (currentApps.isEmpty()) {
-                        item(key = "hall_empty") {
-                            EmptyStateCard(
-                                icon = AppIcons.HallService,
-                                title = if (searchQuery.isNotBlank()) "未找到匹配事项" else "暂无可展示事项",
-                                message = "下拉刷新同步智慧门户最新办事大厅目录。",
-                            )
+                        if (state.error == null) {
+                            item(key = "hall_empty") {
+                                EmptyStateCard(
+                                    icon = AppIcons.HallService,
+                                    title = if (searchQuery.isNotBlank()) "未找到匹配事项" else "暂无可展示事项",
+                                    message = "下拉刷新同步智慧门户最新办事大厅目录。",
+                                )
+                            }
                         }
                     } else {
                         items(currentApps, key = { "${it.id}_${it.name}" }) { app ->

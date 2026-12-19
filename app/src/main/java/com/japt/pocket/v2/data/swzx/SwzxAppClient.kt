@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,7 +58,10 @@ class SwzxAppClient @Inject constructor(
     ) {
         val needsRelogin: Boolean
             get() = httpCode == 401 || code == 302 || code == 401 || code == 53000010 ||
-                message.contains("请先登录") || message.contains("未登录")
+                message.contains("请先登录") || message.contains("未登录") ||
+                message.contains("会话已失效") || message.contains("会话失效") ||
+                message.contains("登录超时") || message.contains("登录已过期") ||
+                message.contains("重新登录")
     }
 
     private class ContextSession(
@@ -102,11 +107,11 @@ class SwzxAppClient @Inject constructor(
         contextPath: String,
         relPath: String,
         params: Map<String, String> = emptyMap(),
-    ): SwzxEnvelope = guarded(contextPath, relPath) {
+    ): SwzxEnvelope = guardedRead(contextPath, relPath) {
         val ctx = sessionFor(contextPath)
         ensureSession(ctx, force = false)
         val first = getOnce(ctx, relPath, params)
-        if (!first.needsRelogin) return@guarded first
+        if (!first.needsRelogin) return@guardedRead first
         ensureSession(ctx, force = true)
         val second = getOnce(ctx, relPath, params)
         if (second.needsRelogin) {
@@ -119,30 +124,68 @@ class SwzxAppClient @Inject constructor(
         contextPath: String,
         relPath: String,
         bodyJson: String = "{}",
-    ): SwzxEnvelope = guarded(contextPath, relPath) {
+    ): SwzxEnvelope {
         val ctx = sessionFor(contextPath)
-        ensureSession(ctx, force = false)
-        val first = postJsonOnce(ctx, relPath, bodyJson)
-        if (!first.needsRelogin) return@guarded first
-        ensureSession(ctx, force = true)
-        val second = postJsonOnce(ctx, relPath, bodyJson)
+        ensureSessionForWrite(ctx, contextPath, relPath, force = false)
+        val first = executeWrite(contextPath, relPath) { postJsonOnce(ctx, relPath, bodyJson) }
+        if (!first.needsRelogin) return first
+        // 仅当网关明确以未登录拒绝（请求未进入业务处理）时才重登并补发一次；
+        // 网络瞬断/超时一律不重放非幂等 POST。
+        ensureSessionForWrite(ctx, contextPath, relPath, force = true)
+        val second = executeWrite(contextPath, relPath) { postJsonOnce(ctx, relPath, bodyJson) }
         if (second.needsRelogin) {
             throw AppError.ReLoginRequired("校园业务会话已失效，请重新连接统一身份认证")
         }
-        second
+        return second
+    }
+
+    private suspend fun ensureSessionForWrite(
+        ctx: ContextSession,
+        contextPath: String,
+        relPath: String,
+        force: Boolean,
+    ) {
+        try {
+            ensureSession(ctx, force)
+        } catch (e: AppError) {
+            throw e
+        } catch (e: IOException) {
+            // 此时尚未发送业务写请求，可如实提示普通网络失败。
+            throw networkErrorOf("$contextPath $relPath", e)
+        }
+    }
+
+    /** 写请求在网络层中断时结果未知：绝不自动重放，提示用户先核对办理记录。 */
+    private suspend fun <T> executeWrite(contextPath: String, relPath: String, block: suspend () -> T): T {
+        try {
+            return block()
+        } catch (e: AppError) {
+            throw e
+        } catch (e: IOException) {
+            throw AppError.Network(
+                "提交结果未知：网络在获取响应时中断，服务端可能已受理本次操作。请先核对办理记录/申请状态是否已成功，确认未成功后再重试，避免重复提交。\n原因：${e.message ?: e.javaClass.simpleName}",
+                e,
+            )
+        }
     }
 
     private fun sessionFor(contextPath: String): ContextSession {
         val normalized = normalizeContext(contextPath)
         return contexts.computeIfAbsent(normalized) { key ->
             val jar = MemoryCookieJar()
-            val http = webHttp.newBuilder().cookieJar(jar).followRedirects(true).build()
-            val probe = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            // 关闭 OkHttp 自动重定向，所有 30x 由本类手动处理，以便逐跳检查同源并按方法决定是否允许跟随。
+            val http = webHttp.newBuilder()
+                .cookieJar(jar)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val probe = http.newBuilder().build()
             ContextSession(key, jar, http, probe)
         }
     }
 
-    private suspend fun <T> guarded(contextPath: String, relPath: String, block: suspend () -> T): T {
+    /** 仅幂等 GET 使用：瞬断时重建会话并最多重发一次。 */
+    private suspend fun <T> guardedRead(contextPath: String, relPath: String, block: suspend () -> T): T {
         try {
             return block()
         } catch (e: AppError) {
@@ -171,7 +214,7 @@ class SwzxAppClient @Inject constructor(
                 val ssoUrl = "${SchoolConfig.PORTAL_BASE}/${ctx.contextPath}/shiro-cas"
                 val probeReq = Request.Builder()
                     .url(ssoUrl)
-                    .headers(baseHeaders(ctx, navigation = true))
+                    .headers(baseHeaders(ctx, navigation = true, targetUrl = ssoUrl))
                     .get()
                     .build()
                 val probeLoc = ctx.probeHttp.newCall(probeReq).execute().use { resp ->
@@ -201,6 +244,7 @@ class SwzxAppClient @Inject constructor(
                             method = "POST",
                             body = FormBody.Builder().build(),
                             navigation = false,
+                            allowPostRedirectAsGet = true,
                         )
                     }.getOrNull() ?: continue
                     if (!info.needsRelogin && info.data != null) {
@@ -257,7 +301,7 @@ class SwzxAppClient @Inject constructor(
         repeat(8) {
             val req = Request.Builder()
                 .url(current)
-                .headers(baseHeaders(ctx, navigation = true))
+                .headers(baseHeaders(ctx, navigation = true, targetUrl = current))
                 .get()
                 .build()
             ctx.probeHttp.newCall(req).execute().use { resp ->
@@ -280,16 +324,21 @@ class SwzxAppClient @Inject constructor(
         method: String,
         body: okhttp3.RequestBody?,
         navigation: Boolean,
+        allowPostRedirectAsGet: Boolean = false,
     ): SwzxEnvelope {
         var currentUrl = upgradeSwzxHttps(initialUrl)
+        if (!isSameOrigin(currentUrl, SchoolConfig.PORTAL_BASE)) {
+            return SwzxEnvelope(false, ABORTED_REQUEST_CODE, "请求目标不是受信的校园服务域名，已中止", null, 0)
+        }
         var currentMethod = method
         var currentBody = body
         repeat(6) {
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
-                .headers(baseHeaders(ctx, navigation = navigation))
-            if (currentMethod == "POST" && currentBody != null) {
-                reqBuilder.post(currentBody)
+                .headers(baseHeaders(ctx, navigation = navigation, targetUrl = currentUrl))
+            val postBody = currentBody
+            if (currentMethod == "POST" && postBody != null) {
+                reqBuilder.post(postBody)
             } else {
                 reqBuilder.get()
             }
@@ -298,24 +347,45 @@ class SwzxAppClient @Inject constructor(
                 if (resp.code in REDIRECT_CODES && !loc.isNullOrBlank()) {
                     resp.body?.close()
                     val resolved = resp.request.url.resolve(loc)?.toString().orEmpty()
-                    if (PortalWire.looksLikeCasLogin(resolved) || resolved.contains("shiro-cas")) {
-                        return SwzxEnvelope(
-                            success = false,
-                            code = 302,
-                            message = "会话已失效，需重新登录",
-                            data = null,
-                            httpCode = resp.code,
-                        )
+                    when (decideRedirect(resp.code, currentMethod, resolved, allowPostRedirectAsGet)) {
+                        SwzxRedirectAction.SESSION_EXPIRED -> {
+                            return SwzxEnvelope(
+                                success = false,
+                                code = 302,
+                                message = "会话已失效，需重新登录",
+                                data = null,
+                                httpCode = resp.code,
+                            )
+                        }
+                        SwzxRedirectAction.ABORT_CROSS_ORIGIN -> {
+                            return SwzxEnvelope(
+                                false,
+                                ABORTED_REQUEST_CODE,
+                                "服务发生跨域跳转，已中止请求以保护登录凭据",
+                                null,
+                                resp.code,
+                            )
+                        }
+                        SwzxRedirectAction.ABORT_UNSAFE_POST_REDIRECT -> {
+                            return SwzxEnvelope(
+                                false,
+                                ABORTED_REQUEST_CODE,
+                                "请求被重定向，已中止自动重发；请先核对办理结果，避免重复提交",
+                                null,
+                                resp.code,
+                            )
+                        }
+                        SwzxRedirectAction.INVALID -> {
+                            return SwzxEnvelope(false, ABORTED_REQUEST_CODE, "无效跳转地址", null, resp.code)
+                        }
+                        SwzxRedirectAction.FOLLOW_GET -> {
+                            // 仅登录握手 POST 允许按浏览器惯例把 301/302/303 转成同源 GET；业务写请求绝不跟随。
+                            currentMethod = "GET"
+                            currentBody = null
+                        }
+                        SwzxRedirectAction.FOLLOW_SAME_METHOD -> Unit
                     }
-                    val upgraded = upgradeSwzxHttps(resolved)
-                    if (upgraded.isBlank()) {
-                        return SwzxEnvelope(false, resp.code, "无效跳转地址", null, resp.code)
-                    }
-                    currentUrl = upgraded
-                    if (resp.code != 307 && resp.code != 308 && currentMethod == "POST") {
-                        currentMethod = "GET"
-                        currentBody = null
-                    }
+                    currentUrl = upgradeSwzxHttps(resolved)
                 } else {
                     return parseEnvelope(resp.body?.string().orEmpty(), resp.code)
                 }
@@ -334,83 +404,220 @@ class SwzxAppClient @Inject constructor(
         return builder.build().toString()
     }
 
-    private fun baseHeaders(ctx: ContextSession, navigation: Boolean): Headers {
+    private fun baseHeaders(ctx: ContextSession, navigation: Boolean, targetUrl: String): Headers {
         val now = System.currentTimeMillis()
-        return Headers.Builder()
-            .add("User-Agent", uaHolder.resolveOrFallback())
-            .add(
-                "Accept",
-                if (navigation) "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                else "application/json, text/plain, */*",
-            )
-            .add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-            .add("Referer", "${SchoolConfig.PORTAL_BASE}/${ctx.contextPath}/")
-            .add("Origin", SchoolConfig.PORTAL_BASE)
-            .apply {
-                if (!navigation) {
-                    add("X-Requested-With", "XMLHttpRequest")
-                    add("csrfTimestamp", now.toString())
-                    add("csrfToken", PortalClient.csrfToken(now))
-                }
-                ctx.tokenId?.takeIf { it.isNotBlank() }?.let { add("Authorization", it) }
-                if (ctx.userId.isNotBlank()) add("loginUserId", ctx.userId)
-                if (ctx.orgId.isNotBlank()) add("loginUserOrgId", ctx.orgId)
-            }
-            .build()
-    }
-
-    private fun parseEnvelope(body: String, httpCode: Int): SwzxEnvelope {
-        val trimmed = body.trimStart()
-        if (trimmed.startsWith("<")) {
-            return SwzxEnvelope(
-                success = false,
-                code = if (trimmed.contains("cas", ignoreCase = true)) 401 else httpCode,
-                message = "服务返回了网页而非数据（HTTP $httpCode）",
-                data = null,
-                httpCode = httpCode,
-            )
-        }
-        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return SwzxEnvelope(false, httpCode, body.take(120), null, httpCode)
-        val meta = obj["meta"] as? JsonObject
-        val code = (obj["code"] as? JsonPrimitive)?.intOrNull
-            ?: (meta?.get("statusCode") as? JsonPrimitive)?.intOrNull
-            ?: httpCode
-        val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
-            ?: (obj["msg"] as? JsonPrimitive)?.contentOrNull
-            ?: (meta?.get("message") as? JsonPrimitive)?.contentOrNull
-            ?: ""
-        val metaSuccess = (meta?.get("success") as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
-        val success = when {
-            metaSuccess != null -> metaSuccess
-            code == 200 || code == 0 -> true
-            else -> httpCode in 200..299 && obj["data"] != null && code !in setOf(302, 401, 403, 500)
-        }
-        return SwzxEnvelope(
-            success = success,
-            code = code,
-            message = msg,
-            data = obj["data"] ?: obj,
-            httpCode = httpCode,
+        return buildHeadersForTarget(
+            targetUrl = targetUrl,
+            originUrl = SchoolConfig.PORTAL_BASE,
+            contextPath = ctx.contextPath,
+            navigation = navigation,
+            userAgent = uaHolder.resolveOrFallback(),
+            tokenId = ctx.tokenId,
+            userId = ctx.userId,
+            orgId = ctx.orgId,
+            csrfTimestamp = now,
+            csrfToken = PortalClient.csrfToken(now),
         )
     }
 
     private fun normalizeContext(raw: String): String = raw.trim().trim('/')
 
+    internal enum class SwzxRedirectAction {
+        FOLLOW_GET,
+        FOLLOW_SAME_METHOD,
+        SESSION_EXPIRED,
+        ABORT_CROSS_ORIGIN,
+        ABORT_UNSAFE_POST_REDIRECT,
+        INVALID,
+    }
+
     companion object {
         private const val SWZX_HOST = "swzx.japt.com.cn"
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val SUCCESS_CODES = setOf(0, 200)
+        // 本地中止重定向时的占位业务码：不能复用 302/401，否则会被误判为会话失效而触发写请求重放。
+        private const val ABORTED_REQUEST_CODE = -1
+        private val ENVELOPE_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        /**
+         * 手动重定向决策（纯函数，供单测）：
+         * - 登录失效/CAS 跳转 → SESSION_EXPIRED；
+         * - 跨域 → 中止且不转发凭据；
+         * - POST 只有登录握手的 301/302/303 可降级为同源 GET，其余 301/302/303/307/308 一律中止，绝不重放写请求；
+         * - GET 仅跟随同源跳转。
+         */
+        internal fun decideRedirect(
+            code: Int,
+            currentMethod: String,
+            resolvedUrl: String,
+            allowPostRedirectAsGet: Boolean = false,
+        ): SwzxRedirectAction {
+            val raw = resolvedUrl.trim()
+            if (raw.isBlank()) return SwzxRedirectAction.INVALID
+            val normalized = upgradeSwzxHttps(raw)
+            // Location 可能是相对路径（"/ydxg/..."）或协议相对地址（"//host/..."），必须基于受信门户地址解析后再判断同源；
+            // 直接对相对地址调用 toHttpUrlOrNull 会得到 null，从而被误判为跨域。
+            val absolute = normalized.toHttpUrlOrNull()?.toString()
+                ?: (SchoolConfig.PORTAL_BASE.trimEnd('/') + "/").toHttpUrlOrNull()
+                    ?.resolve(normalized)?.toString()
+                ?: return SwzxRedirectAction.INVALID
+            if (PortalWire.looksLikeCasLogin(absolute) || absolute.contains("shiro-cas", ignoreCase = true)) {
+                return SwzxRedirectAction.SESSION_EXPIRED
+            }
+            if (!isSameOrigin(absolute, SchoolConfig.PORTAL_BASE)) {
+                return SwzxRedirectAction.ABORT_CROSS_ORIGIN
+            }
+            if (currentMethod.equals("POST", ignoreCase = true)) {
+                val canFollowAsGet = allowPostRedirectAsGet && code in setOf(301, 302, 303)
+                return if (canFollowAsGet) SwzxRedirectAction.FOLLOW_GET
+                else SwzxRedirectAction.ABORT_UNSAFE_POST_REDIRECT
+            }
+            return SwzxRedirectAction.FOLLOW_SAME_METHOD
+        }
+
+        /**
+         * 严格同源判断：协议、主机（不区分大小写）、有效端口完全一致才视为同一来源。
+         * 无法解析的地址一律视为跨域，避免把凭据发给未知目标。
+         */
+        internal fun isSameOrigin(targetUrl: String, originUrl: String): Boolean {
+            val target = targetUrl.trim().toHttpUrlOrNull() ?: return false
+            val origin = originUrl.trim().toHttpUrlOrNull() ?: return false
+            return target.scheme.equals(origin.scheme, ignoreCase = true) &&
+                target.host.equals(origin.host, ignoreCase = true) &&
+                target.port == origin.port
+        }
+
+        /**
+         * 构造发往任意一跳的请求头：只有目标与校园门户同源时才携带登录态头
+         * （Authorization/loginUserId/loginUserOrgId）、Origin/Referer 及 CSRF 头。
+         * Cookie 由 OkHttp CookieJar 按域匹配，不在此处手工注入。
+         */
+        internal fun buildHeadersForTarget(
+            targetUrl: String,
+            originUrl: String,
+            contextPath: String,
+            navigation: Boolean,
+            userAgent: String,
+            tokenId: String?,
+            userId: String,
+            orgId: String,
+            csrfTimestamp: Long = 0L,
+            csrfToken: String = "",
+        ): Headers {
+            val base = originUrl.trimEnd('/')
+            val builder = Headers.Builder()
+                .add("User-Agent", userAgent)
+                .add(
+                    "Accept",
+                    if (navigation) "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                    else "application/json, text/plain, */*",
+                )
+                .add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            if (isSameOrigin(targetUrl, originUrl)) {
+                builder.add("Referer", "$base/${contextPath.trim('/')}/")
+                builder.add("Origin", base)
+                if (!navigation) {
+                    builder.add("X-Requested-With", "XMLHttpRequest")
+                    builder.add("csrfTimestamp", csrfTimestamp.toString())
+                    builder.add("csrfToken", csrfToken)
+                }
+                tokenId?.takeIf { it.isNotBlank() }?.let { builder.add("Authorization", it) }
+                if (userId.isNotBlank()) builder.add("loginUserId", userId)
+                if (orgId.isNotBlank()) builder.add("loginUserOrgId", orgId)
+            }
+            return builder.build()
+        }
+
+        /**
+         * 统一响应包络判定（纯函数，供单测）：
+         * - HTTP 必须为 2xx；HTML/空体/非 JSON 一律失败。
+         * - 顶层 success、顶层 code、嵌套 meta.success/statusCode/code 中任一给出失败证据即失败；
+         *   未知业务 code、未知/缺失 success 布尔值、缺 code 且缺 success 均不算成功证据。
+         * - 失败时 data 必须为 null，避免调用方把错误对象当业务数据解析。
+         * - 认证类 code（302/401/53000010）与登录失效文案归入 needsRelogin，其余为业务/服务失败。
+         */
+        internal fun parseEnvelope(body: String, httpCode: Int = 200): SwzxEnvelope {
+            val trimmed = body.trimStart()
+            if (trimmed.startsWith("<")) {
+                return SwzxEnvelope(
+                    success = false,
+                    code = if (trimmed.contains("cas", ignoreCase = true)) 401 else httpCode,
+                    message = "服务返回了网页而非数据（HTTP $httpCode）",
+                    data = null,
+                    httpCode = httpCode,
+                )
+            }
+            if (trimmed.isBlank()) {
+                return SwzxEnvelope(false, httpCode, "服务返回了空响应（HTTP $httpCode）", null, httpCode)
+            }
+            val obj = runCatching { ENVELOPE_JSON.parseToJsonElement(body).jsonObject }.getOrNull()
+                ?: return SwzxEnvelope(false, httpCode, body.trim().take(120), null, httpCode)
+            val meta = obj["meta"] as? JsonObject
+            val topCodeEl: JsonElement? = obj["code"]
+            val metaCodeEl: JsonElement? = meta?.get("statusCode") ?: meta?.get("code")
+            val topCodeRaw = topCodeEl as? JsonPrimitive
+            val metaCodeRaw = metaCodeEl as? JsonPrimitive
+            val topCode = topCodeRaw?.contentOrNull?.trim()?.toIntOrNull()
+            val metaCode = metaCodeRaw?.contentOrNull?.trim()?.toIntOrNull()
+            val topCodeMalformed = topCodeEl != null && topCodeEl !is JsonNull && (topCodeRaw == null || topCode == null)
+            val metaCodeMalformed = metaCodeEl != null && metaCodeEl !is JsonNull && (metaCodeRaw == null || metaCode == null)
+            val topSuccess = parseFlexibleFlag(obj["success"])
+            val metaSuccess = parseFlexibleFlag(meta?.get("success"))
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (obj["msg"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (meta?.get("message") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (meta?.get("msg") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: ""
+            val authCodes = setOf(302, 401, 53000010)
+            val code = when {
+                topCode != null && topCode in authCodes -> topCode
+                metaCode != null && metaCode in authCodes -> metaCode
+                httpCode == 401 -> 401
+                else -> topCode ?: metaCode ?: httpCode
+            }
+            val httpOk = httpCode in 200..299
+            val positiveCode = (topCode != null && topCode in SUCCESS_CODES) ||
+                (metaCode != null && metaCode in SUCCESS_CODES)
+            val positiveFlag = topSuccess == true || metaSuccess == true
+            val negativeFlag = topSuccess == false || metaSuccess == false
+            val negativeCode = topCodeMalformed || metaCodeMalformed ||
+                (topCode != null && topCode !in SUCCESS_CODES) ||
+                (metaCode != null && metaCode !in SUCCESS_CODES)
+            val success = httpOk && !negativeFlag && !negativeCode && (positiveFlag || positiveCode)
+            // 顶层 data:null 不等同于“有数据”；否则 ensureSession 会把 JsonNull 误当成登录信息并提前结束。
+            val data = if (!success) null else if (obj.containsKey("data")) obj["data"]?.takeIf { it !is JsonNull } else obj
+            return SwzxEnvelope(
+                success = success,
+                code = code,
+                message = msg,
+                data = data,
+                httpCode = httpCode,
+            )
+        }
+
+        private fun parseFlexibleFlag(el: JsonElement?): Boolean? {
+            val prim = el as? JsonPrimitive ?: return null
+            if (prim is JsonNull) return null
+            return when (prim.contentOrNull?.trim()?.lowercase()) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> null
+            }
+        }
 
         /** 将学校反代错误下发的 `http://swzx.japt.com.cn/...` 升级为 `https://swzx.japt.com.cn/...`。 */
         fun upgradeSwzxHttps(url: String): String {
             val trimmed = url.trim()
-            return when {
-                trimmed.startsWith("http://$SWZX_HOST/", ignoreCase = true) ||
-                    trimmed.equals("http://$SWZX_HOST", ignoreCase = true) ||
-                    trimmed.startsWith("http://$SWZX_HOST:", ignoreCase = true) ->
-                    "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
-                else -> trimmed
+            if (!trimmed.startsWith("http://", ignoreCase = true)) return trimmed
+            val rest = trimmed.substring("http://".length)
+            val boundary = rest.getOrNull(SWZX_HOST.length)
+            val isSwzxHost = rest.startsWith(SWZX_HOST, ignoreCase = true) &&
+                (boundary == null || boundary == '/' || boundary == ':' || boundary == '?' || boundary == '#')
+            return if (isSwzxHost) {
+                "https://$rest"
+            } else {
+                trimmed
             }
         }
     }

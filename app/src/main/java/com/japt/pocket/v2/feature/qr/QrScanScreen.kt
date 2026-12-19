@@ -1,9 +1,14 @@
 package com.japt.pocket.v2.feature.qr
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.provider.Settings
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,7 +69,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
@@ -78,6 +86,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 const val QR_SCAN_RESULT_KEY = "qr_scan_result_raw"
 const val QR_SCAN_PURPOSE_KEY = "qr_scan_result_purpose"
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun QrScanScreen(
@@ -99,6 +113,7 @@ fun QrScanScreen(
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    var cameraPermissionDenied by remember { mutableStateOf(false) }
     var statusTip by remember { mutableStateOf(hint) }
     var showManualDialog by remember { mutableStateOf(false) }
     var manualCode by remember { mutableStateOf("") }
@@ -117,7 +132,12 @@ fun QrScanScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
+        cameraPermissionDenied = !granted
     }
+    val activity = context.findActivity()
+    val cameraPermanentlyDenied = !hasCameraPermission && cameraPermissionDenied &&
+        activity != null &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -148,6 +168,22 @@ fun QrScanScreen(
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) permLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    // 用户从系统设置授权后返回 App 时立即恢复预览，无需退出重进扫码页。
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted) cameraPermissionDenied = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -239,20 +275,39 @@ fun QrScanScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "需要相机权限以扫描设备二维码",
+                    text = if (cameraPermanentlyDenied) {
+                        "相机权限已被系统禁用"
+                    } else {
+                        "需要相机权限以扫描设备二维码"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "也可以直接点下方「相册选图」或「手输设备码」完成绑定。",
+                    text = if (cameraPermanentlyDenied) {
+                        "系统不再弹出授权框，请到“设置 → 应用 → 权限”开启相机；也可以直接用相册选图或手输设备码。"
+                    } else {
+                        "也可以直接点下方「相册选图」或「手输设备码」完成绑定。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.72f),
                 )
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("授予相机权限")
+                Button(onClick = {
+                    if (cameraPermanentlyDenied) {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { statusTip = "无法打开系统设置，请手动在应用权限中开启相机" }
+                    } else {
+                        permLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }) {
+                    Text(if (cameraPermanentlyDenied) "去系统设置开启相机" else "授予相机权限")
                 }
             }
         }

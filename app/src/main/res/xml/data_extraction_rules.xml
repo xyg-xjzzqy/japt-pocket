@@ -2,10 +2,21 @@
 <!-- Android 12+ 的备份/迁移规则。
      ⚠️ 令牌（EncryptedSharedPreferences）刻意排除：换机必须重新登录，凭据不进任何备份。 -->
 <data-extraction-rules>
+    <!-- 含登录凭据/课程数据的数据库与文件不允许云备份或换机迁移。 -->
     <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
         <exclude domain="sharedpref" path="secure_prefs_v2.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
         <exclude domain="sharedpref" path="secure_prefs_v2.xml" />
     </device-transfer>
 </data-extraction-rules>

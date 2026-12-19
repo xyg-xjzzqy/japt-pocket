@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,7 +51,8 @@ class TokenStore @Inject constructor(
         return runCatching { open() }.getOrElse {
             runCatching { context.deleteSharedPreferences(FILE_NAME) }
             runCatching { open() }.getOrElse {
-                context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+                // 安全降级：Keystore/Tink 不可用时只保留进程内临时存储，绝不把 TGT、密码、Cookie 明文落盘。
+                MemorySharedPreferences()
             }
         }
     }
@@ -168,5 +171,97 @@ class TokenStore @Inject constructor(
         const val KEY_PORTAL_COOKIES = "portal_cookies_json"
         const val KEY_LIB_COOKIES = "lib_cookies_json"
         const val KEY_BPM_COOKIES = "bpm_cookies_json"
+    }
+}
+
+/** 仅存在于进程内存中的 SharedPreferences 降级实现；进程结束即丢失，不写任何磁盘文件。 */
+private class MemorySharedPreferences : SharedPreferences {
+    private val values = ConcurrentHashMap<String, Any>()
+    private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+    override fun getAll(): MutableMap<String, *> = HashMap(values)
+
+    override fun getString(key: String, defValue: String?): String? = values[key] as? String ?: defValue
+
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
+        (values[key] as? Set<String>)?.toMutableSet() ?: defValues
+
+    override fun getInt(key: String, defValue: Int): Int = values[key] as? Int ?: defValue
+
+    override fun getLong(key: String, defValue: Long): Long = values[key] as? Long ?: defValue
+
+    override fun getFloat(key: String, defValue: Float): Float = values[key] as? Float ?: defValue
+
+    override fun getBoolean(key: String, defValue: Boolean): Boolean = values[key] as? Boolean ?: defValue
+
+    override fun contains(key: String): Boolean = values.containsKey(key)
+
+    override fun edit(): SharedPreferences.Editor = MemoryEditor()
+
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) {
+        if (listener != null) listeners.add(listener)
+    }
+
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) {
+        if (listener != null) listeners.remove(listener)
+    }
+
+    private inner class MemoryEditor : SharedPreferences.Editor {
+        private val pending = LinkedHashMap<String, Any?>()
+        private var clearRequested = false
+
+        override fun putString(key: String, value: String?): SharedPreferences.Editor = apply {
+            pending[key] = value
+        }
+
+        override fun putStringSet(key: String, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+            pending[key] = values?.toSet()
+        }
+
+        override fun putInt(key: String, value: Int): SharedPreferences.Editor = apply { pending[key] = value }
+
+        override fun putLong(key: String, value: Long): SharedPreferences.Editor = apply { pending[key] = value }
+
+        override fun putFloat(key: String, value: Float): SharedPreferences.Editor = apply { pending[key] = value }
+
+        override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor = apply { pending[key] = value }
+
+        override fun remove(key: String): SharedPreferences.Editor = apply { pending[key] = null }
+
+        override fun clear(): SharedPreferences.Editor = apply {
+            clearRequested = true
+            pending.clear()
+        }
+
+        override fun commit(): Boolean {
+            applyChanges()
+            return true
+        }
+
+        override fun apply() {
+            applyChanges()
+        }
+
+        private fun applyChanges() {
+            val changed = LinkedHashSet<String>()
+            if (clearRequested) {
+                changed.addAll(values.keys)
+                values.clear()
+            }
+            pending.forEach { (key, value) ->
+                if (value == null) values.remove(key) else values[key] = value
+                changed.add(key)
+            }
+            changed.forEach { key ->
+                listeners.forEach { listener ->
+                    runCatching { listener.onSharedPreferenceChanged(this@MemorySharedPreferences, key) }
+                }
+            }
+        }
     }
 }

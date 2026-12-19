@@ -124,8 +124,14 @@ class CasClient @Inject constructor(
         }
     }
 
-    suspend fun serviceTicket(tgt: String, service: String): String = withContext(Dispatchers.IO) {
-        val form = FormBody.Builder().add("service", service).build()
+    /**
+     * 用 CAS TGT 签发目标业务系统的 ST。
+     * 新教务（Jwxt 单点入口）除 service 外还要求 `loginToken=loginToken`，其余业务不传该参数。
+     */
+    suspend fun serviceTicket(tgt: String, service: String, loginToken: String? = null): String = withContext(Dispatchers.IO) {
+        val formBuilder = FormBody.Builder().add("service", service)
+        if (!loginToken.isNullOrBlank()) formBuilder.add("loginToken", loginToken)
+        val form = formBuilder.build()
         val body = try {
             execute(
                 Request.Builder()

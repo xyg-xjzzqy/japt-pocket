@@ -6,6 +6,7 @@ import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -66,37 +67,60 @@ class NoticeRepository @Inject constructor(
     }
 
     suspend fun refreshChannel(channelId: String): List<NoticeItem> {
-        val items = if (channelId == NOTICE_CHANNEL_ALL) {
+        val outcome = if (channelId == NOTICE_CHANNEL_ALL) {
             coroutineScope {
                 val results = NOTICE_CHANNELS.map { ch ->
-                    async { runCatching { fetchPage(ch.listUrl, ch).items } }
+                    async { captureResult { fetchPage(ch.listUrl, ch).items } }
                 }.awaitAll()
-                val merged = results.mapNotNull { it.getOrNull() }
-                    .flatten()
-                    .sortedByDescending { it.dateKey }
-                    .distinctBy { it.id }
-                    .distinctBy { it.title.trim() }
-                if (merged.isEmpty()) {
-                    results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
-                }
-                merged
+                NoticeRefreshPolicy.merge(NOTICE_CHANNELS.map { it.name }, results)
             }
         } else {
             val channel = NOTICE_CHANNELS.firstOrNull { it.id == channelId }
                 ?: throw AppError.Parse("未知公告栏目：$channelId")
-            fetchPage(channel.listUrl, channel).items
+            NoticeRefreshPolicy.merge(
+                listOf(channel.name),
+                listOf(captureResult { fetchPage(channel.listUrl, channel).items }),
+            )
         }
-        if (items.isNotEmpty()) {
-            cacheStore.put(listKey(channelId), null, NoticeListSnapshot(items), NoticeListSnapshot.serializer())
+        return when (outcome) {
+            is NoticeRefreshOutcome.Complete -> {
+                // 只有全部栏目都成功且解析出非空列表才替换缓存；空结果按解析异常处理，失败/部分成功保留旧完整数据。
+                if (NoticeRefreshPolicy.shouldReplaceCache(outcome)) {
+                    cacheStore.put(
+                        listKey(channelId),
+                        null,
+                        NoticeListSnapshot(outcome.items),
+                        NoticeListSnapshot.serializer(),
+                    )
+                }
+                outcome.items
+            }
+            is NoticeRefreshOutcome.Partial -> throw NoticeRefreshException(
+                partialItems = outcome.items,
+                failedChannels = outcome.failedChannels,
+                cause = outcome.firstError,
+            )
+            is NoticeRefreshOutcome.Failed -> throw outcome.error
         }
-        return items
     }
 
     suspend fun fetchDetail(url: String): NoticeDetail {
         val html = getHtml(url)
-        return withContext(Dispatchers.Default) {
+        val detail = withContext(Dispatchers.Default) {
             NoticeParser.parseDetail(html, url)
         }
+        if (detail.rejectedReason.isNotBlank()) {
+            throw AppError.Parse("返回内容不是公告正文（${detail.rejectedReason}），请稍后重试或改用浏览器打开原文")
+        }
+        return detail
+    }
+
+    private suspend fun <T> captureResult(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     /** 原生下载公告内嵌图片字节（上限 4MB），供 Compose 直接渲染，无需跳转外部浏览器。 */
@@ -216,9 +240,18 @@ class NoticeRepository @Inject constructor(
             val root = runCatching { searchJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                 ?: throw AppError.Parse("官网搜索返回格式异常")
             val data = root["data"] as? JsonObject
-            val pageObj = data?.get("page") as? JsonObject
-            val total = (pageObj?.get("total") as? JsonPrimitive)?.intOrNull ?: 0
-            val records = pageObj?.get("records") as? JsonArray ?: JsonArray(emptyList())
+                ?: throw AppError.Parse("官网搜索返回缺少 data")
+            val pageObj = data["page"] as? JsonObject
+                ?: throw AppError.Parse("官网搜索返回缺少分页信息")
+            val total = (pageObj["total"] as? JsonPrimitive)?.intOrNull
+                ?: throw AppError.Parse("官网搜索返回缺少结果总数")
+            val recordsEl = pageObj["records"]
+            val records = when (recordsEl) {
+                is JsonArray -> recordsEl
+                // 真实零命中可能省略 records，但必须同时明确 total=0；其它类型/字段缺失一律按坏响应处理。
+                null -> if (total == 0) JsonArray(emptyList()) else throw AppError.Parse("官网搜索返回缺少结果列表")
+                else -> throw AppError.Parse("官网搜索结果列表格式异常")
+            }
             val items = records.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
                 fun str(k: String) = (obj[k] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()

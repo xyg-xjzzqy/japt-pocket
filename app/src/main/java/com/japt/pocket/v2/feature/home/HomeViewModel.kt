@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.countdown.CampusCountdown
@@ -58,6 +59,12 @@ data class HomeUiState(
     val connectedKinds: Set<AuthKind> = emptySet(),
     val overview: PortalOverviewSnapshot = PortalOverviewSnapshot(),
     val overviewUpdatedAt: Long = 0L,
+    /** 最近一次门户刷新是否含失败来源/旧数据；页面据此显示“数据可能不是最新”，不把旧值当新成功。 */
+    val overviewStale: Boolean = false,
+    /** 部分来源成功、部分来源失败（失败字段由同一账号上一次可信数据回填）。 */
+    val overviewPartial: Boolean = false,
+    /** 最近一次刷新失败的来源名称；与全局错误分离，便于持续提示而非一次性 toast。 */
+    val overviewFailures: List<String> = emptyList(),
     val zfProfile: ZfStudentProfile? = null,
     val zfCalendar: ZfCalendarInfo? = null,
     val courseFocus: HomeCourseFocus = HomeCourseFocus(),
@@ -89,12 +96,6 @@ private data class HomeExtraData(
     val wanxiaoCardConnected: Boolean,
 )
 
-private data class RefreshStatus(
-    val refreshing: Boolean = false,
-    val requiresCasLogin: Boolean = false,
-    val globalError: String? = null,
-)
-
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val authSession: AuthSessionController,
@@ -106,12 +107,15 @@ class HomeViewModel @Inject constructor(
     private val electricityRepository: ElectricityRepository,
 ) : ViewModel() {
 
-    private val refreshStatus = MutableStateFlow(RefreshStatus())
+    private val refreshStatus = MutableStateFlow(HomeRefreshStatus())
     private val clockTick = MutableStateFlow(System.currentTimeMillis())
     private var refreshJob: Job? = null
     private var healingJob: Job? = null
+    /** 每次重开刷新或退出/换号都会递增；旧协程的迟到结果/异常/finally 一律不得再写状态。 */
+    private var refreshGeneration = 0L
     private var lastAutoRefreshAt = 0L
     private var lastCasVersion: Long = Long.MIN_VALUE
+    private var lastCasAccountEpoch: Long? = null
     private var lastZfVersion: Long = Long.MIN_VALUE
 
     private val courseFocusFlow = combine(
@@ -183,8 +187,15 @@ class HomeViewModel @Inject constructor(
         HomeUiState(
             authReady = account.initialized,
             connectedKinds = account.connectedKinds,
-            overview = cachedOverview?.value ?: PortalOverviewSnapshot(),
-            overviewUpdatedAt = cachedOverview?.updatedAtMillis ?: 0L,
+            overview = status.overviewOverride ?: cachedOverview?.value ?: PortalOverviewSnapshot(),
+            overviewUpdatedAt = if (status.overviewOverride != null) {
+                status.overviewOverrideAt
+            } else {
+                cachedOverview?.updatedAtMillis ?: 0L
+            },
+            overviewStale = status.overviewStale,
+            overviewPartial = status.overviewPartial,
+            overviewFailures = status.overviewFailures,
             zfProfile = extra.zfProfile,
             zfCalendar = extra.zfCalendar,
             courseFocus = focus,
@@ -219,20 +230,33 @@ class HomeViewModel @Inject constructor(
             combine(
                 authSession.connectedKinds,
                 authSession.casSessionVersion,
-            ) { kinds, ver -> (AuthKind.CAS in kinds) to ver }
+                authSession.casAccountEpoch,
+            ) { kinds, ver, epoch -> Triple(AuthKind.CAS in kinds, ver, epoch) }
                 .distinctUntilChanged()
-                .collect { (connected, ver) ->
-                    val changed = lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion
+                .collect { (connected, ver, epoch) ->
+                    val change = HomeRefreshPolicy.classifyCasChange(
+                        previousVersion = lastCasVersion,
+                        newVersion = ver,
+                        previousEpoch = lastCasAccountEpoch,
+                        newEpoch = epoch,
+                    )
                     lastCasVersion = ver
-                    if (changed) {
-                        lastAutoRefreshAt = 0L
-                        healingJob?.cancel()
-                        if (connected) {
-                            refreshOverview(silent = state.value.overview.hasAnyData)
-                        } else {
-                            refreshStatus.value = RefreshStatus()
-                        }
+                    lastCasAccountEpoch = epoch
+                    if (change == CasSessionChange.None) return@collect
+
+                    // 退出/换号/重登：先作废旧代次并取消在途刷新，旧 job 的迟到结果与 finally 均无法再写状态。
+                    lastAutoRefreshAt = 0L
+                    healingJob?.cancel()
+                    healingJob = null
+                    refreshJob?.cancel()
+                    refreshJob = null
+                    refreshGeneration += 1L
+                    refreshStatus.value = HomeRefreshStatus()
+                    if (connected) {
+                        val hasCached = state.value.overview.hasAnyData && change != CasSessionChange.AccountChanged
+                        refreshOverview(silent = HomeRefreshPolicy.silentOnRestart(change, hasCached))
                     }
+                    // 教务同步使用独立的协程与版本门闩，不随门户取消/重启而阻塞。
                 }
         }
         viewModelScope.launch {
@@ -283,6 +307,14 @@ class HomeViewModel @Inject constructor(
         val elecConfigured = state.value.electricity?.config?.isConfigured == true
         if ((!casOk && !wanxiaoOk && !elecConfigured) || refreshJob?.isActive == true) return
         if (!silent) healingJob?.cancel()
+        val generation = ++refreshGeneration
+        val casEpoch = authSession.currentCasAccountEpoch()
+        fun isCurrent(): Boolean = HomeRefreshPolicy.canPublish(
+            capturedGeneration = generation,
+            currentGeneration = refreshGeneration,
+            capturedEpoch = casEpoch,
+            currentEpoch = authSession.currentCasAccountEpoch(),
+        )
         refreshJob = viewModelScope.launch {
             if (!silent) {
                 refreshStatus.update {
@@ -291,56 +323,89 @@ class HomeViewModel @Inject constructor(
             }
             try {
                 val wanxiaoJob = if (wanxiaoOk) {
-                    launch { runCatching { wanxiaoCardRepository.refreshCard() } }
+                    launch {
+                        try {
+                            wanxiaoCardRepository.refreshCard()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // 完美校园失败不影响门户/教务刷新；其自身状态由仓库与缓存 Flow 负责。
+                        }
+                    }
                 } else {
                     null
                 }
                 val elecJob = if (elecConfigured) {
-                    launch { runCatching { electricityRepository.refresh() } }
+                    launch {
+                        try {
+                            electricityRepository.refresh()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // 电费失败不影响门户刷新。
+                        }
+                    }
                 } else {
                     null
                 }
                 if (casOk) {
                     val report = portalRepository.refreshOverview()
+                    if (!isCurrent()) return@launch
                     wanxiaoJob?.join()
                     elecJob?.join()
+                    if (!isCurrent()) return@launch
                     val hasData = report.snapshot.hasAnyData ||
                         state.value.overview.hasAnyData ||
                         state.value.wanxiaoCard != null
-                    refreshStatus.value = RefreshStatus(
-                        refreshing = false,
-                        requiresCasLogin = report.requiresLogin,
-                        globalError = if (report.succeededCount == 0 && !hasData && !report.requiresLogin) {
-                            "校园门户暂时无法连接，下拉即可重试"
-                        } else {
-                            null
-                        },
-                    )
-                    if (!silent && report.failures.isNotEmpty() && !report.requiresLogin && authSession.isConnected(AuthKind.CAS)) {
-                        scheduleSilentHeal()
+                    val outcome = HomeRefreshPolicy.outcomeForReport(report, hasData, silent)
+                    refreshStatus.update { current ->
+                        HomeRefreshPolicy.statusAfterReport(current, report, outcome)
+                    }
+                    if (outcome.canHeal && authSession.isConnected(AuthKind.CAS) && isCurrent()) {
+                        scheduleSilentHeal(generation, casEpoch)
                     }
                 } else {
                     wanxiaoJob?.join()
                     elecJob?.join()
-                    refreshStatus.value = RefreshStatus(refreshing = false)
+                    if (!isCurrent()) return@launch
+                    refreshStatus.update {
+                        it.copy(refreshing = false, requiresCasLogin = false, globalError = null)
+                    }
                 }
             } catch (e: CancellationException) {
+                // 仅当仍是同一代次、同一账号的当前请求（例如被外部更新的门户请求取代）时收尾；
+                // 账号切换/退出后的旧 job 过不了 isCurrent，绝不写 refreshing=false 或碰新账号状态。
+                if (isCurrent()) {
+                    refreshStatus.update { it.copy(refreshing = false) }
+                }
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrent()) return@launch
                 val hasData = state.value.overview.hasAnyData || state.value.wanxiaoCard != null
-                refreshStatus.value = RefreshStatus(
-                    refreshing = false,
-                    globalError = if (!hasData && !silent) e.toUserMessage() else null,
-                )
+                refreshStatus.update { current ->
+                    HomeRefreshPolicy.statusAfterThrowable(
+                        current = current,
+                        message = e.toUserMessage(),
+                        hasAnyVisibleData = hasData,
+                        silent = silent,
+                        requiresLogin = e is AppError.ReLoginRequired,
+                    )
+                }
             }
         }
     }
 
-    private fun scheduleSilentHeal() {
+    private fun scheduleSilentHeal(generation: Long, casEpoch: Long) {
         healingJob?.cancel()
         healingJob = viewModelScope.launch {
             delay(SILENT_HEAL_DELAY_MS)
-            if (authSession.isConnected(AuthKind.CAS) && refreshJob?.isActive != true) {
+            val stillCurrent = HomeRefreshPolicy.canPublish(
+                capturedGeneration = generation,
+                currentGeneration = refreshGeneration,
+                capturedEpoch = casEpoch,
+                currentEpoch = authSession.currentCasAccountEpoch(),
+            )
+            if (stillCurrent && authSession.isConnected(AuthKind.CAS) && refreshJob?.isActive != true) {
                 refreshOverview(silent = true)
             }
         }

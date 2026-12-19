@@ -2,16 +2,24 @@ package com.japt.pocket.v2.data.wanxiao
 
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.WebHttp
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,6 +34,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -36,45 +45,81 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+/** 仓库代次已变化（退出/换号/新登录取代旧操作）时抛出的取消异常，调用方不得把旧结果写回状态。 */
+internal class StaleSessionException(
+    message: String = "会话已变更，旧请求结果已丢弃",
+) : CancellationException(message)
+
 /**
  * 完美校园校园卡纯原生仓库（`server.59wanmei.com/YKT_Interface/xyk`）：
  * - 实时读取 `XYK_BASE_INFO`（主钱包余额 + 补助余额 + 卡状态 + 学号/卡号）与 `XYK_TRADE_DETAIL`（近两个月消费与充值流水）；
  * - 支持「短信验证码登录」与「密码登录（AES-256-GCM 本地加密托管）」双方式；
- * - 密码登录时，一旦完美校园 token 失效，后台通过互斥锁静默重登并无缝重试，用户无感。
+ * - 所有写回（token / enabled / connected / 缓存）都绑定 CAS 账号代次 + 本仓库 generation + 手机号，
+ *   网络前后均校验；退出/换号/CAS 变化会先使代次失效并取消在途请求，旧结果一律丢弃。
+ * - 缓存按完美校园手机号哈希隔离，登录新会话先清旧快照，不再用上一份快照回填缺字段。
  */
 @Singleton
 class WanxiaoCardRepository @Inject constructor(
     @WebHttp private val baseHttp: OkHttpClient,
     private val cacheStore: EncryptedCacheStore,
     private val tokenStore: TokenStore,
+    private val authSession: AuthSessionController,
 ) {
-    private data class PendingSms(
-        val phone: String,
-        val sessionId: String,
-        val appKey: String,
-        val createdAtMillis: Long = System.currentTimeMillis(),
-    )
+    private data class SessionLease(
+        val casEpoch: Long,
+        val generation: Long,
+        val account: String,
+    ) {
+        fun cacheTag(): String = accountTagFor(account)
+    }
 
+    private val stateLock = Any()
+    private val stateMutex = Mutex()
     private val authMutex = Mutex()
+    private val smsStore = SmsPendingStore()
+    private val inFlightCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var pendingSms: PendingSms? = null
+    private var generation: Long = 0L
+
+    @Volatile
+    private var knownCasEpoch: Long = authSession.currentCasAccountEpoch()
+
+    private val activeCacheTag = MutableStateFlow(initialActiveTag())
 
     private val _connected = MutableStateFlow(computeHasSession())
     val sessionConnected: StateFlow<Boolean> = _connected.asStateFlow()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSnapshot(): Flow<CachedSnapshot<WanxiaoCardSnapshot>?> =
-        cacheStore.observe(CACHE_KEY, WanxiaoCardSnapshot.serializer())
+        activeCacheTag.flatMapLatest { tag ->
+            if (tag == null) {
+                flowOf(null)
+            } else {
+                cacheStore.observe(cacheKeyForTag(tag), WanxiaoCardSnapshot.serializer())
+            }
+        }
 
-    suspend fun getSnapshot(): WanxiaoCardSnapshot? =
-        cacheStore.get(CACHE_KEY, WanxiaoCardSnapshot.serializer())?.value
+    suspend fun getSnapshot(): WanxiaoCardSnapshot? {
+        reconcileCasEpoch()
+        val tag = activeCacheTag.value ?: return null
+        return cacheStore.get(cacheKeyForTag(tag), WanxiaoCardSnapshot.serializer())?.value
+    }
+
+    /** ViewModel 观察到 CAS 账号代次变化时调用：立即废弃旧会话、取消在途请求并清理旧缓存。 */
+    suspend fun onCasAccountChanged() {
+        reconcileCasEpoch()
+    }
 
     fun hasLoginSession(): Boolean {
+        syncCasEpoch()
         val active = computeHasSession()
         if (_connected.value != active) _connected.value = active
         return active
@@ -89,14 +134,13 @@ class WanxiaoCardRepository @Inject constructor(
         if (cleanPhone.length != 11) {
             throw AppError.Parse("请输入 11 位完美校园手机号")
         }
+        reconcileCasEpoch()
+        val ticket = smsStore.beginRequest()
+        val genAtStart = generation
+        val epochAtStart = authSession.currentCasAccountEpoch()
         val (sessionId, appKey) = exchangeSessionKey()
-        val payload = buildJsonObject {
-            put("action", "registAndLogin")
-            put("deviceId", getOrCreateDeviceId())
-            put("mobile", cleanPhone)
-            put("requestMethod", "cam_iface46/gainMatrixCaptcha.action")
-            put("type", "sms")
-        }.toString()
+        if (!stillCurrent(genAtStart, epochAtStart)) throw StaleSessionException()
+        val payload = buildSmsSendPayload(getOrCreateDeviceId(), cleanPhone)
         val respObj = postEncryptedWanxiao(
             url = URL_SEND_SMS,
             sessionId = sessionId,
@@ -109,7 +153,16 @@ class WanxiaoCardRepository @Inject constructor(
         if (!ok) {
             throw AppError.Parse(msg.ifBlank { "完美校园验证码发送失败，请稍后重试" })
         }
-        pendingSms = PendingSms(phone = cleanPhone, sessionId = sessionId, appKey = appKey)
+        val accepted: Boolean
+        val stale: Boolean
+        synchronized(stateLock) {
+            stale = generation != genAtStart || knownCasEpoch != epochAtStart ||
+                authSession.currentCasAccountEpoch() != epochAtStart
+            accepted = !stale && smsStore.commit(ticket, cleanPhone, sessionId, appKey)
+        }
+        if (stale) throw StaleSessionException()
+        // accepted=false 且非 stale：本请求先发起但被更新的发送请求取代，不得覆盖新 pending；
+        // 仍返回发送结果文案供 UI 使用，但后续登录只会使用较新的 pending。
         msg.ifBlank { "短信验证码已发送，请注意查收" }
     }
 
@@ -119,28 +172,11 @@ class WanxiaoCardRepository @Inject constructor(
         if (cleanPhone.length != 11 || cleanCode.length < 4) {
             throw AppError.Parse("请输入 11 位手机号与短信验证码")
         }
-        val pending = pendingSms
-        if (pending == null ||
-            pending.phone != cleanPhone ||
-            System.currentTimeMillis() - pending.createdAtMillis > 10 * 60_000L
-        ) {
-            throw AppError.Parse("请先点击「获取验证码」后再登录")
-        }
-        val loginArgsJson = buildJsonObject {
-            put("appCode", "M002")
-            put("deviceId", getOrCreateDeviceId())
-            put("netWork", "wifi")
-            put("qudao", "guanwang")
-            put("requestMethod", "cam_iface46/registerUsersByTelAndLoginNew.action")
-            put("shebeixinghao", "raphael")
-            put("sms", cleanCode)
-            put("systemType", "android")
-            put("telephoneInfo", "14")
-            put("telephoneModel", "23116PN5BC")
-            put("mobile", cleanPhone)
-            put("type", "2")
-            put("wanxiaoVersion", WANXIAO_VERSION)
-        }.toString()
+        reconcileCasEpoch()
+        val pending = smsStore.usable(cleanPhone)
+            ?: throw AppError.Parse("请先点击「获取验证码」后再登录")
+        val (casEpoch, gen) = beginExplicitLogin()
+        val loginArgsJson = buildSmsLoginPayload(getOrCreateDeviceId(), cleanPhone, cleanCode)
         val loginObj = postEncryptedWanxiao(
             url = URL_SMS_LOGIN,
             sessionId = pending.sessionId,
@@ -153,15 +189,18 @@ class WanxiaoCardRepository @Inject constructor(
         if (!ok) {
             throw AppError.Parse(msg.ifBlank { "短信验证码错误或已失效，请重新核对" })
         }
-        pendingSms = null
-        val prevPhone = tokenStore.getSecret(SEC_WANXIAO_PHONE)
-        tokenStore.putSecret(SEC_WANXIAO_TOKEN, pending.sessionId)
-        tokenStore.putSecret(SEC_WANXIAO_PHONE, cleanPhone)
-        tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, "1")
-        if (prevPhone != null && prevPhone != cleanPhone) {
-            tokenStore.putSecret(SEC_WANXIAO_PASSWORD, null)
+        val committed = commitNewSession(
+            casEpoch = casEpoch,
+            generationAtStart = gen,
+            cleanPhone = cleanPhone,
+            token = pending.sessionId,
+            passwordToStore = null,
+            overridePassword = false,
+            clearPasswordIfPhoneChanged = true,
+        )
+        if (!committed) {
+            throw AppError.Business("登录会话已被新的操作取代，请重试")
         }
-        _connected.value = true
         refreshCard()
     }
 
@@ -174,76 +213,92 @@ class WanxiaoCardRepository @Inject constructor(
         if (cleanPhone.length != 11 || password.isBlank()) {
             throw AppError.Parse("请输入 11 位完美校园手机号和密码")
         }
+        reconcileCasEpoch()
+        val (casEpoch, gen) = beginExplicitLogin()
         val sessionId = authenticateByPassword(cleanPhone, password)
-        tokenStore.putSecret(SEC_WANXIAO_TOKEN, sessionId)
-        tokenStore.putSecret(SEC_WANXIAO_PHONE, cleanPhone)
-        tokenStore.putSecret(SEC_WANXIAO_PASSWORD, if (saveForAutoRenew) password else null)
-        tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, "1")
-        _connected.value = true
+        val committed = commitNewSession(
+            casEpoch = casEpoch,
+            generationAtStart = gen,
+            cleanPhone = cleanPhone,
+            token = sessionId,
+            passwordToStore = if (saveForAutoRenew) password else null,
+            overridePassword = true,
+            clearPasswordIfPhoneChanged = false,
+        )
+        if (!committed) {
+            throw AppError.Business("登录会话已被新的操作取代，请重试")
+        }
         refreshCard()
     }
 
     suspend fun logout() {
-        pendingSms = null
-        tokenStore.putSecret(SEC_WANXIAO_TOKEN, null)
-        tokenStore.putSecret(SEC_WANXIAO_PASSWORD, null)
-        tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, null)
-        _connected.value = false
-        cacheStore.clearKey(CACHE_KEY)
+        var tags: Set<String> = emptySet()
+        synchronized(stateLock) {
+            generation += 1L
+            smsStore.clear()
+            tags = collectAndClearSessionLocked()
+            cancelCallsLocked()
+        }
+        stateMutex.withLock {
+            clearCachesForTags(tags)
+        }
     }
 
     /**
      * 刷新完美校园实时校园卡余额与近两个月交易流水：
      * 若当前 token 失效且本地加密托管了完美校园密码，会自动静默重登并无感重试一次。
+     * 静默重登仅在 CAS 代次、仓库 generation 与账号均未变化时提交结果。
      */
     suspend fun refreshCard(): WanxiaoCardSnapshot = withContext(Dispatchers.IO) {
+        reconcileCasEpoch()
+        val lease = synchronized(stateLock) { newLeaseLocked() }
+            ?: throw AppError.ReLoginRequired("请先绑定完美校园账号以同步校园卡实时余额")
+        if (!lease.isValid()) throw StaleSessionException()
         var token = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim().orEmpty()
         if (token.isBlank()) {
-            token = trySilentReLogin()
-                ?: throw AppError.ReLoginRequired("请先绑定完美校园账号以同步校园卡实时余额")
+            token = trySilentReLogin(lease) ?: run {
+                if (!lease.isValid()) throw StaleSessionException()
+                throw AppError.ReLoginRequired("请先绑定完美校园账号以同步校园卡实时余额")
+            }
         }
-
         try {
-            fetchAndPersist(token)
+            fetchAndPersist(token, lease)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AppError.ReLoginRequired) {
-            val fresh = trySilentReLogin() ?: throw e
-            fetchAndPersist(fresh)
+            if (!lease.isValid()) throw StaleSessionException()
+            val fresh = trySilentReLogin(lease) ?: run {
+                if (!lease.isValid()) throw StaleSessionException()
+                throw e
+            }
+            fetchAndPersist(fresh, lease)
         }
     }
 
-    private suspend fun trySilentReLogin(): String? = authMutex.withLock {
+    private suspend fun trySilentReLogin(lease: SessionLease): String? = authMutex.withLock {
         val phone = tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim().orEmpty()
         val password = tokenStore.getSecret(SEC_WANXIAO_PASSWORD).orEmpty()
-        if (phone.length != 11 || password.isBlank()) return@withLock null
-        return@withLock runCatching {
-            val fresh = authenticateByPassword(phone, password)
-            tokenStore.putSecret(SEC_WANXIAO_TOKEN, fresh)
-            tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, "1")
-            _connected.value = true
-            fresh
-        }.getOrNull()
+        if (phone.length != 11 || password.isBlank() || phone != lease.account) return@withLock null
+        if (!lease.isValid()) return@withLock null
+        val fresh = runCatching { authenticateByPassword(phone, password) }.getOrNull()
+            ?: return@withLock null
+        val committed = synchronized(stateLock) {
+            if (!lease.isValid()) {
+                false
+            } else {
+                tokenStore.putSecret(SEC_WANXIAO_TOKEN, fresh)
+                tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, "1")
+                _connected.value = true
+                true
+            }
+        }
+        if (committed) fresh else null
     }
 
     private fun authenticateByPassword(cleanPhone: String, password: String): String {
         val (sessionId, appKey) = exchangeSessionKey()
         val pwList = WanxiaoCrypto.encryptPasswordChars(password, appKey)
-        val loginArgsJson = buildJsonObject {
-            put("appCode", "M002")
-            put("deviceId", getOrCreateDeviceId())
-            put("netWork", "wifi")
-            put("password", buildJsonArray { pwList.forEach { add(JsonPrimitive(it)) } })
-            put("qudao", "guanwang")
-            put("requestMethod", "cam_iface46/loginnew.action")
-            put("shebeixinghao", "raphael")
-            put("systemType", "android")
-            put("telephoneInfo", "14")
-            put("telephoneModel", "23116PN5BC")
-            put("type", "1")
-            put("userName", cleanPhone)
-            put("wanxiaoVersion", WANXIAO_VERSION)
-        }.toString()
+        val loginArgsJson = buildPasswordLoginPayload(getOrCreateDeviceId(), cleanPhone, pwList)
         val loginObj = postEncryptedWanxiao(
             url = URL_LOGIN,
             sessionId = sessionId,
@@ -263,47 +318,72 @@ class WanxiaoCardRepository @Inject constructor(
         return sessionId
     }
 
-    private suspend fun fetchAndPersist(token: String): WanxiaoCardSnapshot {
+    private suspend fun fetchAndPersist(token: String, lease: SessionLease): WanxiaoCardSnapshot {
+        if (!lease.isValid()) throw StaleSessionException()
         val diag = mutableListOf<String>()
-        val prev = getSnapshot()
 
+        // WX_BASE_INFO 仅提供学校/姓名等补充信息；它失败不阻断余额查询，但绝不拿旧账号缓存补齐。
         val wxInfo = runCatching {
+            if (!lease.isValid()) throw StaleSessionException()
             val raw = postXyk(token, "WX_BASE_INFO", "{}")
+            if (!lease.isValid()) throw StaleSessionException()
             parseWxBaseInfo(raw)
         }.onFailure { e ->
             if (e is CancellationException) throw e
             diag += "WX_BASE_INFO：${e.message?.take(60) ?: "跳过"}"
         }.getOrNull()
 
+        if (!lease.isValid()) throw StaleSessionException()
         val baseRaw = postXyk(token, "XYK_BASE_INFO", "{}")
+        if (!lease.isValid()) throw StaleSessionException()
         if (isAuthExpiredResponse(baseRaw)) {
             throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
         }
         val baseInfo = parseXykBaseInfo(baseRaw)
         diag += "XYK_BASE_INFO：总余额 ¥${"%.2f".format(baseInfo.totalBalance)}（主钱包 ¥${"%.2f".format(baseInfo.mainFare)} + 补助 ¥${"%.2f".format(baseInfo.subsidyFare)}，状态 ${baseInfo.cardStatus}）"
 
-        val trades = fetchRecentTrades(token, diag)
-        val phone = savedPhoneHint()
+        val trades = fetchRecentTrades(token, diag, lease)
+        if (!lease.isValid()) throw StaleSessionException()
+        val phone = lease.account
         val snap = WanxiaoCardSnapshot(
             totalBalance = baseInfo.totalBalance,
             mainFare = baseInfo.mainFare,
             subsidyFare = baseInfo.subsidyFare,
             cardStatus = baseInfo.cardStatus,
-            cardNo = baseInfo.cardNo.ifBlank { prev?.cardNo.orEmpty() },
-            studentId = baseInfo.studentId.ifBlank { wxInfo?.studentId.orEmpty() }.ifBlank { prev?.studentId.orEmpty() },
-            userName = baseInfo.userName.ifBlank { wxInfo?.userName.orEmpty() }.ifBlank { prev?.userName.orEmpty() },
-            schoolName = wxInfo?.schoolName.orEmpty().ifBlank { prev?.schoolName.orEmpty() },
-            validUntil = baseInfo.validUntil.ifBlank { prev?.validUntil.orEmpty() },
+            cardNo = baseInfo.cardNo,
+            studentId = baseInfo.studentId.ifBlank { wxInfo?.studentId.orEmpty() },
+            userName = baseInfo.userName.ifBlank { wxInfo?.userName.orEmpty() },
+            schoolName = wxInfo?.schoolName.orEmpty(),
+            validUntil = baseInfo.validUntil,
             phoneMasked = maskPhone(phone),
             autoRenewEnabled = hasSavedPassword(),
-            transactions = trades.ifEmpty { prev?.transactions.orEmpty() },
+            transactions = trades,
             diagnostic = diag.joinToString("\n"),
         )
-        cacheStore.put(CACHE_KEY, null, snap, WanxiaoCardSnapshot.serializer())
+        val tag = lease.cacheTag()
+        stateMutex.withLock {
+            if (!lease.isValid()) throw StaleSessionException()
+            val previousPersistedTag = tokenStore.getSecret(SEC_WANXIAO_CACHE_TAG)
+                ?.takeIf { it.isNotBlank() && it != tag }
+            cacheStore.put(cacheKeyForTag(tag), AuthKind.CAS, snap, WanxiaoCardSnapshot.serializer())
+            if (!lease.isValid()) {
+                // 落盘期间发生退出/换号：立刻撤销刚写入的旧结果；随后抛出取消，调用方不得更新 UI。
+                runCatching { cacheStore.clearKey(cacheKeyForTag(tag)) }
+                throw StaleSessionException()
+            }
+            tokenStore.putSecret(SEC_WANXIAO_CACHE_TAG, tag)
+            if (previousPersistedTag != null) {
+                runCatching { cacheStore.clearKey(cacheKeyForTag(previousPersistedTag)) }
+            }
+        }
         return snap
     }
 
-    private fun fetchRecentTrades(token: String, diag: MutableList<String>): List<WanxiaoCardTransaction> {
+    private fun fetchRecentTrades(
+        token: String,
+        diag: MutableList<String>,
+        lease: SessionLease,
+    ): List<WanxiaoCardTransaction> {
         val fmt = DateTimeFormatter.ISO_LOCAL_DATE
         val today = LocalDate.now()
         val curYm = YearMonth.from(today)
@@ -314,21 +394,21 @@ class WanxiaoCardRepository @Inject constructor(
         )
         val collected = mutableListOf<WanxiaoCardTransaction>()
         for ((begin, end) in ranges) {
-            runCatching {
-                val param = buildJsonObject {
-                    put("beginDate", begin)
-                    put("endDate", end)
-                    put("beginIndex", 0)
-                    put("count", 30)
-                }.toString()
-                val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
-                val items = parseTradeDetail(raw)
-                collected += items
-                diag += "XYK_TRADE_DETAIL($begin~$end)：${items.size} 笔"
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
-                diag += "XYK_TRADE_DETAIL($begin~$end)：${e.message?.take(50) ?: "暂无"}"
+            if (!lease.isValid()) throw StaleSessionException()
+            val param = buildJsonObject {
+                put("beginDate", begin)
+                put("endDate", end)
+                put("beginIndex", 0)
+                put("count", 30)
+            }.toString()
+            val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
+            if (!lease.isValid()) throw StaleSessionException()
+            if (isAuthExpiredResponse(raw)) {
+                throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
             }
+            val items = parseTradeDetail(raw)
+            collected += items
+            diag += "XYK_TRADE_DETAIL($begin~$end)：${items.size} 笔"
         }
         return collected
             .distinctBy { it.id }
@@ -355,8 +435,10 @@ class WanxiaoCardRepository @Inject constructor(
                 .header("X-Requested-With", "com.newcapec.mobile.ncp")
                 .post(form)
                 .build()
+            val call = baseHttp.newCall(req)
+            inFlightCalls.add(call)
             try {
-                baseHttp.newCall(req).execute().use { resp ->
+                call.execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         throw AppError.Server(resp.code, "完美校园 $method 请求失败（HTTP ${resp.code}）")
@@ -365,6 +447,9 @@ class WanxiaoCardRepository @Inject constructor(
                 }
             } catch (e: IOException) {
                 lastErr = e
+                if (call.isCanceled()) break
+            } finally {
+                inFlightCalls.remove(call)
             }
         }
         throw AppError.Network("无法连接完美校园校园卡服务：${lastErr?.message ?: "网络异常"}", lastErr)
@@ -415,14 +500,176 @@ class WanxiaoCardRepository @Inject constructor(
             ?: throw AppError.Parse("$errPrefix：返回非 JSON 格式")
     }
 
-    private fun executeText(req: Request, errPrefix: String): String = try {
-        baseHttp.newCall(req).execute().use { r ->
-            val text = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw AppError.Server(r.code, "$errPrefix（HTTP ${r.code}）")
-            text
+    private fun executeText(req: Request, errPrefix: String): String {
+        val call = baseHttp.newCall(req)
+        inFlightCalls.add(call)
+        try {
+            call.execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) throw AppError.Server(r.code, "$errPrefix（HTTP ${r.code}）")
+                return text
+            }
+        } catch (e: IOException) {
+            throw AppError.Network("$errPrefix：${e.message ?: e.javaClass.simpleName}", e)
+        } finally {
+            inFlightCalls.remove(call)
         }
-    } catch (e: IOException) {
-        throw AppError.Network("$errPrefix：${e.message ?: e.javaClass.simpleName}", e)
+    }
+
+    private suspend fun beginExplicitLogin(): Pair<Long, Long> {
+        reconcileCasEpoch()
+        val epoch = authSession.currentCasAccountEpoch()
+        val gen: Long
+        val oldCalls: List<Call>
+        val oldTags: Set<String>?
+        synchronized(stateLock) {
+            oldTags = casEpochResetLocked(epoch)
+            generation += 1L
+            gen = generation
+            oldCalls = inFlightCalls.toList()
+            inFlightCalls.clear()
+        }
+        oldCalls.forEach { runCatching { it.cancel() } }
+        if (oldTags != null) {
+            stateMutex.withLock { clearCachesForTags(oldTags!!) }
+        }
+        return epoch to gen
+    }
+
+    private suspend fun commitNewSession(
+        casEpoch: Long,
+        generationAtStart: Long,
+        cleanPhone: String,
+        token: String,
+        passwordToStore: String?,
+        overridePassword: Boolean,
+        clearPasswordIfPhoneChanged: Boolean,
+    ): Boolean {
+        var committed = false
+        val tags = linkedSetOf<String>()
+        stateMutex.withLock {
+            synchronized(stateLock) {
+                val currentEpoch = authSession.currentCasAccountEpoch()
+                if (generationAtStart != generation || casEpoch != knownCasEpoch || currentEpoch != casEpoch) {
+                    return@synchronized
+                }
+                val prevPhone = tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim()
+                val newTag = accountTagFor(cleanPhone)
+                activeCacheTag.value?.let { tags += it }
+                tokenStore.getSecret(SEC_WANXIAO_CACHE_TAG)?.takeIf { it.isNotBlank() }?.let { tags += it }
+                // 新会话不复用同一账号上一次登录留下的快照。
+                tags += newTag
+                smsStore.clear()
+                tokenStore.putSecret(SEC_WANXIAO_TOKEN, token)
+                tokenStore.putSecret(SEC_WANXIAO_PHONE, cleanPhone)
+                when {
+                    overridePassword -> tokenStore.putSecret(SEC_WANXIAO_PASSWORD, passwordToStore)
+                    clearPasswordIfPhoneChanged && prevPhone != null && prevPhone != cleanPhone ->
+                        tokenStore.putSecret(SEC_WANXIAO_PASSWORD, null)
+                }
+                tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, "1")
+                tokenStore.putSecret(SEC_WANXIAO_CACHE_TAG, newTag)
+                activeCacheTag.value = newTag
+                _connected.value = true
+                committed = true
+            }
+            if (committed) {
+                clearCachesForTags(tags)
+            }
+        }
+        return committed
+    }
+
+    /** 使当前会话凭据、内存连接态、缓存归属失效；调用方持有 [stateLock] 并负责随后取消请求/清缓存。 */
+    private fun collectAndClearSessionLocked(): Set<String> {
+        val tags = linkedSetOf<String>()
+        activeCacheTag.value?.let { tags += it }
+        tokenStore.getSecret(SEC_WANXIAO_CACHE_TAG)?.takeIf { it.isNotBlank() }?.let { tags += it }
+        activeCacheTag.value = null
+        tokenStore.putSecret(SEC_WANXIAO_TOKEN, null)
+        tokenStore.putSecret(SEC_WANXIAO_PASSWORD, null)
+        tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, null)
+        tokenStore.putSecret(SEC_WANXIAO_PHONE, null)
+        tokenStore.putSecret(SEC_WANXIAO_CACHE_TAG, null)
+        _connected.value = false
+        return tags
+    }
+
+    /**
+     * 检测 CAS 账号代次变化；若变化则推进仓库 generation、清空本仓库凭据、连接态与 pending 验证码。
+     * 返回需要清理的缓存 tag 集合；未变化返回 null。调用方持有 [stateLock]。
+     */
+    private fun casEpochResetLocked(nowEpoch: Long): Set<String>? {
+        if (nowEpoch == knownCasEpoch) return null
+        knownCasEpoch = nowEpoch
+        generation += 1L
+        smsStore.clear()
+        val tags = collectAndClearSessionLocked()
+        cancelCallsLocked()
+        return tags
+    }
+
+    private fun cancelCallsLocked() {
+        val calls = inFlightCalls.toList()
+        inFlightCalls.clear()
+        calls.forEach { runCatching { it.cancel() } }
+    }
+
+    /** 非挂起入口（observe/hasLoginSession）使用：检测到代次变化后异步清理旧缓存。 */
+    private fun syncCasEpoch(): Boolean {
+        val now = authSession.currentCasAccountEpoch()
+        if (now == knownCasEpoch) return false
+        val tags = synchronized(stateLock) { casEpochResetLocked(now) } ?: return false
+        cleanupScope.launch {
+            stateMutex.withLock { clearCachesForTags(tags) }
+        }
+        return true
+    }
+
+    private suspend fun reconcileCasEpoch(): Boolean {
+        val now = authSession.currentCasAccountEpoch()
+        if (now == knownCasEpoch) return false
+        val tags = synchronized(stateLock) { casEpochResetLocked(now) } ?: return false
+        stateMutex.withLock { clearCachesForTags(tags) }
+        return true
+    }
+
+    private suspend fun clearCachesForTags(tags: Set<String>) {
+        runCatching { cacheStore.clearKey(CACHE_KEY) }
+        tags.forEach { tag ->
+            if (tag.isNotBlank()) runCatching { cacheStore.clearKey(cacheKeyForTag(tag)) }
+        }
+    }
+
+    private fun stillCurrent(genAtStart: Long, epochAtStart: Long): Boolean =
+        generation == genAtStart &&
+            knownCasEpoch == epochAtStart &&
+            authSession.currentCasAccountEpoch() == epochAtStart
+
+    private fun newLeaseLocked(): SessionLease? {
+        val enabled = tokenStore.getSecret(SEC_WANXIAO_CARD_ENABLED) == "1"
+        val phone = tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim().orEmpty()
+        if (!enabled || phone.isBlank()) return null
+        return SessionLease(casEpoch = knownCasEpoch, generation = generation, account = phone)
+    }
+
+    private fun SessionLease.isValid(): Boolean {
+        if (generation != this@WanxiaoCardRepository.generation) return false
+        if (casEpoch != knownCasEpoch) return false
+        if (authSession.currentCasAccountEpoch() != casEpoch) return false
+        if (tokenStore.getSecret(SEC_WANXIAO_CARD_ENABLED) != "1") return false
+        if (tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim() != account) return false
+        return true
+    }
+
+    private fun initialActiveTag(): String? {
+        val enabled = tokenStore.getSecret(SEC_WANXIAO_CARD_ENABLED) == "1"
+        if (!enabled) return null
+        val phone = tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim().orEmpty()
+        if (phone.isBlank()) return null
+        val hasToken = !tokenStore.getSecret(SEC_WANXIAO_TOKEN).isNullOrBlank()
+        val hasCred = !tokenStore.getSecret(SEC_WANXIAO_PASSWORD).isNullOrBlank()
+        return if (hasToken || hasCred) accountTagFor(phone) else null
     }
 
     private fun computeHasSession(): Boolean {
@@ -448,17 +695,74 @@ class WanxiaoCardRepository @Inject constructor(
         const val SEC_WANXIAO_PASSWORD = "wanxiao_password"
         const val SEC_WANXIAO_DEVICE_ID = "wanxiao_device_id"
         const val SEC_WANXIAO_CARD_ENABLED = "wanxiao_card_enabled"
+        private const val SEC_WANXIAO_CACHE_TAG = "wanxiao_card_cache_tag"
+
+        /** 账号 -> 缓存 key 的稳定哈希 tag，避免手机号明文出现在缓存键中，同时保证账号间严格隔离。 */
+        internal fun accountTagFor(phone: String): String =
+            WanxiaoCrypto.sha256Hex("wanxiao-card:${phone.trim()}").take(24)
+
+        internal fun cacheKeyForTag(tag: String): String = "${CACHE_KEY}_$tag"
 
         private const val WANXIAO_VERSION = 10583101
         private const val WANXIAO_APP_UA = "Dalvik/2.1.0 (Linux; U; Android 14; Mobile)"
         private const val WANXIAO_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/127.0.0.0 Mobile Safari/537.36 Wanxiao/5.8.6"
-        private const val URL_EXCHANGE_KEY = "https://app.17wanxiao.com/campus/cam_iface46/exchangeSecretkey.action"
-        private const val URL_LOGIN = "https://app.17wanxiao.com/campus/cam_iface46/loginnew.action"
-        private const val URL_SEND_SMS = "https://app.17wanxiao.com/campus/cam_iface46/gainMatrixCaptcha.action"
-        private const val URL_SMS_LOGIN = "https://app.17wanxiao.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"
+        // 密钥协商由 server.17wanxiao.com 签发；登录/短信必须走官方 app.59wanmei.com。
+        // 实测 server.17wanxiao.com 的短信接口连未注册手机号也返回 HTTP 200 + result_=true，
+        // 属于旧网关假成功，不会真的下发短信。app.59wanmei.com 才会返回真实的业务错误/受理结果。
+        internal const val URL_EXCHANGE_KEY = "https://server.17wanxiao.com/campus/cam_iface46/exchangeSecretkey.action"
+        internal const val URL_LOGIN = "https://app.59wanmei.com/campus/cam_iface46/loginnew.action"
+        internal const val URL_SEND_SMS = "https://app.59wanmei.com/campus/cam_iface46/gainMatrixCaptcha543.action"
+        internal const val URL_SMS_LOGIN = "https://app.59wanmei.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"
         private const val URL_XYK_59WANMEI = "https://server.59wanmei.com/YKT_Interface/xyk"
         private const val URL_XYK_17WANXIAO = "https://server.17wanxiao.com/YKT_Interface/xyk"
+
+        /**
+         * 官方 App 当前使用的验证码请求体；旧 gainMatrixCaptcha.action 和旧网关都可能
+         * 返回 HTTP 200 + 假成功，因此不能只以 HTTP 状态判断是否已发出验证码。
+         */
+        internal fun buildSmsSendPayload(deviceId: String, phone: String): String = buildJsonObject {
+            put("action", "registAndLogin")
+            put("confirm", false)
+            put("deviceId", deviceId)
+            put("mobile", phone)
+            put("requestMethod", "cam_iface46/gainMatrixCaptcha543.action")
+            put("type", "sms")
+        }.toString()
+
+        /** 短信登录沿用与新短信接口相同的设备/渠道标识；短信登录请求不携带密码登录专用的 type 字段。 */
+        internal fun buildSmsLoginPayload(deviceId: String, phone: String, code: String): String = buildJsonObject {
+            put("appCode", "M002")
+            put("deviceId", deviceId)
+            put("netWork", "wifi")
+            put("qudao", "tencent")
+            put("requestMethod", "cam_iface46/registerUsersByTelAndLoginNew.action")
+            put("shebeixinghao", "LGE-AN10")
+            put("sms", code)
+            put("systemType", "android")
+            put("telephoneInfo", "12")
+            put("telephoneModel", "LGE-AN10")
+            put("mobile", phone)
+            put("wanxiaoVersion", WANXIAO_VERSION)
+        }.toString()
+
+        internal fun buildPasswordLoginPayload(deviceId: String, phone: String, encryptedChars: List<String>): String =
+            buildJsonObject {
+                put("appCode", "M002")
+                put("deviceId", deviceId)
+                put("netWork", "wifi")
+                put("password", buildJsonArray { encryptedChars.forEach { add(JsonPrimitive(it)) } })
+                put("qudao", "tencent")
+                put("requestMethod", "cam_iface46/loginnew.action")
+                put("shebeixinghao", "LGE-AN10")
+                put("systemType", "android")
+                put("telephoneInfo", "12")
+                put("telephoneModel", "LGE-AN10")
+                put("type", "1")
+                put("userName", phone)
+                put("wanxiaoVersion", WANXIAO_VERSION)
+                put("yunyingshang", "07")
+            }.toString()
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -532,6 +836,9 @@ class WanxiaoCardRepository @Inject constructor(
                 ?: data.dbl("subsidyfare")
                 ?: data.dbl("subsidy")
                 ?: 0.0
+            if (!main.isFinite() || !subsidy.isFinite()) {
+                throw AppError.Parse("完美校园校园卡余额数值异常")
+            }
             val total = round2(main + subsidy)
             return ParsedXykBase(
                 totalBalance = total,
@@ -546,17 +853,29 @@ class WanxiaoCardRepository @Inject constructor(
         }
 
         internal fun parseTradeDetail(raw: String): List<WanxiaoCardTransaction> {
-            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
+            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                ?: throw AppError.Parse("完美校园交易流水响应格式异常")
+            val outerCode = root.int("code_")
+            if (outerCode != null && outerCode != 0) {
+                throw AppError.Parse(
+                    root.str("message_").orEmpty().ifBlank { "校园卡交易流水查询失败（code=$outerCode）" },
+                )
+            }
             val body = unwrapBodyObject(root) ?: root
             val innerRes = body.int("_result")
-            if (innerRes != null && innerRes != 1) return emptyList()
+            if (innerRes != null && innerRes != 1) {
+                throw AppError.Parse(
+                    body.str("_message") ?: body.str("message") ?: "校园卡交易流水查询失败",
+                )
+            }
             val arr = (body["data"] as? JsonArray) ?: (body["list"] as? JsonArray) ?: return emptyList()
 
             return arr.mapIndexedNotNull { idx, el ->
                 val obj = el as? JsonObject ?: return@mapIndexedNotNull null
                 val rawAmt = obj.str("opfare") ?: obj.str("amount") ?: return@mapIndexedNotNull null
                 val cleanAmt = rawAmt.replace("+", "").replace("-", "").replace(",", "").trim()
-                val numeric = cleanAmt.toDoubleOrNull()?.let { abs(it) } ?: return@mapIndexedNotNull null
+                val numeric = cleanAmt.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { abs(it) }
+                    ?: return@mapIndexedNotNull null
                 val explicitFlag = obj.int("flag")
                 val accDesc = obj.str("accdscrp").orEmpty().trim()
                 val desc = obj.str("description").orEmpty().trim()
@@ -588,7 +907,7 @@ class WanxiaoCardRepository @Inject constructor(
                     timeText = timeText,
                     amountYuan = round2(numeric),
                     isIncome = isIncome,
-                    balanceAfterYuan = oddFare?.let { round2(it) },
+                    balanceAfterYuan = oddFare?.takeIf { it.isFinite() }?.let { round2(it) },
                     cardTypeText = cardType,
                 )
             }
@@ -621,8 +940,12 @@ class WanxiaoCardRepository @Inject constructor(
             }
         }
 
-        private fun isWanxiaoResultOk(obj: JsonObject): Boolean =
+        internal fun isWanxiaoResultOk(obj: JsonObject): Boolean =
             (obj["result_"] as? JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
+
+        /** 业务结果判定：仅显式 result_=true 才算成功，失败返回服务端文案或默认错误。 */
+        internal fun wanxiaoFailureMessage(obj: JsonObject, fallback: String): String? =
+            if (isWanxiaoResultOk(obj)) null else obj.str("message_").orEmpty().ifBlank { fallback }
 
         private fun round2(v: Double): Double = (v * 100.0).roundToLong() / 100.0
 

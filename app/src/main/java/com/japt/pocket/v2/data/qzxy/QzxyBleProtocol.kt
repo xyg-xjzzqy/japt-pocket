@@ -16,7 +16,6 @@ import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -243,17 +242,27 @@ class QzxyBleController(private val context: Context) {
 
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
-    private val incoming = Channel<Pair<Int, ByteArray>>(Channel.UNLIMITED)
+    private val replyGate = QzxyBleReplyGate()
     private val rxBuf = ByteArrayOutputStream()
     private var notifySignal: CompletableDeferred<Boolean>? = null
     private var writeSignal: CompletableDeferred<Boolean>? = null
     @Volatile private var ready = false
     @Volatile private var sawNoService = false
+    @Volatile private var connectedMacPlain: String? = null
+
+    val isReady: Boolean get() = ready
+
+    suspend fun ensureConnected(mac: String, timeoutMs: Long = 15_000L): BleConnectOutcome {
+        val plain = QzxyCrypto.normalizeMacPlain(mac)
+        if (ready && plain != null && connectedMacPlain == plain) return BleConnectOutcome.Ready
+        return connect(mac, timeoutMs)
+    }
 
     suspend fun connect(mac: String, timeoutMs: Long = 15_000L): BleConnectOutcome {
         val a = adapter ?: return BleConnectOutcome.Failed("本机无蓝牙适配器")
         if (!a.isEnabled) return BleConnectOutcome.Failed("蓝牙未开启")
-        val colon = QzxyCrypto.normalizeMacColon(mac) ?: return BleConnectOutcome.Failed("设备 MAC 无效")
+        val plain = QzxyCrypto.normalizeMacPlain(mac) ?: return BleConnectOutcome.Failed("设备 MAC 无效")
+        val colon = QzxyCrypto.normalizeMacColon(plain) ?: return BleConnectOutcome.Failed("设备 MAC 无效")
         val device = runCatching { a.getRemoteDevice(colon) }.getOrNull()
             ?: return BleConnectOutcome.Failed("无法定位蓝牙设备")
 
@@ -267,7 +276,10 @@ class QzxyBleController(private val context: Context) {
             withTimeout(timeoutMs) {
                 gatt = device.connectGatt(context, false, callback)
                 when {
-                    signal.await() -> BleConnectOutcome.Ready
+                    signal.await() -> {
+                        connectedMacPlain = plain
+                        BleConnectOutcome.Ready
+                    }
                     sawNoService -> BleConnectOutcome.NoWaterService
                     else -> BleConnectOutcome.Failed("蓝牙连接中断")
                 }
@@ -284,6 +296,8 @@ class QzxyBleController(private val context: Context) {
 
     fun disconnect() {
         ready = false
+        connectedMacPlain = null
+        replyGate.reset()
         runCatching { gatt?.disconnect() }
         runCatching { gatt?.close() }
         gatt = null
@@ -325,18 +339,23 @@ class QzxyBleController(private val context: Context) {
         timeoutMs: Long,
     ): ByteArray? {
         if (!ready) return null
-        while (incoming.tryReceive().isSuccess) Unit
-        if (!writeWire(QzxyBleFrame.cmdToWire(cmd, data))) return null
+        val generation = replyGate.beginOperation()
         return try {
+            if (!writeWire(QzxyBleFrame.cmdToWire(cmd, data))) return null
+            // 写帧期间收到的帧不可能是本次请求的应答（无请求序号），必须丢弃旧 ACK。
+            if (!replyGate.markWriteComplete(generation)) return null
             withTimeout(timeoutMs) {
                 while (true) {
-                    val (got, payload) = incoming.receive()
-                    if (got == replyCmd) return@withTimeout payload
+                    replyGate.poll(generation, replyCmd)?.let { return@withTimeout it }
+                    if (!replyGate.isActive(generation)) return@withTimeout null
+                    delay(5L)
                 }
                 @Suppress("UNREACHABLE_CODE") null
             }
         } catch (_: TimeoutCancellationException) {
             null
+        } finally {
+            replyGate.endOperation(generation)
         }
     }
 
@@ -386,6 +405,8 @@ class QzxyBleController(private val context: Context) {
                 BluetoothProfile.STATE_CONNECTED -> runCatching { g.discoverServices() }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     ready = false
+                    connectedMacPlain = null
+                    replyGate.reset()
                     notifySignal?.takeIf { !it.isCompleted }?.complete(false)
                 }
             }
@@ -466,7 +487,7 @@ class QzxyBleController(private val context: Context) {
             val parsed = QzxyBleFrame.parseWire(raw) ?: return@forEach
             val cmd = QzxyBleFrame.cmdOf(parsed)
             val payload = QzxyBleFrame.payloadOf(parsed) ?: ByteArray(0)
-            incoming.trySend(cmd to payload)
+            replyGate.offer(cmd, payload)
         }
     }
 }

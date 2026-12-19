@@ -14,8 +14,11 @@ import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.portal.PortalClient
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.auth.appendCasTicket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -37,19 +40,75 @@ class LibClient @Inject constructor(
     private val cacheStore: EncryptedCacheStore,
 ) {
     @Volatile private var sessionReady = false
+    // syncedCasVersion 绑定的是“账号代次”，静默续签同一账号不会使业务结果失效；
+    // syncedSessionVersion 单独跟踪底层 SSO/Cookie 会话，用于决定何时重建图书馆会话。
     @Volatile private var syncedCasVersion = -1L
+    @Volatile private var syncedSessionVersion = -1L
     @Volatile private var currentLoansPath: String? = null
     @Volatile private var cachedHotKeywords: List<String> = emptyList()
+    private val epochGuard = AccountEpochGuard<Long>()
+    private val epochLock = Any()
+    private val accountOpMutex = Mutex()
+    private val sessionMutex = Mutex()
+
+    /**
+     * 共享的 @LibHttp 自动跟随重定向，且注册了 GET 瞬断重试拦截器。
+     * 这里派生本地客户端：只读 GET 可重试，但重定向全部显式逐跳校验同源；
+     * 单次发送客户端仅去掉传输层重试，GET 续借动作与一次性 CAS 票据都不会被自动重放。
+     */
+    private val readHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+    /**
+     * 单次发送客户端：仅移除传输层 GET 自动重试拦截器，保留 CookieJar 会话代次绑定与 TLS 配置。
+     * 仅供续借动作与一次性 CAS 票据回调使用；票据可能只能用一次，瞬断后重放只会得到失败页。
+     */
+    private val singleShotHttp: OkHttpClient by lazy {
+        readHttp.newBuilder().apply {
+            val kept = interceptors().filterNot { it.javaClass.simpleName.contains("TransportRetry") }
+            interceptors().clear()
+            interceptors().addAll(kept)
+        }.build()
+    }
 
     fun observeCachedLoans(): Flow<CachedSnapshot<LibLoansSnapshot>?> =
         cacheStore.observe(KEY_LOANS, LibLoansSnapshot.serializer())
 
     fun resetSession() {
+        synchronized(epochLock) { epochGuard.reset(newEpoch = null, activeNow = false) }
         sessionReady = false
         syncedCasVersion = -1L
+        syncedSessionVersion = -1L
         currentLoansPath = null
         runCatching { cookieJar.clear() }
     }
+
+    private fun beginAccountOperation(): AccountEpochGuard.Token<Long> {
+        val version = authSession.currentCasAccountEpoch()
+        synchronized(epochLock) {
+            val current = epochGuard.capture()
+            return if (current.active && current.epoch == version) {
+                current
+            } else {
+                epochGuard.reset(newEpoch = version, activeNow = true)
+            }
+        }
+    }
+
+    private fun ensureAccount(token: AccountEpochGuard.Token<Long>) {
+        if (!epochGuard.isCurrent(token) || token.epoch != authSession.currentCasAccountEpoch()) {
+            throw CancellationException("图书馆账号会话已变更，已丢弃旧请求结果")
+        }
+    }
+
+    private fun isSessionSynced(accountVersion: Long): Boolean =
+        sessionReady &&
+            syncedCasVersion == accountVersion &&
+            syncedSessionVersion == authSession.casSessionVersion.value
 
     /**
      * 双源读取在借图书：
@@ -58,64 +117,146 @@ class LibClient @Inject constructor(
      *    （`api/uppcard/library/currentBorrow` 与 `api/uppexcard/bookBorrow/getBookBorrow/`）交叉补全。
      */
     suspend fun currentLoans(): List<LibLoan> {
-        val opacAttempt = runCatching {
-            withSessionRetry {
-                val space = fetch(SchoolConfig.LIBRARY_SPACE_PATH)
-                requireAlive(space)
-                val discovered = LibParser.internalPaths(space.body)
-                val candidates = buildCandidates(currentLoansPath, discovered)
-                var result: List<LibLoan> = emptyList()
-                var confirmedAliveOrEmpty = LibParser.looksSignedIn(space.body) || LibParser.looksLikeEmptyResult(space.body)
-                for (path in candidates) {
-                    val fetched = if (path == SchoolConfig.LIBRARY_SPACE_PATH) space else fetch(path)
-                    requireAlive(fetched)
-                    if (LibParser.looksSignedIn(fetched.body) || LibParser.looksLikeEmptyResult(fetched.body)) {
-                        confirmedAliveOrEmpty = true
+        return withContext(Dispatchers.IO) {
+            accountOpMutex.withLock {
+                val token = beginAccountOperation()
+                val accountVersion = token.epoch!!
+                ensureSession(token, force = false)
+                ensureAccount(token)
+                val wasReady = isSessionSynced(accountVersion)
+
+                var opac = OpacLoans(emptyList(), confirmed = false)
+                var opacError: Throwable? = null
+                try {
+                    opac = try {
+                        fetchOpacLoans(token)
+                    } catch (e: AppError.ReLoginRequired) {
+                        if (!wasReady) throw e
+                        ensureAccount(token)
+                        ensureSession(token, force = true)
+                        ensureAccount(token)
+                        fetchOpacLoans(token)
                     }
-                    val loans = LibParser.parseLoans(fetched.body, SchoolConfig.LIBRARY_BASE)
-                    if (loans.isNotEmpty()) {
-                        currentLoansPath = path
-                        result = loans.sortedBy { it.urgencySortKey() }
-                        break
-                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    opacError = e
                 }
-                result to confirmedAliveOrEmpty
+
+                ensureAccount(token)
+                if (opac.loans.isNotEmpty()) {
+                    cacheStore.put(
+                        KEY_LOANS,
+                        AuthKind.CAS,
+                        LibLoansSnapshot(opac.loans, accountVersion),
+                        LibLoansSnapshot.serializer(),
+                    )
+                    return@withLock opac.loans
+                }
+
+                // 双源互补：尝试智慧门户 JSON 接口（稳定且不依赖 OPAC JSP 表格）
+                val portalLoans = fetchPortalLoansJson(token)
+                ensureAccount(token)
+                if (portalLoans.isNotEmpty()) {
+                    val sorted = portalLoans.sortedBy { it.urgencySortKey() }
+                    cacheStore.put(
+                        KEY_LOANS,
+                        AuthKind.CAS,
+                        LibLoansSnapshot(sorted, accountVersion),
+                        LibLoansSnapshot.serializer(),
+                    )
+                    return@withLock sorted
+                }
+
+                (opacError ?: opac.error)?.let { err ->
+                    if (err is AppError.ReLoginRequired) throw err
+                    if (!opac.confirmed) throw err
+                }
+                if (opac.confirmed) {
+                    cacheStore.put(
+                        KEY_LOANS,
+                        AuthKind.CAS,
+                        LibLoansSnapshot(emptyList(), accountVersion),
+                        LibLoansSnapshot.serializer(),
+                    )
+                }
+                emptyList()
             }
         }
-
-        val (opacLoans, confirmed) = opacAttempt.getOrDefault(emptyList<LibLoan>() to false)
-        if (opacLoans.isNotEmpty()) {
-            cacheStore.put(KEY_LOANS, AuthKind.CAS, LibLoansSnapshot(opacLoans), LibLoansSnapshot.serializer())
-            return opacLoans
-        }
-
-        // 双源互补：尝试智慧门户 JSON 接口（稳定且不依赖 OPAC JSP 表格）
-        val portalLoans = fetchPortalLoansJson()
-        if (portalLoans.isNotEmpty()) {
-            val sorted = portalLoans.sortedBy { it.urgencySortKey() }
-            cacheStore.put(KEY_LOANS, AuthKind.CAS, LibLoansSnapshot(sorted), LibLoansSnapshot.serializer())
-            return sorted
-        }
-
-        opacAttempt.exceptionOrNull()?.let { err ->
-            if (err is AppError.ReLoginRequired) throw err
-            if (!confirmed) throw err
-        }
-        if (confirmed) {
-            cacheStore.put(KEY_LOANS, AuthKind.CAS, LibLoansSnapshot(emptyList()), LibLoansSnapshot.serializer())
-        }
-        return emptyList()
     }
 
-    private suspend fun fetchPortalLoansJson(): List<LibLoan> {
+    private data class OpacLoans(
+        val loans: List<LibLoan>,
+        val confirmed: Boolean,
+        val error: Throwable? = null,
+    )
+
+    /** OPAC 在借主链路；单个候选路径 404/5xx 只记为失败候选，不把失败误写成“空在借”。 */
+    private suspend fun fetchOpacLoans(token: AccountEpochGuard.Token<Long>): OpacLoans {
+        var confirmed = false
+        var lastError: Throwable? = null
+        val space = fetch(SchoolConfig.LIBRARY_SPACE_PATH, token)
+        ensureAccount(token)
+        requireAlive(space)
+        if (space.code !in 200..299) {
+            throw AppError.Server(space.code, "图书馆在借查询返回 HTTP ${space.code}")
+        }
+        val discovered = LibParser.internalPaths(space.body)
+        val candidates = buildCandidates(currentLoansPath, discovered)
+        // 仅明确的空结果提示才算“确认无在借”；已登录页眉不能证明列表请求成功，
+        // 否则候选端点断网/500 时会把旧缓存误覆盖为空列表。
+        confirmed = LibParser.looksLikeEmptyResult(space.body)
+        for (path in candidates) {
+            val fetched = if (path == SchoolConfig.LIBRARY_SPACE_PATH) {
+                space
+            } else {
+                try {
+                    fetch(path, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (lastError == null) lastError = e
+                    continue
+                }
+            }
+            ensureAccount(token)
+            requireAlive(fetched)
+            if (fetched.code !in 200..299) {
+                if (lastError == null) {
+                    lastError = AppError.Server(fetched.code, "图书馆在借查询返回 HTTP ${fetched.code}")
+                }
+                continue
+            }
+            if (LibParser.looksLikeEmptyResult(fetched.body)) {
+                confirmed = true
+            }
+            val loans = LibParser.parseLoans(fetched.body, SchoolConfig.LIBRARY_BASE)
+            if (loans.isNotEmpty()) {
+                currentLoansPath = path
+                return OpacLoans(loans.sortedBy { it.urgencySortKey() }, confirmed = true)
+            }
+        }
+        return OpacLoans(emptyList(), confirmed, lastError)
+    }
+
+    private suspend fun fetchPortalLoansJson(token: AccountEpochGuard.Token<Long>): List<LibLoan> {
         val candidates = listOf(
             "api/uppcard/library/currentBorrow" to mapOf("pageNum" to "1", "pageSize" to "50"),
             "api/uppexcard/bookBorrow/getBookBorrow/" to emptyMap(),
         )
         for ((path, params) in candidates) {
-            val env = runCatching { portalClient.get(path, params) }.getOrNull() ?: continue
+            ensureAccount(token)
+            val env = try {
+                portalClient.get(path, params)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                continue
+            }
+            ensureAccount(token)
             if (env.success && env.data != null) {
                 val parsed = LibParser.parseJsonLoans(env.data.toString())
+                ensureAccount(token)
                 if (parsed.isNotEmpty()) return parsed
             }
         }
@@ -125,102 +266,99 @@ class LibClient @Inject constructor(
     /** 拉取学校图书馆 OPAC `/opac/hotsearch` 全校实时热搜词（免登录，会话内缓存）。 */
     suspend fun fetchHotKeywords(): List<String> = withContext(Dispatchers.IO) {
         if (cachedHotKeywords.isNotEmpty()) return@withContext cachedHotKeywords
-        val fetched = runCatching { fetchUrl("${SchoolConfig.LIBRARY_BASE}/opac/hotsearch") }.getOrNull()
+        val fetched = try {
+            fetchUrl("${SchoolConfig.LIBRARY_BASE}/opac/hotsearch")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         val parsed = fetched?.body?.let { LibParser.parseHotSearchKeywords(it, limit = 10) }.orEmpty()
         if (parsed.isNotEmpty()) cachedHotKeywords = parsed
         parsed
     }
 
-    suspend fun renew(loan: LibLoan): LibRenewResult = withSessionRetry {
-        val attempts = mutableListOf<Triple<String, String, Map<String, String>>>()
-        loan.renewUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            attempts += Triple("GET", url, emptyMap())
-            attempts += Triple("POST", url, emptyMap())
-        }
-        val id = loan.renewArg?.takeIf { it.isNotBlank() } ?: loan.barcode.takeIf { it.isNotBlank() }
-        if (id != null) {
-            listOf("/opac/loan/renew", "/opac/reader/renew").forEach { path ->
-                listOf("barcode", "loanid").forEach { param ->
-                    attempts += Triple("POST", SchoolConfig.LIBRARY_BASE + path, mapOf(param to id))
+    /**
+     * 续借为非幂等写操作：只发送一次确定请求，不做任何网络/会话/端点自动重试。
+     * 超时、断线、登录态失效或无法识别的响应都返回 ok=null 的待核对结果。
+     */
+    suspend fun renew(loan: LibLoan): LibRenewResult = withContext(Dispatchers.IO) {
+        accountOpMutex.withLock {
+            val token = beginAccountOperation()
+            ensureAccount(token)
+            val plan = LibRequestPolicy.renewPlan(loan, SchoolConfig.LIBRARY_BASE)
+            if (plan == null) {
+                if (!loan.renewUrl.isNullOrBlank()) {
+                    throw AppError.Business("续借链接不属于图书馆站点，已拒绝发送")
                 }
+                return@withLock LibRenewResult(null, "缺少有效的续借标识，请刷新在借列表后重试")
             }
+            ensureSession(token, force = false)
+            ensureAccount(token)
+            sendRenewOnce(plan, token)
         }
-        for ((method, url, fields) in attempts) {
-            val req = Request.Builder().url(url).headers(headers().build()).apply {
-                if (method == "POST") {
-                    post(FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build())
-                } else {
-                    get()
-                }
-            }.build()
-            val (code, body) = try {
-                http.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
-            } catch (e: IOException) {
-                throw networkErrorOf(url, e)
-            }
-            if (code == 401 || code == 403 || LibParser.looksLikeCasLogin("", body) || LibParser.looksLikeReaderLogin(body)) {
-                sessionReady = false
-                throw AppError.ReLoginRequired("图书馆会话已失效，请重新连接统一身份认证")
-            }
-            val parsed = LibParser.parseRenewResult(body, code)
-            if (parsed.ok != null) return@withSessionRetry parsed
-        }
-        LibRenewResult(null, "未收到明确续借结果，请下拉刷新确认应还日期")
     }
 
     /** 诊断在借图书链路（不含任何 Cookie/票据，仅输出状态与解析摘要）。 */
     suspend fun diagnoseLoans(): String = withContext(Dispatchers.IO) {
-        val sb = StringBuilder()
-        sb.appendLine("== 图书馆在借诊断 ==")
-        sb.appendLine("认证状态：${authSession.describeCasSessionForDiag()}")
-        val sessionErr = runCatching { ensureSession(force = true) }.exceptionOrNull()
-        if (sessionErr != null) {
-            sb.appendLine("SSO 建会话失败：${sessionErr.message}")
-            return@withContext sb.toString().trim()
-        }
-        sb.appendLine("SSO 建会话：成功")
-        val space = runCatching { fetch(SchoolConfig.LIBRARY_SPACE_PATH) }.getOrElse {
-            sb.appendLine("读者空间请求失败：${it.message}")
-            return@withContext sb.toString().trim()
-        }
-        sb.appendLine("读者空间：HTTP ${space.code} 终址=${space.finalUrl.substringBefore('?')} 已登录标志=${LibParser.looksSignedIn(space.body)}")
-        val discovered = LibParser.internalPaths(space.body)
-        val candidates = buildCandidates(currentLoansPath, discovered)
-        var firstInspect: Pair<String, String>? = null
-        for (path in candidates.take(8)) {
-            val fetched = runCatching {
-                if (path == SchoolConfig.LIBRARY_SPACE_PATH) space else fetch(path)
-            }.getOrNull()
-            if (fetched == null) {
-                sb.appendLine("  ERR  $path")
-                continue
+        accountOpMutex.withLock {
+            val token = beginAccountOperation()
+            val sb = StringBuilder()
+            sb.appendLine("== 图书馆在借诊断 ==")
+            sb.appendLine("认证状态：${authSession.describeCasSessionForDiag()}")
+            val sessionErr = try {
+                ensureSession(token, force = true)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e
             }
-            val loans = LibParser.parseLoans(fetched.body, SchoolConfig.LIBRARY_BASE)
-            val emptyHint = LibParser.looksLikeEmptyResult(fetched.body)
-            sb.appendLine("  ${fetched.code}  $path -> 在借=${loans.size} 空提示=$emptyHint")
-            if (loans.isNotEmpty() || firstInspect == null) {
-                firstInspect = path to LibParser.inspect(fetched.body, SchoolConfig.LIBRARY_BASE)
-                if (loans.isNotEmpty()) break
+            if (sessionErr != null) {
+                sb.appendLine("SSO 建会话失败：${sessionErr.message}")
+                return@withLock sb.toString().trim()
             }
-        }
-        firstInspect?.let { (p, report) ->
-            sb.appendLine()
-            sb.appendLine("== 解析抽样 $p ==")
-            sb.appendLine(report)
-        }
-        sb.toString().trim()
-    }
-
-    private suspend fun <T> withSessionRetry(block: suspend () -> T): T = withContext(Dispatchers.IO) {
-        val wasReady = sessionReady && syncedCasVersion == authSession.casSessionVersion.value
-        ensureSession(force = false)
-        try {
-            block()
-        } catch (e: AppError.ReLoginRequired) {
-            if (!wasReady) throw e
-            // 仅当使用旧图书馆会话被弹回登录页时，自动用当前 CAS TGT 重新换票再试一次
-            ensureSession(force = true)
-            block()
+            sb.appendLine("SSO 建会话：成功")
+            val space = try {
+                fetch(SchoolConfig.LIBRARY_SPACE_PATH, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                sb.appendLine("读者空间请求失败：${e.message}")
+                return@withLock sb.toString().trim()
+            }
+            sb.appendLine("读者空间：HTTP ${space.code} 终址=${space.finalUrl.substringBefore('?')} 已登录标志=${LibParser.looksSignedIn(space.body)}")
+            val discovered = LibParser.internalPaths(space.body)
+            val candidates = buildCandidates(currentLoansPath, discovered)
+            var firstInspect: Pair<String, String>? = null
+            for (path in candidates.take(8)) {
+                ensureAccount(token)
+                val fetched = try {
+                    if (path == SchoolConfig.LIBRARY_SPACE_PATH) space else fetch(path, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (fetched == null) {
+                    sb.appendLine("  ERR  $path")
+                    continue
+                }
+                val loans = LibParser.parseLoans(fetched.body, SchoolConfig.LIBRARY_BASE)
+                val emptyHint = LibParser.looksLikeEmptyResult(fetched.body)
+                sb.appendLine("  ${fetched.code}  $path -> 在借=${loans.size} 空提示=$emptyHint")
+                if (loans.isNotEmpty() || firstInspect == null) {
+                    firstInspect = path to LibParser.inspect(fetched.body, SchoolConfig.LIBRARY_BASE)
+                    if (loans.isNotEmpty()) break
+                }
+            }
+            firstInspect?.let { (p, report) ->
+                sb.appendLine()
+                sb.appendLine("== 解析抽样 $p ==")
+                sb.appendLine(report)
+            }
+            ensureAccount(token)
+            sb.toString().trim()
         }
     }
 
@@ -314,18 +452,26 @@ class LibClient @Inject constructor(
         if (recno.isEmpty()) throw AppError.Parse("缺少书目记录号")
         val webUrl = "${SchoolConfig.LIBRARY_BASE}/opac/book/$recno"
         val page = fetchUrl(webUrl)
-        val holdingRaw = runCatching {
+        val holdingRaw = try {
             fetchAjax("${SchoolConfig.LIBRARY_BASE}/opac/api/holding/$recno?limitLibcodes=&isCluster=false").body
-        }.getOrDefault("")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
         val copies = LibParser.parseHolding(holdingRaw, recno)
         LibParser.parseBookDetail(page.body, recno, copies, webUrl)
     }
 
-    private suspend fun ensureSession(force: Boolean) {
-        val currentVersion = authSession.casSessionVersion.value
-        if (sessionReady && !force && syncedCasVersion == currentVersion) return
-        withContext(Dispatchers.IO) {
-            if (force || syncedCasVersion != currentVersion) {
+    private suspend fun ensureSession(token: AccountEpochGuard.Token<Long>, force: Boolean) {
+        ensureAccount(token)
+        val expectedVersion = token.epoch!!
+        if (!force && isSessionSynced(expectedVersion)) return
+        sessionMutex.withLock {
+            ensureAccount(token)
+            if (!force && isSessionSynced(expectedVersion)) return@withLock
+            val currentSessionVersion = authSession.casSessionVersion.value
+            if (force || !sessionReady || syncedCasVersion != expectedVersion || syncedSessionVersion != currentSessionVersion) {
                 sessionReady = false
                 currentLoansPath = null
                 cookieJar.clear()
@@ -337,23 +483,54 @@ class LibClient @Inject constructor(
             } catch (e: IOException) {
                 throw networkErrorOf(SchoolConfig.LIBRARY_SSO_URL, e)
             }
+            ensureAccount(token)
 
             val service = LibParser.casServiceFromLocation(probe.second)
             if (service == null) {
-                if (probe.first in 200..299 || LibParser.isInternalRedirect(probe.second)) {
-                    syncedCasVersion = currentVersion
+                if (probe.first in 200..299) {
+                    ensureAccount(token)
+                    syncedCasVersion = expectedVersion
+                    syncedSessionVersion = authSession.casSessionVersion.value
                     sessionReady = true
-                    return@withContext
+                    return@withLock
+                }
+                val internal = RequestOriginPolicy.resolveRedirect(SchoolConfig.LIBRARY_SSO_URL, probe.second)
+                if (probe.first in REDIRECT_CODES && internal.canFollowSameOrigin &&
+                    LibParser.isInternalRedirect(probe.second)
+                ) {
+                    ensureAccount(token)
+                    syncedCasVersion = expectedVersion
+                    syncedSessionVersion = authSession.casSessionVersion.value
+                    sessionReady = true
+                    return@withLock
+                }
+                if (probe.first in REDIRECT_CODES && probe.second != null) {
+                    throw AppError.Parse("图书馆统一认证入口跳转到了站外或无效地址，已拒绝继续")
                 }
                 throw AppError.Parse("图书馆统一认证入口返回异常（HTTP ${probe.first}）")
             }
+            if (!RequestOriginPolicy.isSameOrigin(SchoolConfig.LIBRARY_BASE, service)) {
+                throw AppError.Parse("图书馆统一认证回调地址不属于图书馆站点，已拒绝发送票据")
+            }
+            ensureAccount(token)
 
             val st = authSession.requireServiceTicket(service)
-            val landed = fetchUrl(appendCasTicket(service, st))
-            if (LibParser.looksLikeCasLogin(landed.finalUrl, landed.body)) {
+            ensureAccount(token)
+            val landed = fetchUrl(appendCasTicket(service, st), token, singleShotHttp)
+            ensureAccount(token)
+            if (landed.code in REDIRECT_CODES ||
+                LibParser.looksLikeCasLogin(landed.finalUrl, landed.body) ||
+                LibParser.looksLikeReaderLogin(landed.body)
+            ) {
+                sessionReady = false
                 throw AppError.ReLoginRequired("图书馆未接受统一认证票据，请重新登录统一身份认证")
             }
-            syncedCasVersion = currentVersion
+            if (landed.code !in 200..299) {
+                throw AppError.Parse("图书馆统一认证回调返回异常（HTTP ${landed.code}）")
+            }
+            ensureAccount(token)
+            syncedCasVersion = expectedVersion
+            syncedSessionVersion = authSession.casSessionVersion.value
             sessionReady = true
         }
     }
@@ -380,19 +557,81 @@ class LibClient @Inject constructor(
         .add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         .add("Referer", SchoolConfig.LIBRARY_URL)
 
-    private fun fetch(path: String): Fetched =
-        fetchUrl(if (path.startsWith("http")) path else SchoolConfig.LIBRARY_BASE + path)
+    private fun fetch(path: String, token: AccountEpochGuard.Token<Long>? = null): Fetched {
+        val resolved = RequestOriginPolicy.resolveRedirect(
+            SchoolConfig.LIBRARY_BASE.trimEnd('/') + "/",
+            path,
+        )
+        if (!resolved.canFollowSameOrigin) {
+            throw AppError.Parse("图书馆返回了站外或无效地址，已拒绝访问")
+        }
+        return fetchUrl(resolved.nextUrl!!, token)
+    }
 
-    private fun fetchUrl(url: String): Fetched {
+    private fun fetchUrl(
+        url: String,
+        token: AccountEpochGuard.Token<Long>? = null,
+        client: OkHttpClient = readHttp,
+    ): Fetched {
+        if (!RequestOriginPolicy.isSameOrigin(SchoolConfig.LIBRARY_BASE, url)) {
+            throw AppError.Parse("请求地址不属于图书馆站点，已拒绝发送")
+        }
         val req = Request.Builder().url(url).headers(headers().build()).get().build()
-        return try {
-            http.newCall(req).execute().use { Fetched(it.code, it.body?.string().orEmpty(), it.request.url.toString()) }
-        } catch (e: IOException) {
-            throw networkErrorOf(url, e)
+        return executeManualGet(client, req, token)
+    }
+
+    /** 只读 GET：由本地客户端负责同源逐跳校验；跨域 Location 原样返回给调用方，不携带凭据继续。 */
+    private fun executeManualGet(
+        client: OkHttpClient,
+        initial: Request,
+        token: AccountEpochGuard.Token<Long>?,
+    ): Fetched {
+        var currentUrl = initial.url.toString()
+        var hops = 0
+        while (true) {
+            token?.let(::ensureAccount)
+            val req = initial.newBuilder().url(currentUrl).get().build()
+            val response = try {
+                client.newCall(req).execute()
+            } catch (e: IOException) {
+                token?.let(::ensureAccount)
+                throw networkErrorOf(currentUrl, e)
+            }
+            val code: Int
+            val location: String?
+            try {
+                token?.let(::ensureAccount)
+                code = response.code
+                location = response.header("Location")
+            } catch (e: Throwable) {
+                response.close()
+                throw e
+            }
+            if (code in REDIRECT_CODES && location != null) {
+                response.close()
+                if (hops >= MAX_REDIRECTS) return Fetched(code, "", currentUrl)
+                val resolution = RequestOriginPolicy.resolveRedirect(currentUrl, location)
+                if (!resolution.canFollowSameOrigin) return Fetched(code, "", currentUrl)
+                currentUrl = resolution.nextUrl!!
+                hops += 1
+                continue
+            }
+            val body = try {
+                response.body?.string().orEmpty()
+            } catch (e: IOException) {
+                throw networkErrorOf(currentUrl, e)
+            } finally {
+                response.close()
+            }
+            token?.let(::ensureAccount)
+            return Fetched(code, body, currentUrl)
         }
     }
 
     private fun fetchAjax(url: String): Fetched {
+        if (!RequestOriginPolicy.isSameOrigin(SchoolConfig.LIBRARY_BASE, url)) {
+            throw AppError.Parse("请求地址不属于图书馆站点，已拒绝发送")
+        }
         val req = Request.Builder()
             .url(url)
             .headers(
@@ -403,20 +642,84 @@ class LibClient @Inject constructor(
             )
             .get()
             .build()
-        return try {
-            http.newCall(req).execute().use { Fetched(it.code, it.body?.string().orEmpty(), it.request.url.toString()) }
-        } catch (e: IOException) {
-            throw networkErrorOf(url, e)
+        return executeManualGet(readHttp, req, token = null)
+    }
+
+    /**
+     * 续借写请求只执行一次。仅 GET 动作允许跟随不重复的同源结果跳转；POST 的任何 3xx 都不改写方法重发。
+     */
+    private suspend fun sendRenewOnce(
+        plan: LibRenewPlan,
+        token: AccountEpochGuard.Token<Long>,
+    ): LibRenewResult {
+        val form = FormBody.Builder().apply {
+            plan.fields.forEach { (k, v) -> add(k, v) }
+        }.build()
+        val initialBuilder = Request.Builder().url(plan.url).headers(headers().build())
+        if (plan.method.equals("POST", ignoreCase = true)) {
+            initialBuilder.post(form)
+        } else {
+            initialBuilder.get()
+        }
+        val initial = initialBuilder.build()
+        val visited = mutableSetOf(plan.url)
+        var request = initial
+        var hops = 0
+        while (true) {
+            ensureAccount(token)
+            val code: Int
+            val responseBody: String
+            val location: String?
+            try {
+                singleShotHttp.newCall(request).execute().use { response ->
+                    code = response.code
+                    location = response.header("Location")
+                    responseBody = response.body?.string().orEmpty()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                ensureAccount(token)
+                return LibRenewResult(null, LibRequestPolicy.RENEW_PENDING_MESSAGE)
+            }
+            ensureAccount(token)
+            if (code == 401 || code == 403 ||
+                LibParser.looksLikeCasLogin(request.url.toString(), responseBody) ||
+                LibParser.looksLikeReaderLogin(responseBody)
+            ) {
+                return LibRenewResult(null, LibRequestPolicy.RENEW_EXPIRED_PENDING_MESSAGE)
+            }
+            if (code in REDIRECT_CODES) {
+                if (!plan.method.equals("GET", ignoreCase = true) || location == null) {
+                    return LibRenewResult(null, LibRequestPolicy.RENEW_PENDING_MESSAGE)
+                }
+                val resolution = RequestOriginPolicy.resolveRedirect(request.url.toString(), location)
+                val next = resolution.nextUrl
+                if (!resolution.canFollowSameOrigin || next == null || next in visited || hops >= MAX_RENEW_REDIRECTS) {
+                    return LibRenewResult(null, LibRequestPolicy.RENEW_PENDING_MESSAGE)
+                }
+                visited += next
+                hops += 1
+                request = Request.Builder().url(next).headers(initial.headers).get().build()
+                continue
+            }
+            val parsed = LibParser.parseRenewResult(responseBody, code)
+            return if (parsed.ok == null) {
+                LibRenewResult(null, LibRequestPolicy.RENEW_PENDING_MESSAGE)
+            } else {
+                parsed
+            }
         }
     }
 
     private fun buildCandidates(cached: String?, discovered: List<String>): List<String> {
         val out = linkedSetOf<String>()
-        cached?.let { out += it }
+        cached?.takeIf { LibRequestPolicy.isSafeDiscoveredLoanRead(it) }?.let { out += it }
         val spaceTabPrefix = SchoolConfig.LIBRARY_SPACE_PATH + "?"
         val matched = discovered
             .filter { p -> LOAN_HINTS.any { p.contains(it, true) } }
             .filter { p -> BAD_PATHS.none { p.contains(it, true) } }
+            .filter { p -> LibRequestPolicy.isSafeDiscoveredLoanRead(p) }
         matched.filter { it.startsWith(spaceTabPrefix) }.forEach { out += it }
         matched.filterNot { it.startsWith(spaceTabPrefix) }.forEach { out += it }
         CURRENT_CANDIDATES.forEach { out += it }
@@ -424,7 +727,11 @@ class LibClient @Inject constructor(
     }
 
     companion object {
-        const val KEY_LOANS = "lib_loans_v2"
+        // 版本化键：旧版缓存以 casSessionVersion 标记，切换到账号代次后不得误命中旧账号数据。
+        const val KEY_LOANS = "lib_loans_v3"
+        private const val MAX_REDIRECTS = 4
+        private const val MAX_RENEW_REDIRECTS = 3
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
         internal fun searchUrl(spec: LibSearchSpec): String {
             val params = mutableListOf<Pair<String, String>>()

@@ -2,7 +2,6 @@ package com.japt.pocket.v2.core.network
 
 import android.os.Build
 import com.japt.pocket.v2.BuildConfig
-import okhttp3.FormBody
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -64,6 +63,14 @@ internal object NetworkClientFactory {
         }
     }
 
+    /** 在请求进入 OkHttp 链时记录 CookieJar 会话代次；清理后迟到的响应不得写回 Cookie。 */
+    private class SessionCookieGenerationInterceptor(
+        private val jar: MemoryCookieJar,
+    ) : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response =
+            jar.bindRequestGeneration { chain.proceed(chain.request()) }
+    }
+
     /** 仅记录方法与路径（绝不记录 query 参数、Cookie、Authorization 或响应体）。 */
     private class SafeLogInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -85,9 +92,13 @@ internal object NetworkClientFactory {
         }
     }
 
+    /**
+     * 仅对幂等的 GET/HEAD 做瞬断重试。
+     * POST/表单提交（登录、缴费、预约、借阅、蓝牙账单等）绝不在这里自动重放，
+     * 是否可重试必须由业务层基于服务端幂等/受理结果判断。
+     */
     private class TransportRetryInterceptor(
         private val attempts: Int,
-        private val retryPost: Boolean,
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val original = chain.request()
@@ -98,10 +109,8 @@ internal object NetworkClientFactory {
                     return chain.proceed(req)
                 } catch (e: IOException) {
                     lastFailure = e
-                    val replayable = TransportFailure.isTransient(e) && when (original.method) {
-                        "GET", "HEAD" -> true
-                        else -> retryPost && original.body is FormBody
-                    }
+                    val replayable = TransportFailure.isTransient(e) &&
+                        (original.method == "GET" || original.method == "HEAD")
                     if (attempt == attempts || !replayable) throw e
                     try {
                         Thread.sleep(160L * attempt)
@@ -118,14 +127,14 @@ internal object NetworkClientFactory {
     private fun baseBuilder(
         minIntervalMs: Long = 250,
         transportRetries: Int = 0,
-        retryPost: Boolean = false,
     ): OkHttpClient.Builder = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        // OkHttp 内置重试可能自动重放非幂等 POST；统一交给上面的幂等拦截器处理。
+        .retryOnConnectionFailure(false)
         .apply {
-            if (transportRetries > 0) addInterceptor(TransportRetryInterceptor(transportRetries, retryPost))
+            if (transportRetries > 0) addInterceptor(TransportRetryInterceptor(transportRetries))
         }
         .addInterceptor(HeaderInterceptor())
         .addInterceptor(RateLimitInterceptor(minIntervalMs))
@@ -138,37 +147,42 @@ internal object NetworkClientFactory {
         baseBuilder(minIntervalMs = 60, transportRetries = 2).followRedirects(true).build()
 
     fun zfClient(jar: MemoryCookieJar): OkHttpClient =
-        baseBuilder(minIntervalMs = 60, transportRetries = 2, retryPost = false)
+        baseBuilder(minIntervalMs = 60, transportRetries = 2)
             .followRedirects(true)
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
 
     fun zfProbeClient(jar: MemoryCookieJar): OkHttpClient =
-        baseBuilder(minIntervalMs = 60, transportRetries = 1, retryPost = false)
+        baseBuilder(minIntervalMs = 60, transportRetries = 1)
             .followRedirects(false)
             .followSslRedirects(false)
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
 
     fun portalClient(jar: MemoryCookieJar): OkHttpClient =
-        baseBuilder(minIntervalMs = 60, transportRetries = 3, retryPost = true)
+        baseBuilder(minIntervalMs = 60, transportRetries = 3)
             .followRedirects(true)
             .protocols(listOf(Protocol.HTTP_1_1))
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
 
     fun libraryClient(jar: MemoryCookieJar): OkHttpClient {
         val trust = SchoolPinnedTls.libraryTrustManager
-        return baseBuilder(minIntervalMs = 80, transportRetries = 3, retryPost = true)
+        return baseBuilder(minIntervalMs = 80, transportRetries = 3)
             .followRedirects(true)
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .sslSocketFactory(SchoolPinnedTls.librarySocketFactory, trust)
             .build()
     }
 
     fun bpmClient(jar: MemoryCookieJar): OkHttpClient =
-        baseBuilder(minIntervalMs = 60, transportRetries = 2, retryPost = false)
+        baseBuilder(minIntervalMs = 60, transportRetries = 2)
             .followRedirects(true)
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
 }

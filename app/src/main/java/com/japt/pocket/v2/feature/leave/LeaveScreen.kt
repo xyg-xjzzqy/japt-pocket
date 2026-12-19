@@ -116,6 +116,7 @@ import com.japt.pocket.v2.data.bpm.BpmApproverOption
 import com.japt.pocket.v2.data.bpm.BpmClient
 import com.japt.pocket.v2.data.bpm.BpmField
 import com.japt.pocket.v2.data.bpm.BpmFieldKind
+import com.japt.pocket.v2.data.bpm.BpmFormParser
 import com.japt.pocket.v2.data.bpm.BpmLeaveForm
 import com.japt.pocket.v2.data.portal.AffairTab
 import com.japt.pocket.v2.data.portal.PortalAffairItem
@@ -444,12 +445,20 @@ class LeaveViewModel @Inject constructor(
         val form = cur.form ?: return
         if (cur.submitting) return
 
-        val missing = form.fields.filter { field ->
-            field.required && field.isEditable && cur.fieldValues[field.key].isNullOrBlank()
+        val audit = BpmFormParser.auditSubmission(form, cur.fieldValues)
+        if (audit.blockers.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    validationErrors = emptySet(),
+                    error = audit.blockers.first(),
+                    submitSuccessMessage = null,
+                )
+            }
+            return
         }
-        if (missing.isNotEmpty()) {
-            _state.update { it.copy(validationErrors = missing.map { f -> f.key }.toSet()) }
-            onValidationFailed(missing.map { it.label })
+        if (audit.missingRequired.isNotEmpty()) {
+            _state.update { it.copy(validationErrors = audit.missingRequired.map { f -> f.key }.toSet()) }
+            onValidationFailed(audit.missingLabels)
             return
         }
 
@@ -585,6 +594,9 @@ fun LeaveScreen(
     }
     val editableGroups = remember(form) {
         buildEditableGroups(form?.fields.orEmpty())
+    }
+    val submissionAudit = remember(form, state.fieldValues) {
+        form?.let { BpmFormParser.auditSubmission(it, state.fieldValues) }
     }
 
     LaunchedEffect(state.submitSuccessMessage) {
@@ -972,7 +984,7 @@ fun LeaveScreen(
                 }
 
                 // 5. 备注与主提交按钮
-                if (form.hasSchemaFields) {
+                if (form.hasSchemaFields || form.hasCapabilityBlockers || !submissionAudit?.blockers.isNullOrEmpty()) {
                     item(key = "submit_card") {
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -988,17 +1000,57 @@ fun LeaveScreen(
                                 singleLine = true,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = {
-                                    viewModel.submit { missingLabels ->
-                                        scope.launch {
-                                            snackbar.showSnackbar(
-                                                "请先填写：${missingLabels.take(3).joinToString("、")}",
+                            val submitBlockers = submissionAudit?.blockers.orEmpty()
+                            val submitMissingLabels = submissionAudit?.missingRequired
+                                ?.map { it.label.ifBlank { it.key } }
+                                .orEmpty()
+                            val submitIssues = when {
+                                submitBlockers.isNotEmpty() -> submitBlockers
+                                submitMissingLabels.isNotEmpty() -> listOf(
+                                    "请先填写必填项：${submitMissingLabels.take(5).joinToString("、")}",
+                                )
+                                else -> emptyList()
+                            }
+                            if (submitIssues.isNotEmpty()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = if (submitBlockers.isNotEmpty()) "暂不能提交，请先处理以下问题：" else "还有必填项未填写：",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        submitIssues.forEach { reason ->
+                                            Text(
+                                                text = "• $reason",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
                                             )
                                         }
                                     }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            Button(
+                                onClick = {
+                                    val blockers = submissionAudit?.blockers.orEmpty()
+                                    if (blockers.isNotEmpty()) {
+                                        scope.launch { snackbar.showSnackbar(blockers.first()) }
+                                    } else {
+                                        viewModel.submit { missingLabels ->
+                                            scope.launch {
+                                                snackbar.showSnackbar(
+                                                    "请先填写：${missingLabels.take(3).joinToString("、")}",
+                                                )
+                                            }
+                                        }
+                                    }
                                 },
-                                enabled = !state.submitting && !state.loading,
+                                enabled = !state.submitting && !state.loading && submitIssues.isEmpty(),
                                 shape = CorporateButtonShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1688,7 +1740,7 @@ private fun NativeBpmFieldControl(
                             style = MaterialTheme.typography.labelLarge,
                         )
                         Text(
-                            "此项（${field.componentType.ifBlank { "附件" }}）暂不支持在此上传，可先提交其余内容。",
+                            "此项为${field.componentType.ifBlank { "暂不支持的表单组件" }}，当前版本无法在此填写或上传；为避免漏交数据，已禁止提交。请前往学校网页端完成办理。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

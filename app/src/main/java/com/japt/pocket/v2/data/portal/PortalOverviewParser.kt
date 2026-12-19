@@ -27,9 +27,11 @@ object PortalOverviewParser {
     fun todo(root: JsonElement?): PortalTodoSummary? {
         val rows = rowsOrNull(root) ?: return null
         val first = rows.firstOrNull() ?: return PortalTodoSummary(total = 0, newCount = 0)
+        val total = first.countFieldOrZero("todoCount", "total", "count") ?: return null
+        val newCount = first.countFieldOrZero("todoNewCount", "newCount") ?: return null
         return PortalTodoSummary(
-            total = intOf(first.textOf("todoCount", "total", "count")) ?: 0,
-            newCount = intOf(first.textOf("todoNewCount", "newCount")) ?: 0,
+            total = total,
+            newCount = newCount,
         )
     }
 
@@ -76,7 +78,8 @@ object PortalOverviewParser {
     fun borrowedBooks(root: JsonElement?): Int? {
         val rows = rowsOrNull(root) ?: return null
         val first = rows.firstOrNull() ?: return 0
-        return intOf(first.textOf("YJSL", "borrowedCount", "count")) ?: 0
+        // 真正缺省字段才视为 0；字段存在但损坏（NaN/溢出/对象）必须让来源判失败，避免把坏响应伪装成“没有借书”。
+        return first.countFieldOrZero("YJSL", "borrowedCount", "count")
     }
 
     fun cardBalance(root: JsonElement?): Double? {
@@ -87,14 +90,18 @@ object PortalOverviewParser {
     /** 从通用一卡通明细段落里提取可能存在的余额字段（用于交叉验证 YKT/YKTYE）。 */
     fun extractBalanceFromSections(sections: List<CardSection>): Double? {
         val balanceLabels = setOf("卡余额", "余额", "当前余额", "电子账户余额")
-        sections.forEach { sec ->
-            sec.fields.firstOrNull { it.label in balanceLabels }?.let { f ->
-                val cleaned = f.value.replace("¥", "").replace("元", "").replace(",", "").trim()
-                cleaned.toDoubleOrNull()?.let { return it }
+        fun parseFinite(raw: String): Double? =
+            raw.replace("¥", "").replace("元", "").replace(",", "").trim()
+                .toDoubleOrNull()?.takeIf { it.isFinite() }
+        // 同一段里可能同时有“余额”和“当前余额”；前一个字段损坏时继续找后续有效候选，不能直接放弃。
+        for (sec in sections) {
+            for (f in sec.fields) {
+                if (f.label in balanceLabels) parseFinite(f.value)?.let { return it }
             }
-            sec.rows.firstOrNull()?.firstOrNull { it.label in balanceLabels }?.let { f ->
-                val cleaned = f.value.replace("¥", "").replace("元", "").replace(",", "").trim()
-                cleaned.toDoubleOrNull()?.let { return it }
+            for (row in sec.rows) {
+                for (f in row) {
+                    if (f.label in balanceLabels) parseFinite(f.value)?.let { return it }
+                }
             }
         }
         return null
@@ -107,7 +114,10 @@ object PortalOverviewParser {
     fun extractYktxqCardRefs(root: JsonElement?): List<Pair<String, String>> {
         if (root == null) return emptyList()
         val out = LinkedHashSet<Pair<String, String>>()
-        fun walk(node: JsonElement) {
+        var remainingNodes = MAX_CONFIG_WALK_NODES
+        fun walk(node: JsonElement, depth: Int) {
+            if (depth > MAX_CONFIG_WALK_DEPTH || remainingNodes <= 0) return
+            remainingNodes -= 1
             when (node) {
                 is JsonObject -> node.forEach { (key, value) ->
                     if (key == "componentArea" && value is JsonArray) {
@@ -120,22 +130,24 @@ object PortalOverviewParser {
                             }
                         }
                     }
-                    walk(value)
+                    walk(value, depth + 1)
                 }
-                is JsonArray -> node.forEach { walk(it) }
+                is JsonArray -> node.forEach { walk(it, depth + 1) }
                 else -> Unit
             }
         }
-        walk(root)
+        walk(root, 0)
         return out.toList()
     }
 
     fun mail(root: JsonElement?): PortalMailSummary? {
         val rows = rowsOrNull(root) ?: return null
         val first = rows.firstOrNull() ?: return PortalMailSummary(total = 0, unread = 0)
+        val total = first.countFieldOrZero("totalCount", "total") ?: return null
+        val unread = first.countFieldOrZero("newCount", "unreadCount", "unread") ?: return null
         return PortalMailSummary(
-            total = intOf(first.textOf("totalCount", "total")) ?: 0,
-            unread = intOf(first.textOf("newCount", "unreadCount", "unread")) ?: 0,
+            total = total,
+            unread = unread,
         )
     }
 
@@ -178,21 +190,28 @@ object PortalOverviewParser {
         val accountFields = LinkedHashMap<String, CardField>()
         val transactions = mutableListOf<List<CardField>>()
 
-        fun collectRows(arr: JsonArray) {
+        /** @return true 表示该数组已被识别为交易流水并收纳；流水里的卡余额等列不能再被当成账户信息扫描。 */
+        fun collectRows(arr: JsonArray): Boolean {
             val objects = arr.filterIsInstance<JsonObject>()
-            if (objects.isEmpty()) return
+            if (objects.isEmpty()) return false
             // 检查是否为真实交易/账单数组，跳过门户组件配置数组
             val sampleHit = objects.take(5).any { o ->
                 o.keys.any { k -> k.lowercase() in TX_SIGNAL_KEYS }
             }
-            if (!sampleHit) return
+            if (!sampleHit) return false
             val cols = LinkedHashSet<String>().apply {
                 objects.forEach { o ->
                     o.keys.filter { k -> k.lowercase() in CARD_LABELS }.forEach { add(it) }
                 }
             }.take(8)
-            if (cols.isEmpty()) return
+            if (cols.isEmpty()) return false
             objects.take(60).forEach { row ->
+                // 同一行里只要存在非空但已损坏的金额/余额字段，整行不可信：不渲染半截流水，更不参与余额交叉验证。
+                val hasInvalidMoney = cols.any { col ->
+                    col.lowercase() in MONEY_KEYS &&
+                        row[col]?.scalarText()?.let { formatCardValue(col, it).isBlank() } == true
+                }
+                if (hasInvalidMoney) return@forEach
                 val mapped = cols.mapNotNull { col ->
                     val rawTxt = row[col]?.scalarText().orEmpty()
                     val txt = formatCardValue(col, rawTxt)
@@ -202,6 +221,7 @@ object PortalOverviewParser {
                     transactions += mapped
                 }
             }
+            return true
         }
 
         fun walk(node: JsonElement, depth: Int) {
@@ -222,8 +242,9 @@ object PortalOverviewParser {
                                 }
                             }
                             is JsonArray -> {
-                                collectRows(v)
-                                if (lower in WRAPPERS) v.forEach { walk(it, depth + 1) }
+                                val isTransactionRows = collectRows(v)
+                                // 交易行里的 jyye 是“交易后余额”，只能出现在流水里；递归当账户字段会把旧流水余额误当当前余额。
+                                if (!isTransactionRows && lower in WRAPPERS) v.forEach { walk(it, depth + 1) }
                             }
                             is JsonObject -> {
                                 if (lower !in IGNORED_CONTAINER_KEYS) {
@@ -234,8 +255,9 @@ object PortalOverviewParser {
                     }
                 }
                 is JsonArray -> {
-                    collectRows(node)
-                    node.take(8).forEach { if (it is JsonObject) walk(it, depth + 1) }
+                    if (!collectRows(node)) {
+                        node.take(8).forEach { if (it is JsonObject) walk(it, depth + 1) }
+                    }
                 }
                 else -> Unit
             }
@@ -292,7 +314,10 @@ object PortalOverviewParser {
         }
 
         val rawAmt = amountField?.value.orEmpty()
-        val numericAmt = rawAmt.replace("¥", "").replace("元", "").replace(",", "").replace("+", "").trim().toDoubleOrNull()
+        val numericAmt = rawAmt.replace("¥", "").replace("元", "").replace(",", "").replace("+", "").trim()
+            .toDoubleOrNull()?.takeIf { it.isFinite() }
+        // 有金额字段但金额损坏（NaN/Infinity/溢出/非数字）时整行不是可信流水，丢弃而不是渲染“¥NaN”或猜测收支方向。
+        if (amountField != null && rawAmt.isNotBlank() && numericAmt == null) return null
         val typeContext = "${typeField?.value.orEmpty()} ${merchantField?.value.orEmpty()} $title"
         val isIncome: Boolean? = when {
             rawAmt.trimStart().startsWith("+") -> true
@@ -379,23 +404,58 @@ object PortalOverviewParser {
         return node
     }
 
-    private fun intOf(raw: String?): Int? = raw?.replace(",", "")?.trim()?.toDoubleOrNull()?.toInt()
-    private fun doubleOf(raw: String?): Double? = raw?.replace(",", "")?.trim()?.toDoubleOrNull()
+    private fun intOf(raw: String?): Int? {
+        val value = raw?.replace(",", "")?.trim()?.toDoubleOrNull() ?: return null
+        if (!value.isFinite() || value < Int.MIN_VALUE || value > Int.MAX_VALUE) return null
+        return value.toInt()
+    }
 
-    private fun extractCourseText(value: JsonElement?): String = when (value) {
-        null, JsonNull -> ""
-        is JsonObject -> cleanText(
-            value.textOf("courseName", "title", "name", "content", "text", "kcName").orEmpty(),
-        )
-        is JsonPrimitive -> {
-            val text = value.contentOrNull.orEmpty()
-            if (text.startsWith("{") || text.startsWith("[")) {
-                runCatching { extractCourseText(Json.parseToJsonElement(text)) }.getOrElse { cleanText(text) }
-            } else {
-                cleanText(text)
-            }
+    private fun doubleOf(raw: String?): Double? =
+        raw?.replace(",", "")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+    /**
+     * 严格读取整数字段：字段真正缺省才返回 0；字段存在但为空/损坏/类型异常返回 null（由调用方判来源失败）。
+     */
+    private fun JsonObject.countFieldOrZero(vararg keys: String): Int? {
+        var present = false
+        keys.forEach { key ->
+            val element = this[key] ?: return@forEach
+            if (element === JsonNull) return@forEach
+            present = true
+            val primitive = element as? JsonPrimitive ?: return null
+            val content = primitive.contentOrNull
+            if (!content.isNullOrBlank()) return intOf(content)
         }
-        else -> ""
+        return if (present) null else 0
+    }
+
+    private fun extractCourseText(value: JsonElement?, depth: Int = 0): String {
+        if (depth > MAX_COURSE_TEXT_DEPTH) return ""
+        return when (value) {
+            null, JsonNull -> ""
+            is JsonObject -> {
+                val text = cleanText(
+                    value.textOf("courseName", "title", "name", "content", "text", "kcName").orEmpty(),
+                )
+                if (text.startsWith("{") || text.startsWith("[")) "" else text
+            }
+            is JsonArray -> value.joinToString(" ") { extractCourseText(it, depth + 1) }.trim()
+            is JsonPrimitive -> {
+                // 数字/布尔不是课程文本；合法 JSON 结构才继续解包，损坏的 JSON 片段不得被当成“有课”计数。
+                    if (!value.isString) {
+                        ""
+                    } else {
+                        val text = value.contentOrNull.orEmpty().trim()
+                        if (text.startsWith("{") || text.startsWith("[") || text.startsWith("\"")) {
+                            val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull()
+                            if (parsed == null) "" else extractCourseText(parsed, depth + 1)
+                        } else {
+                        cleanText(text)
+                    }
+                }
+            }
+            else -> ""
+        }
     }
 
     private fun JsonElement.scalarText(): String? {
@@ -413,9 +473,11 @@ object PortalOverviewParser {
         val lower = key.lowercase()
         if (lower in MONEY_KEYS) {
             val n = cleaned.replace("¥", "").replace("元", "").replace(",", "").trim().toDoubleOrNull()
-            if (n != null) {
+            if (n != null && n.isFinite()) {
                 return if (n < 0) "-¥%.2f".format(-n) else "¥%.2f".format(n)
             }
+            // 金额字段不是有限数字：宁可不展示，也不能输出“¥NaN/¥Infinity”。
+            return ""
         }
         if (lower in TIME_KEYS) {
             return formatCardTimestamp(cleaned)
@@ -439,6 +501,9 @@ object PortalOverviewParser {
         if (parent.isBlank()) child else "$parent · $child"
 
     private const val MAX_SCHEDULE_ITEMS = 12
+    private const val MAX_CONFIG_WALK_DEPTH = 16
+    private const val MAX_CONFIG_WALK_NODES = 20_000
+    private const val MAX_COURSE_TEXT_DEPTH = 8
     private val WRAPPERS = setOf(
         "data", "result", "rows", "list", "items", "body", "content",
         "servicedata", "service_data", "carddata", "payload", "pagedata", "resultdata", "extdata",

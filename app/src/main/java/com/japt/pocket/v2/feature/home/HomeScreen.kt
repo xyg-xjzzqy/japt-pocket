@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -201,6 +202,45 @@ fun HomeScreen(
                     )
                 }
 
+                // 5.1 门户数据可能不是最新（部分/全部来源失败，展示的是上次已确认的数据）
+                if (
+                    state.overviewStale &&
+                    !state.requiresCasLogin &&
+                    (state.overview.hasAnyData || state.overviewFailures.isNotEmpty())
+                ) {
+                    item(key = "overview_stale_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        !state.overview.hasAnyData -> "校园数据本次未能更新，暂时没有可展示的数据"
+                                        state.overviewPartial -> "部分校园数据本次未更新，已保留上次成功获取的内容"
+                                        else -> "校园数据本次未能更新，当前显示的是上次成功获取的内容"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (state.overviewFailures.isNotEmpty()) {
+                                    Text(
+                                        text = "未更新：${state.overviewFailures.joinToString("、")} · 下拉可重试",
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 5.5 宿舍剩余电量迷你条（仅在用户已绑定宿舍并有读数时低压展示，未绑定完全隐藏）
                 state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
                     item(key = "electricity_strip") {
@@ -400,8 +440,10 @@ private fun WeatherMiniPill(
 }
 
 /**
- * KernelSU 管理器 Miuix 风格顶部醒目状态 Hero 卡片：
- * 柔和浅蓝大圆角（20dp、无描边无阴影、留白充足），异常切柔和红底，未登录切柔灰底。
+ * KernelSU 管理器 Miuix 风格顶部醒目状态 Hero 横幅：
+ * 大圆角（20dp、无描边无阴影、留白充足），背景按本地时间在晴空白昼、橙粉晚霞与月夜星空之间
+ * 平滑切换；状态图标、徽标与三端胶囊同步适配当前时段的前景对比度，登录过期等异常语义由
+ * 警告图标与红色状态药丸保留。
  */
 @Composable
 private fun CampusHeroStatusCard(
@@ -416,26 +458,19 @@ private fun CampusHeroStatusCard(
     val connectedCount = listOf(casOk, zfOk, cardOk).count { it }
     val coreHealthy = casOk && zfOk
 
-    val containerColor = when {
-        state.requiresCasLogin -> MaterialTheme.colorScheme.errorContainer
-        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val contentColor = when {
-        state.requiresCasLogin -> MaterialTheme.colorScheme.onErrorContainer
-        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    // 与首页时钟同步，每分钟按新的本地时间重新解析；过渡区间颜色连续变化，不整点硬切。
+    val banner = remember(state.clockTickMillis / 60_000L) { HomeTimeTheme.now() }
+    val palette = banner.palette
+    val contentColor = palette.content
     val badgeBg = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.error
-        coreHealthy -> MaterialTheme.colorScheme.primary
-        connectedCount > 0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-        else -> MaterialTheme.colorScheme.primaryContainer
+        coreHealthy || connectedCount > 0 -> palette.accent
+        else -> palette.glassStrong
     }
     val badgeTint = when {
         state.requiresCasLogin -> MaterialTheme.colorScheme.onError
-        coreHealthy || connectedCount > 0 -> MaterialTheme.colorScheme.onPrimary
-        else -> MaterialTheme.colorScheme.primary
+        coreHealthy || connectedCount > 0 -> palette.onAccent
+        else -> palette.content
     }
     val statusIcon = when {
         state.requiresCasLogin -> AppIcons.Warning
@@ -494,19 +529,24 @@ private fun CampusHeroStatusCard(
     Surface(
         onClick = heroAction,
         shape = MaterialTheme.shapes.extraLarge,
-        color = containerColor,
+        color = Color.Transparent,
         contentColor = contentColor,
         interactionSource = interaction,
         modifier = Modifier
             .fillMaxWidth()
             .hyperSpringPress(interaction),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(AppSpacing.HeroPadding),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            HomeTimeBannerBackground(
+                visual = banner,
+                modifier = Modifier.matchParentSize(),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(AppSpacing.HeroPadding),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -563,10 +603,10 @@ private fun CampusHeroStatusCard(
                     )
                     coreHealthy -> StatusPill(
                         text = "正常",
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        containerColor = palette.glassStrong,
+                        contentColor = palette.content,
                         showDot = true,
-                        dotColor = MaterialTheme.colorScheme.tertiary,
+                        dotColor = palette.positive,
                     )
                     else -> MorphIcon(
                         icon = AppIcons.ChevronRight,
@@ -586,20 +626,24 @@ private fun CampusHeroStatusCard(
                     label = "统一认证",
                     connected = casOk,
                     onClick = { if (!casOk) onOpenLogin(AuthKind.CAS) else onOpenAcademic() },
+                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
                     label = "教务",
                     connected = zfOk,
                     onClick = { if (!zfOk) onOpenLogin(AuthKind.ZF) else onOpenAcademic() },
+                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
                     label = "校园卡",
                     connected = cardOk,
                     onClick = onOpenCampusCard,
+                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
+            }
             }
         }
     }
@@ -610,13 +654,15 @@ private fun HeroServiceChip(
     label: String,
     connected: Boolean,
     onClick: () -> Unit,
+    palette: HomeBannerPalette,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (connected) 0.78f else 0.48f),
-        contentColor = if (connected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = palette.glass,
+        contentColor = if (connected) palette.content else palette.content.copy(alpha = 0.74f),
+        border = BorderStroke(1.dp, palette.glassBorder),
         modifier = modifier,
     ) {
         Row(
@@ -631,7 +677,7 @@ private fun HeroServiceChip(
                     .size(6.dp)
                     .clip(CircleShape)
                     .background(
-                        if (connected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        if (connected) palette.positive else palette.content.copy(alpha = 0.32f),
                     ),
             )
             Spacer(Modifier.width(5.dp))

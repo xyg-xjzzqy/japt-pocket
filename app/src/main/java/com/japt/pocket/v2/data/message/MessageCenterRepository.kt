@@ -8,11 +8,14 @@ import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.hall.ServiceHallParser
 import com.japt.pocket.v2.data.portal.PortalClient
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -27,116 +30,165 @@ import javax.inject.Singleton
 class MessageCenterRepository @Inject constructor(
     private val portalClient: PortalClient,
     private val cacheStore: EncryptedCacheStore,
+    private val authSession: AuthSessionController,
 ) {
+    private val cacheMutex = Mutex()
+
     fun observeSnapshot(): Flow<CachedSnapshot<MessageCenterSnapshot>?> =
         cacheStore.observe(CACHE_KEY, MessageCenterSnapshot.serializer())
 
     suspend fun refresh(): MessageCenterSnapshot = coroutineScope {
-        val prev = cacheStore.get(CACHE_KEY, MessageCenterSnapshot.serializer())?.value
-            ?: MessageCenterSnapshot()
-
-        val msgTask = async { fetchMessages() }
-        val todoTask = async { fetchUnifiedTodos() }
-
-        val (messages, msgRelogin) = msgTask.await()
-        val (todos, todoRelogin) = todoTask.await()
-        if (messages == null && todos == null && (msgRelogin || todoRelogin)) {
-            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        val epoch = authSession.currentCasAccountEpoch()
+        val msgTask = async { captureOutcome { fetchMessages() } }
+        val todoTask = async { captureOutcome { fetchUnifiedTodos() } }
+        when (val merged = MessageCenterRefreshPolicy.merge(msgTask.await(), todoTask.await())) {
+            is MessageRefreshMerge.Success -> {
+                // 只有消息与待办都成功才整体替换缓存；失败/部分失败绝不写旧值混充新鲜数据。
+                cacheMutex.withLock {
+                    if (epoch == authSession.currentCasAccountEpoch()) {
+                        cacheStore.put(CACHE_KEY, AuthKind.CAS, merged.snapshot, MessageCenterSnapshot.serializer())
+                    }
+                }
+                merged.snapshot
+            }
+            is MessageRefreshMerge.Failure -> throw merged.error
         }
-
-        val merged = MessageCenterSnapshot(
-            messages = messages ?: prev.messages,
-            todos = todos ?: prev.todos,
-        )
-        cacheStore.put(CACHE_KEY, AuthKind.CAS, merged, MessageCenterSnapshot.serializer())
-        merged
     }
 
     suspend fun fetchMessageDetail(item: PortalMessageItem): PortalMessageItem {
-        val env = runCatching {
-            portalClient.get("api/uppmessage/message/queryMessageDetail/${item.id}")
-        }.getOrNull() ?: return item
-        if (!env.success || env.data == null) return item
-        val detail = MessageCenterParser.parseMessageDetail(env.data, item)
-        updateCache { cur ->
-            cur.copy(messages = cur.messages.map { if (it.id == detail.id) detail.copy(isRead = true) else it })
-        }
-        return detail.copy(isRead = true)
-    }
-
-    suspend fun markAllMessagesRead(): String {
-        val env = portalClient.post("api/uppmessage/message/quickMarkRead", "{}")
+        val epoch = authSession.currentCasAccountEpoch()
+        val env = portalClient.get("api/uppmessage/message/queryMessageDetail/${item.id}")
         if (env.statusCode == PortalClient.RELOGIN_CODE) {
             throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
         }
-        updateCache { cur ->
+        if (!env.success) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载消息详情失败" })
+        }
+        val data = env.data as? JsonObject ?: throw AppError.Parse("消息详情返回格式异常")
+        val detail = MessageCenterParser.parseMessageDetail(data, item).copy(isRead = true)
+        updateCache(epoch) { cur ->
+            cur.copy(messages = cur.messages.map { if (it.id == detail.id) detail else it })
+        }
+        return detail
+    }
+
+    suspend fun markAllMessagesRead(): String {
+        val epoch = authSession.currentCasAccountEpoch()
+        // 与门户消息中心“全部已读”请求一致：messageTypeId 为空表示全部类型。
+        val env = portalClient.post(
+            "api/uppmessage/message/quickMarkRead",
+            MARK_ALL_READ_BODY,
+        )
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        }
+        if (!env.success) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "全部标记已读失败，本地未读状态未修改" })
+        }
+        updateCache(epoch) { cur ->
             cur.copy(messages = cur.messages.map { it.copy(isRead = true) })
         }
         return env.message.ifBlank { "已将全部消息标记为已读" }
     }
 
     suspend fun markTodoRead(itemId: String) {
-        runCatching {
-            portalClient.get(
-                "api/uppcard/unifiedtodo/readItem",
-                mapOf("itemId" to itemId, "id" to itemId),
-            )
+        if (itemId.isBlank()) return
+        val epoch = authSession.currentCasAccountEpoch()
+        val env = portalClient.get(
+            "api/uppcard/unifiedtodo/readItem",
+            mapOf("itemId" to itemId, "id" to itemId),
+        )
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
         }
-        updateCache { cur ->
+        if (!env.success) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "待办标记已读失败，状态未修改" })
+        }
+        updateCache(epoch) { cur ->
             cur.copy(todos = cur.todos.map { if (it.id == itemId) it.copy(isRead = true) else it })
         }
     }
 
-    private suspend fun fetchMessages(): Pair<List<PortalMessageItem>?, Boolean> {
-        return try {
-            val env = portalClient.get(
-                "api/uppmessage/message/queryUserMessagePage",
-                mapOf("pageNum" to "1", "pageSize" to "30"),
-            )
-            when {
-                env.statusCode == PortalClient.RELOGIN_CODE -> null to true
-                env.success && env.data != null -> MessageCenterParser.parseMessages(env.data) to false
-                else -> null to false
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: AppError.ReLoginRequired) {
-            null to true
-        } catch (_: Throwable) {
-            null to false
+    private suspend fun fetchMessages(): List<PortalMessageItem> {
+        val env = portalClient.get(
+            "api/uppmessage/message/queryUserMessagePage",
+            messagePageParams(pageNum = 1, pageSize = 30),
+        )
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        }
+        if (!env.success || env.data == null) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载校内消息失败" })
+        }
+        return MessageCenterParser.parseMessages(env.data)
+    }
+
+    private suspend fun fetchUnifiedTodos(): List<UnifiedTodoItem> {
+        val body = buildJsonObject {
+            put("pageNum", 1)
+            put("pageSize", 30)
+            put("status", "0")
+        }.toString()
+        val env = portalClient.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", body)
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        }
+        if (!env.success || env.data == null) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载统一待办失败" })
+        }
+        return MessageCenterParser.parseTodos(env.data)
+    }
+
+    private suspend fun updateCache(
+        expectedEpoch: Long,
+        transform: (MessageCenterSnapshot) -> MessageCenterSnapshot,
+    ) {
+        cacheMutex.withLock {
+            if (expectedEpoch != authSession.currentCasAccountEpoch()) return@withLock
+            val cur = cacheStore.get(CACHE_KEY, MessageCenterSnapshot.serializer())?.value
+                ?: MessageCenterSnapshot()
+            // get 会切换到 IO 调度器挂起；恢复后再次核对账号代次，防止旧账号结果写入新账号缓存。
+            if (expectedEpoch != authSession.currentCasAccountEpoch()) return@withLock
+            cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), MessageCenterSnapshot.serializer())
         }
     }
 
-    private suspend fun fetchUnifiedTodos(): Pair<List<UnifiedTodoItem>?, Boolean> {
-        return try {
-            val body = buildJsonObject {
-                put("pageNum", 1)
-                put("pageSize", 30)
-                put("status", "0")
-            }.toString()
-            val env = portalClient.post("api/uppcard/unifiedtodo/queryItemDataPage", body)
-            when {
-                env.statusCode == PortalClient.RELOGIN_CODE -> null to true
-                env.success && env.data != null -> MessageCenterParser.parseTodos(env.data) to false
-                else -> null to false
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: AppError.ReLoginRequired) {
-            null to true
-        } catch (_: Throwable) {
-            null to false
-        }
-    }
-
-    private suspend fun updateCache(transform: (MessageCenterSnapshot) -> MessageCenterSnapshot) {
-        val cur = cacheStore.get(CACHE_KEY, MessageCenterSnapshot.serializer())?.value
-            ?: MessageCenterSnapshot()
-        cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), MessageCenterSnapshot.serializer())
+    private suspend fun <T> captureOutcome(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     companion object {
         const val CACHE_KEY = "portal_message_center_v1"
+
+        /**
+         * 门户消息中心实际发送的分页条件。服务端要求把筛选/排序开关一并带上，
+         * 只传 pageNum/pageSize 会被判为参数不完整而返回业务失败。
+         */
+        internal fun messagePageParams(
+            pageNum: Int,
+            pageSize: Int,
+            messageTypeId: String = "",
+            keyword: String? = null,
+            sorter: String = "",
+            unreadOnly: Boolean = false,
+            readStoreOnly: Boolean = false,
+            readTodayOnly: Boolean = false,
+        ): Map<String, String> = buildMap {
+            put("sorter", sorter)
+            if (keyword != null) put("keyword", keyword)
+            put("unreadOnly", unreadOnly.toString())
+            put("readStoreOnly", readStoreOnly.toString())
+            put("readTodayOnly", readTodayOnly.toString())
+            put("pageNum", pageNum.toString())
+            put("pageSize", pageSize.toString())
+            put("messageTypeId", messageTypeId)
+        }
+
+        internal const val MARK_ALL_READ_BODY = "{\"messageTypeId\":\"\"}"
     }
 }
 

@@ -29,7 +29,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val prefs by uiPrefsStore.flow.collectAsStateWithLifecycle(initialValue = UiPrefs())
+            // 必须等 DataStore 首次读出再创建 NavHost：否则 remember 会把默认 HOME 当作初始路由，
+            // 用户设置的“启动页=课表”在冷启动时会被永久忽略。
+            val loadedPrefs by uiPrefsStore.flow.collectAsStateWithLifecycle(initialValue = null)
+            val prefs = loadedPrefs ?: return@setContent
             val systemDark = isSystemInDarkTheme()
             val dark = when (prefs.darkMode) {
                 DarkMode.SYSTEM -> systemDark

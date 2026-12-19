@@ -86,6 +86,7 @@ import com.japt.pocket.v2.core.qr.QrDecoder
 import com.japt.pocket.v2.data.qzxy.NearbyBleDevice
 import com.japt.pocket.v2.data.qzxy.QzxyActiveOrder
 import com.japt.pocket.v2.data.qzxy.QzxyBleScanner
+import com.japt.pocket.v2.data.qzxy.QzxyBleStartResult
 import com.japt.pocket.v2.data.qzxy.QzxyDevice
 import com.japt.pocket.v2.data.qzxy.QzxyDryerMode
 import com.japt.pocket.v2.data.qzxy.QzxyRepository
@@ -113,6 +114,8 @@ data class QzxyUiState(
     val activeOrder: QzxyActiveOrder? = null,
     val loading: Boolean = false,
     val busy: Boolean = false,
+    val busyLabel: String? = null,
+    val occupiedPrompt: QzxyBleStartResult.Occupied? = null,
     val candidateUseCode: String? = null,
     val candidateRemainTimes: Int? = null,
     val dryerPickerDevice: QzxyDevice? = null,
@@ -122,9 +125,10 @@ data class QzxyUiState(
 )
 
 private data class QzxyVolatile(
-    val activeOrder: QzxyActiveOrder? = null,
     val loading: Boolean = false,
     val busy: Boolean = false,
+    val busyLabel: String? = null,
+    val occupiedPrompt: QzxyBleStartResult.Occupied? = null,
     val candidateUseCode: String? = null,
     val candidateRemainTimes: Int? = null,
     val dryerPickerDevice: QzxyDevice? = null,
@@ -145,19 +149,21 @@ class QzxyWaterViewModel @Inject constructor(
     val state: StateFlow<QzxyUiState> = combine(
         repo.session,
         repo.observeWallet(),
-        repo.observeSavedDevices(),
+        combine(repo.observeSavedDevices(), repo.observeActiveOrder()) { d, a -> d to a },
         combine(bleScanner.devices, bleScanner.scanning) { d, s -> d to s },
         volatile,
-    ) { session, wallet, devices, (nearby, scanning), v ->
+    ) { session, wallet, (devices, activeOrder), (nearby, scanning), v ->
         QzxyUiState(
             session = session,
             wallet = wallet ?: QzxyWalletSnapshot(),
             savedDevices = devices,
             nearbyDevices = nearby,
             bleScanning = scanning,
-            activeOrder = v.activeOrder,
+            activeOrder = activeOrder,
             loading = v.loading,
             busy = v.busy,
+            busyLabel = v.busyLabel,
+            occupiedPrompt = v.occupiedPrompt,
             candidateUseCode = v.candidateUseCode,
             candidateRemainTimes = v.candidateRemainTimes,
             dryerPickerDevice = v.dryerPickerDevice,
@@ -185,6 +191,14 @@ class QzxyWaterViewModel @Inject constructor(
 
     fun consumeMessage() = volatile.update { it.copy(message = null) }
     fun dismissDryerPicker() = volatile.update { it.copy(dryerPickerDevice = null, dryerModes = emptyList()) }
+    fun dismissOccupiedPrompt() = volatile.update { it.copy(occupiedPrompt = null) }
+
+    fun clearLocalActiveOrder() {
+        viewModelScope.launch {
+            repo.clearLocalActiveOrder()
+            volatile.update { it.copy(message = "已清除本机进行中状态") }
+        }
+    }
 
     fun sendSms(phone: String, onSent: () -> Unit) {
         if (volatile.value.busy) return
@@ -236,8 +250,10 @@ class QzxyWaterViewModel @Inject constructor(
 
     fun logout() {
         bleScanner.stopScan()
-        repo.logout()
-        volatile.update { QzxyVolatile(message = "已退出趣智账号") }
+        viewModelScope.launch {
+            repo.logout()
+            volatile.update { QzxyVolatile(message = "已退出趣智账号") }
+        }
     }
 
     fun notifyMessage(msg: String) = volatile.update { it.copy(message = msg) }
@@ -293,20 +309,28 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun requestStartDevice(device: QzxyDevice) {
+        if (volatile.value.busy) return
         if (device.isHairDryer && !device.isBle) {
+            volatile.update {
+                it.copy(busy = true, busyLabel = "正在查询烘干套餐…", error = null)
+            }
             viewModelScope.launch {
-                volatile.update { it.copy(busy = true, error = null) }
                 try {
                     val modes = repo.fetchDryerModes(device)
                     if (modes.isEmpty()) {
+                        // 查询套餐结束即释放加载态；否则 startNow 的 busy 防重入会把页面永久锁死。
+                        volatile.update { it.copy(busy = false, busyLabel = null) }
                         startNow(device, modeId = null)
                     } else {
-                        volatile.update { it.copy(busy = false, dryerPickerDevice = device, dryerModes = modes) }
+                        volatile.update {
+                            it.copy(busy = false, busyLabel = null, dryerPickerDevice = device, dryerModes = modes)
+                        }
                     }
                 } catch (e: CancellationException) {
+                    if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
                     throw e
                 } catch (e: Throwable) {
-                    volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
                 }
             }
         } else {
@@ -315,53 +339,146 @@ class QzxyWaterViewModel @Inject constructor(
     }
 
     fun startNow(device: QzxyDevice, modeId: Int? = null) {
+        if (volatile.value.busy) return
+        // 在启动协程前同步占位，防止连点/套餐弹窗重复发起开阀；后续无论结果如何都由 finally 释放。
+        volatile.update {
+            it.copy(
+                busy = true,
+                busyLabel = if (device.isBle) "正在连接蓝牙水表…" else "正在开启设备…",
+                error = null,
+                occupiedPrompt = null,
+                dryerPickerDevice = null,
+                dryerModes = emptyList(),
+            )
+        }
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null, dryerPickerDevice = null, dryerModes = emptyList()) }
             try {
-                val active = if (device.isBle) {
-                    repo.startBleMeter(device)
+                if (device.isBle) {
+                    when (
+                        val res = repo.startBleMeter(device) { step ->
+                            volatile.update { it.copy(busyLabel = step) }
+                        }
+                    ) {
+                        is QzxyBleStartResult.Started -> {
+                            volatile.update {
+                                it.copy(
+                                    busy = false,
+                                    busyLabel = null,
+                                    message = if (res.resumed) {
+                                        "已恢复进行中的蓝牙用水，可随时停止结算"
+                                    } else {
+                                        "蓝牙水表已开阀，正在计费"
+                                    },
+                                )
+                            }
+                        }
+                        is QzxyBleStartResult.Recovered -> {
+                            volatile.update { it.copy(busy = false, busyLabel = null, message = res.message) }
+                            refreshAll()
+                        }
+                        is QzxyBleStartResult.Occupied -> {
+                            volatile.update { it.copy(busy = false, busyLabel = null, occupiedPrompt = res) }
+                        }
+                    }
                 } else {
                     repo.startCloudDevice(device, modeId = modeId)
-                }
-                volatile.update {
-                    it.copy(
-                        busy = false,
-                        activeOrder = active,
-                        message = if (active.viaBle) "蓝牙水表已开阀，正在计费" else "已开启 ${device.deviceName}",
-                    )
+                    volatile.update {
+                        it.copy(
+                            busy = false,
+                            busyLabel = null,
+                            message = "已开启 ${device.deviceName}",
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+            } finally {
+                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
             }
         }
     }
 
     fun stopActive() {
         if (volatile.value.busy) return
-        val active = volatile.value.activeOrder ?: return
+        val active = state.value.activeOrder ?: return
+        volatile.update {
+            it.copy(
+                busy = true,
+                busyLabel = if (active.viaBle) "正在连接水表关阀…" else "正在关闭并查询结算…",
+                error = null,
+            )
+        }
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
             try {
-                val costYuan = if (active.viaBle) {
-                    repo.stopBleMeter(active)
+                val msg = if (active.viaBle) {
+                    val settle = repo.stopBleMeter(active) { step ->
+                        volatile.update { it.copy(busyLabel = step) }
+                    }
+                    formatBleSettleMessage(settle)
                 } else {
-                    repo.stopCloudDevice(active)
+                    val costYuan = repo.stopCloudDevice(active)
+                    if (costYuan != null) {
+                        "已关闭并结算，本次消费 ¥${"%.2f".format(costYuan)}"
+                    } else {
+                        "已关闭设备，消费金额将在账单中同步"
+                    }
                 }
-                val msg = if (costYuan != null) {
-                    "已关闭并结算，本次消费 ¥${"%.2f".format(costYuan)}"
-                } else {
-                    "已关闭设备，消费金额将在账单中同步"
-                }
-                volatile.update { it.copy(busy = false, activeOrder = null, message = msg) }
+                volatile.update { it.copy(busy = false, busyLabel = null, message = msg) }
                 refreshAll()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+            } finally {
+                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
             }
         }
+    }
+
+    fun forceStopOccupied(device: QzxyDevice) {
+        if (volatile.value.busy) return
+        volatile.update {
+            it.copy(
+                busy = true,
+                busyLabel = "正在连接水表关阀…",
+                occupiedPrompt = null,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val settle = repo.forceStopOccupiedBleMeter(device) { step ->
+                    volatile.update { it.copy(busyLabel = step) }
+                }
+                val baseMsg = formatBleSettleMessage(settle)
+                val suffix = if (settle.recordCleared) "，现在可重新一键开水" else "；请靠近水表重试清理，勿重复关阀"
+                volatile.update {
+                    it.copy(
+                        busy = false,
+                        busyLabel = null,
+                        message = "$baseMsg$suffix",
+                    )
+                }
+                refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+            } finally {
+                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
+            }
+        }
+    }
+
+    private fun formatBleSettleMessage(settle: QzxyRepository.BleSettleOutcome): String = when {
+        !settle.recordCleared ->
+            "水表已关阀，但本地记录清理未确认；已保留进行中状态，请靠近水表重试并核对账单，切勿重复结算"
+        settle.costYuan != null ->
+            "已关闭并结算，本次消费 ¥${"%.2f".format(settle.costYuan)}"
+        else ->
+            "已关闭水表，消费金额将在账单中同步"
     }
 
     fun generateCandidateCode() {
@@ -433,6 +550,7 @@ fun QzxyWaterScreen(
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showActiveExitDialog by remember { mutableStateOf(false) }
+    var showClearLocalOrderDialog by remember { mutableStateOf(false) }
 
     fun attemptBack() {
         if (state.activeOrder != null) showActiveExitDialog = true else onBack()
@@ -518,7 +636,7 @@ fun QzxyWaterScreen(
         AlertDialog(
             onDismissRequest = { showActiveExitDialog = false },
             title = { Text("当前正在出水计费中") },
-            text = { Text("直接离开页面可能会丢失当前设备的关闭与结算按钮，建议先结束出水再返回。") },
+            text = { Text("离开后进行中卡片仍会保存在本页，回来即可继续停止并结算；建议洗完后直接点「停止用水并结算」。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -526,11 +644,60 @@ fun QzxyWaterScreen(
                         onBack()
                     },
                 ) {
-                    Text("仍要离开")
+                    Text("暂时离开")
                 }
             },
             dismissButton = {
                 Button(onClick = { showActiveExitDialog = false }) { Text("留在此页") }
+            },
+        )
+    }
+
+    state.occupiedPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissOccupiedPrompt,
+            title = { Text("水表当前正在出水中") },
+            text = {
+                Text(
+                    "${prompt.message}\n\n如果这是你自己刚才未关闭的水表，或前一位同学忘关水，可以点击「直接关水结算」；如果是他人正在洗澡，请点击取消。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        withBlePermission { viewModel.forceStopOccupied(prompt.device) }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("直接关水结算")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissOccupiedPrompt) { Text("取消") }
+            },
+        )
+    }
+
+    if (showClearLocalOrderDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLocalOrderDialog = false },
+            title = { Text("仅清除本机进行中状态？") },
+            text = { Text("此操作只会移除本页显示的计时卡片，不会向水表发送关阀指令。仅在确认水表已通过按键或其他方式关闭时使用。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLocalOrderDialog = false
+                        viewModel.clearLocalActiveOrder()
+                    },
+                ) {
+                    Text("确认清除")
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showClearLocalOrderDialog = false }) { Text("取消") }
             },
         )
     }
@@ -571,6 +738,32 @@ fun QzxyWaterScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                state.busyLabel?.takeIf { state.busy && it.isNotBlank() }?.let { step ->
+                    item(key = "ble_progress") {
+                        BentoCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    text = step,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 state.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
                     item(key = "err") {
                         ErrorStateCard(
@@ -596,10 +789,12 @@ fun QzxyWaterScreen(
                             QzxyActiveOrderCard(
                                 active = active,
                                 busy = state.busy,
+                                busyLabel = state.busyLabel,
                                 onStop = {
                                     if (active.viaBle) withBlePermission { viewModel.stopActive() }
                                     else viewModel.stopActive()
                                 },
+                                onClearLocal = { showClearLocalOrderDialog = true },
                             )
                         }
                     }
@@ -1120,7 +1315,9 @@ private fun QzxyAccountCard(
 private fun QzxyActiveOrderCard(
     active: QzxyActiveOrder,
     busy: Boolean,
+    busyLabel: String?,
     onStop: () -> Unit,
+    onClearLocal: () -> Unit,
 ) {
     var elapsedSec by remember(active.startedAtMillis) {
         mutableLongStateOf(((System.currentTimeMillis() - active.startedAtMillis) / 1000L).coerceAtLeast(0L))
@@ -1145,7 +1342,7 @@ private fun QzxyActiveOrderCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(active.device.deviceName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = if (active.viaBle) "蓝牙水表使用中" else "正在用水中",
+                    text = if (active.viaBle) "蓝牙水表使用中（已保存进度）" else "正在用水中",
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -1168,9 +1365,21 @@ private fun QzxyActiveOrderCard(
             if (busy) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onError)
                 Spacer(Modifier.width(8.dp))
-                Text("正在关闭并结算…")
+                Text(busyLabel ?: "正在关闭并结算…")
             } else {
                 Text("停止用水并结算")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(
+                onClick = onClearLocal,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
             }
         }
     }

@@ -69,6 +69,8 @@ data class NoticeDetail(
     val origin: String = "",
     val blocks: List<NoticeBlock> = emptyList(),
     val diagnostic: String = "",
+    /** 非空表示返回的是登录页/错误页/空壳/无正文页面，调用方不得把它当作公告正文展示。 */
+    val rejectedReason: String = "",
 ) {
     val isEmpty: Boolean get() = blocks.isEmpty()
 }

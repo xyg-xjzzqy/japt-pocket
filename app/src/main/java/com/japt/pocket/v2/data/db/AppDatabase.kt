@@ -227,7 +227,7 @@ interface ScheduleDao {
         CourseEntity::class,
     ],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 @TypeConverters(ScheduleConverters::class)
 abstract class AppDatabase : RoomDatabase() {

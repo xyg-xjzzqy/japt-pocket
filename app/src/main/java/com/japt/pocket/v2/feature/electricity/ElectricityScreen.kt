@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,6 +83,7 @@ import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.electricity.BoundDormMeter
 import com.japt.pocket.v2.data.electricity.DailyElectricUse
 import com.japt.pocket.v2.data.electricity.DormWaterMeter
@@ -92,8 +94,11 @@ import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.electricity.WanxiaoCloudLoginResult
 import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
 import com.japt.pocket.v2.data.electricity.WanxiaoRoomNode
+import com.japt.pocket.v2.data.wanxiao.SmsCooldown
+import com.japt.pocket.v2.data.wanxiao.StaleSessionException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -146,6 +151,7 @@ private data class ElecVolatile(
 @HiltViewModel
 class ElectricityViewModel @Inject constructor(
     private val repo: ElectricityRepository,
+    private val authSession: AuthSessionController,
 ) : ViewModel() {
 
     private val volatile = MutableStateFlow(
@@ -155,6 +161,14 @@ class ElectricityViewModel @Inject constructor(
             defaultStudentAccount = repo.defaultStudentAccount(),
         ),
     )
+    private var casEpochSeen: Long = authSession.currentCasAccountEpoch()
+    private var uiGuard: Long = 0L
+    private var refreshJob: Job? = null
+    private var authJob: Job? = null
+    private var nodesJob: Job? = null
+
+    private fun isCurrentUi(guard: Long, epoch: Long): Boolean =
+        guard == uiGuard && epoch == authSession.currentCasAccountEpoch()
 
     val state: StateFlow<ElectricityUiState> = combine(
         repo.observeSnapshot(),
@@ -193,24 +207,63 @@ class ElectricityViewModel @Inject constructor(
                 refresh()
             }
         }
+        // CAS 退出/换号：取消旧账号请求，清空旧账号内存状态并让仓库代次/缓存失效。
+        viewModelScope.launch {
+            authSession.casAccountEpoch.collect { epoch ->
+                if (epoch != casEpochSeen) {
+                    casEpochSeen = epoch
+                    uiGuard++
+                    refreshJob?.cancel(); refreshJob = null
+                    authJob?.cancel(); authJob = null
+                    nodesJob?.cancel(); nodesJob = null
+                    volatile.value = ElecVolatile(
+                        hasCloudSession = repo.hasCloudToken(),
+                        savedPhone = repo.savedPhoneHint(),
+                        defaultStudentAccount = repo.defaultStudentAccount(),
+                    )
+                    runCatching { repo.onCasAccountChanged() }
+                }
+            }
+        }
     }
 
     fun consumeMessage() = volatile.update { it.copy(message = null) }
     fun notifyMessage(msg: String) = volatile.update { it.copy(message = msg) }
 
     fun selectBoundMeter(roomVerify: String) {
-        viewModelScope.launch { repo.selectBoundMeter(roomVerify) }
-    }
-
-    fun refresh() {
         viewModelScope.launch {
-            volatile.update { it.copy(loading = true, error = null) }
             try {
-                repo.refresh()
-                volatile.update { it.copy(loading = false, error = null) }
+                repo.selectBoundMeter(roomVerify)
+            } catch (e: StaleSessionException) {
+                return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                volatile.update { it.copy(error = e.toUserMessage()) }
+                return@launch
+            }
+            refresh()
+        }
+    }
+
+    fun refresh() {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            volatile.update { it.copy(loading = true, error = null) }
+            try {
+                repo.refresh()
+                if (!isCurrentUi(guard, epoch)) return@launch
+                volatile.update { it.copy(loading = false, error = null) }
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) {
+                    volatile.update { it.copy(loading = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
@@ -225,7 +278,10 @@ class ElectricityViewModel @Inject constructor(
         threshold: Double,
         onSuccess: () -> Unit,
     ) {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             volatile.update { it.copy(loading = true, error = null) }
             try {
                 val cur = repo.getSnapshot().config
@@ -241,26 +297,41 @@ class ElectricityViewModel @Inject constructor(
                     ),
                 )
                 repo.refresh()
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loading = false, error = null, message = "已同步宿舍电费") }
                 onSuccess()
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) {
+                    volatile.update { it.copy(loading = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun sendWanxiaoSms(phone: String, onSent: () -> Unit) {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
             volatile.update { it.copy(smsBusy = true, error = null) }
             try {
                 val msg = repo.sendSmsCode(phone)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(smsBusy = false, message = msg) }
                 onSent()
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) {
+                    volatile.update { it.copy(smsBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(smsBusy = false, error = e.toUserMessage()) }
             }
         }
@@ -272,14 +343,23 @@ class ElectricityViewModel @Inject constructor(
         onAutoBound: () -> Unit,
         onDetectedFields: (String?, String?, String?) -> Unit,
     ) {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
             volatile.update { it.copy(loginBusy = true, error = null) }
             try {
                 val res = repo.loginWithSms(phone, smsCode)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 applyLoginResult(res, onAutoBound, onDetectedFields, onNeedSms = {})
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) {
+                    volatile.update { it.copy(loginBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loginBusy = false, error = e.toUserMessage()) }
             }
         }
@@ -292,14 +372,23 @@ class ElectricityViewModel @Inject constructor(
         onDetectedFields: (String?, String?, String?) -> Unit,
         onNeedSms: () -> Unit,
     ) {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
             volatile.update { it.copy(loginBusy = true, error = null) }
             try {
                 val res = repo.loginCloud(phone, password)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 applyLoginResult(res, onAutoBound, onDetectedFields, onNeedSms)
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) {
+                    volatile.update { it.copy(loginBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loginBusy = false, error = e.toUserMessage()) }
             }
         }
@@ -343,7 +432,10 @@ class ElectricityViewModel @Inject constructor(
 
     fun loadAreas(schoolCode: String, payProId: String = "0") {
         if (schoolCode.isBlank()) return
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        nodesJob?.cancel()
+        nodesJob = viewModelScope.launch {
             volatile.update {
                 it.copy(
                     loadingNodes = true,
@@ -356,11 +448,13 @@ class ElectricityViewModel @Inject constructor(
             }
             try {
                 val areaList = repo.fetchAreas(schoolCode, payProId)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 if (areaList.isNotEmpty()) {
                     volatile.update { it.copy(loadingNodes = false, areas = areaList) }
                 } else {
                     // 部分学校不区分校区，直接拉取 areaId=1 楼栋
                     val bldgs = repo.fetchBuildings(schoolCode, areaId = "1", payProId = payProId)
+                    if (!isCurrentUi(guard, epoch)) return@launch
                     volatile.update {
                         it.copy(
                             loadingNodes = false,
@@ -369,21 +463,28 @@ class ElectricityViewModel @Inject constructor(
                         )
                     }
                 }
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) volatile.update { it.copy(loadingNodes = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loadingNodes = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun loadBuildings(schoolCode: String, areaId: String, payProId: String = "0") {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        nodesJob?.cancel()
+        nodesJob = viewModelScope.launch {
             volatile.update {
                 it.copy(loadingNodes = true, buildings = emptyList(), levels = emptyList(), rooms = emptyList(), error = null)
             }
             try {
                 val list = repo.fetchBuildings(schoolCode, areaId, payProId)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update {
                     it.copy(
                         loadingNodes = false,
@@ -391,71 +492,112 @@ class ElectricityViewModel @Inject constructor(
                         message = if (list.isEmpty()) "该校区下未返回楼栋列表" else null,
                     )
                 }
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) volatile.update { it.copy(loadingNodes = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loadingNodes = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun loadLevelsOrRooms(schoolCode: String, areaId: String, buildId: String, payProId: String = "0") {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        nodesJob?.cancel()
+        nodesJob = viewModelScope.launch {
             volatile.update { it.copy(loadingNodes = true, levels = emptyList(), rooms = emptyList(), error = null) }
             try {
                 val levelList = runCatching { repo.fetchLevels(schoolCode, areaId, buildId, payProId) }.getOrDefault(emptyList())
+                if (!isCurrentUi(guard, epoch)) return@launch
                 if (levelList.isNotEmpty()) {
                     volatile.update { it.copy(loadingNodes = false, levels = levelList) }
                 } else {
                     val roomList = repo.fetchRooms(schoolCode, areaId, buildId, levelId = "-1", payProId = payProId)
+                    if (!isCurrentUi(guard, epoch)) return@launch
                     volatile.update { it.copy(loadingNodes = false, rooms = roomList) }
                 }
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) volatile.update { it.copy(loadingNodes = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loadingNodes = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun loadRooms(schoolCode: String, areaId: String, buildId: String, levelId: String, payProId: String = "0") {
-        viewModelScope.launch {
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        nodesJob?.cancel()
+        nodesJob = viewModelScope.launch {
             volatile.update { it.copy(loadingNodes = true, rooms = emptyList(), error = null) }
             try {
                 val list = repo.fetchRooms(schoolCode, areaId, buildId, levelId, payProId)
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loadingNodes = false, rooms = list) }
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) volatile.update { it.copy(loadingNodes = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
                 volatile.update { it.copy(loadingNodes = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun bindCloudRoom(schoolCode: String, payProId: String, labelPrefix: String, room: WanxiaoRoomNode, onBound: () -> Unit) {
-        viewModelScope.launch {
-            val cur = repo.getSnapshot().config
-            repo.saveConfig(
-                cur.copy(
-                    mode = ElectricityMode.CLOUD_LOGIN,
-                    schoolCode = schoolCode.trim(),
-                    payProId = payProId.trim().ifBlank { "0" },
-                    roomVerify = room.id,
-                    roomDisplayName = listOf(labelPrefix, room.name).filter { it.isNotBlank() }.joinToString(" "),
-                ),
-            )
-            volatile.update { it.copy(error = null, message = "已绑定宿舍：${room.name}") }
-            onBound()
-            refresh()
+        val guard = uiGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
+            try {
+                val cur = repo.getSnapshot().config
+                repo.saveConfig(
+                    cur.copy(
+                        mode = ElectricityMode.CLOUD_LOGIN,
+                        schoolCode = schoolCode.trim(),
+                        payProId = payProId.trim().ifBlank { "0" },
+                        roomVerify = room.id,
+                        roomDisplayName = listOf(labelPrefix, room.name).filter { it.isNotBlank() }.joinToString(" "),
+                    ),
+                )
+                if (!isCurrentUi(guard, epoch)) return@launch
+                volatile.update { it.copy(error = null, message = "已绑定宿舍：${room.name}") }
+                onBound()
+                refresh()
+            } catch (e: StaleSessionException) {
+                if (isCurrentUi(guard, epoch)) volatile.update { it.copy(loading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isCurrentUi(guard, epoch)) return@launch
+                volatile.update { it.copy(error = e.toUserMessage()) }
+            }
         }
     }
 
     fun logoutCloud() {
+        uiGuard++
+        refreshJob?.cancel(); refreshJob = null
+        authJob?.cancel(); authJob = null
+        nodesJob?.cancel(); nodesJob = null
         repo.clearCloudAuth()
         volatile.update {
             it.copy(
+                loading = false,
+                loginBusy = false,
+                smsBusy = false,
+                loadingNodes = false,
                 hasCloudSession = false,
                 savedPhone = "",
+                detectedSchoolName = "",
+                diagnosticsSummary = "",
                 historyRooms = emptyList(),
                 areas = emptyList(),
                 buildings = emptyList(),
@@ -519,7 +661,8 @@ fun ElectricityScreen(
 
     var phone by remember(state.savedPhone) { mutableStateOf(state.savedPhone) }
     var smsCode by remember { mutableStateOf("") }
-    var smsCooldown by remember { mutableIntStateOf(0) }
+    var smsCooldownDeadline by remember { mutableLongStateOf(0L) }
+    var smsCooldownSeconds by remember { mutableIntStateOf(0) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -527,10 +670,12 @@ fun ElectricityScreen(
     var selectedBuilding by remember { mutableStateOf<WanxiaoRoomNode?>(null) }
     var selectedLevel by remember { mutableStateOf<WanxiaoRoomNode?>(null) }
 
-    LaunchedEffect(smsCooldown) {
-        if (smsCooldown > 0) {
-            delay(1_000L)
-            smsCooldown -= 1
+    LaunchedEffect(smsCooldownDeadline) {
+        while (true) {
+            val remain = SmsCooldown.remainingSeconds(smsCooldownDeadline, System.currentTimeMillis())
+            smsCooldownSeconds = remain
+            if (remain <= 0) break
+            delay(250L)
         }
     }
 
@@ -823,14 +968,16 @@ fun ElectricityScreen(
                                         )
                                         OutlinedButton(
                                             onClick = {
-                                                viewModel.sendWanxiaoSms(phone) { smsCooldown = 60 }
+                                                viewModel.sendWanxiaoSms(phone) {
+                                                    smsCooldownDeadline = SmsCooldown.deadlineAfter(System.currentTimeMillis())
+                                                }
                                             },
-                                            enabled = !state.smsBusy && !state.loginBusy && smsCooldown == 0 && phone.length == 11,
+                                            enabled = !state.smsBusy && !state.loginBusy && smsCooldownSeconds == 0 && phone.length == 11,
                                         ) {
                                             if (state.smsBusy) {
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                             } else {
-                                                Text(if (smsCooldown > 0) "${smsCooldown}s" else "获取验证码")
+                                                Text(if (smsCooldownSeconds > 0) "${smsCooldownSeconds}s" else "获取验证码")
                                             }
                                         }
                                     }

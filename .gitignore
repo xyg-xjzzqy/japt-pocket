@@ -1,20 +1,35 @@
+# IDE / Android Studio
 *.iml
+/.idea/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# Gradle / Kotlin build output
 .gradle/
 .kotlin/
+/build/
+/app/build/
+/app/schemas/
+
+# Local SDK path and signing configuration (machine-specific)
 /local.properties
 /keystore.properties
-/.idea/
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-app/build/
-app/schemas/
-*.apk
-*.aab
+
+# Signing material — never commit the release keystore
 *.jks
 *.keystore
+
+# Packaged artifacts stay local; fetch releases from GitHub Releases instead
+/dist/
+*.apk
+*.aab
+
+# Local build / diagnostic logs
+*.log
+
+# OS metadata
+.DS_Store
 Thumbs.db
 desktop.ini

@@ -66,12 +66,14 @@ import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.LoadingStateCard
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.notice.NoticeBlock
 import com.japt.pocket.v2.data.notice.NoticeDetail
 import com.japt.pocket.v2.data.notice.NoticeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,24 +89,55 @@ sealed interface NoticeDetailState {
 
 @HiltViewModel
 class NoticeDetailViewModel @Inject constructor(
+    private val authSession: AuthSessionController,
     private val repo: NoticeRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<NoticeDetailState>(NoticeDetailState.Loading)
     val state: StateFlow<NoticeDetailState> = _state.asStateFlow()
+    private var loadJob: Job? = null
+    private var loadSeq = 0L
+    private var lastAccountEpoch = authSession.currentCasAccountEpoch()
+    private var lastUrl: String? = null
 
-    fun load(url: String) {
+    init {
         viewModelScope.launch {
-            _state.value = NoticeDetailState.Loading
-            try {
-                _state.value = NoticeDetailState.Ready(repo.fetchDetail(url))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                _state.value = NoticeDetailState.Error(e.toUserMessage())
+            authSession.casAccountEpoch.collect { epoch ->
+                if (epoch != lastAccountEpoch) {
+                    lastAccountEpoch = epoch
+                    val url = lastUrl
+                    if (url != null) {
+                        load(url)
+                    } else {
+                        loadSeq++
+                        loadJob?.cancel()
+                        _state.value = NoticeDetailState.Loading
+                    }
+                }
             }
         }
     }
+
+    fun load(url: String) {
+        lastUrl = url
+        loadJob?.cancel()
+        val seq = ++loadSeq
+        val epoch = authSession.currentCasAccountEpoch()
+        _state.value = NoticeDetailState.Loading
+        loadJob = viewModelScope.launch {
+            try {
+                val detail = repo.fetchDetail(url)
+                if (isCurrentLoad(seq, epoch)) _state.value = NoticeDetailState.Ready(detail)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrentLoad(seq, epoch)) _state.value = NoticeDetailState.Error(e.toUserMessage())
+            }
+        }
+    }
+
+    private fun isCurrentLoad(seq: Long, epoch: Long): Boolean =
+        seq == loadSeq && epoch == authSession.currentCasAccountEpoch()
 
     suspend fun loadImageBitmap(imageUrl: String): ImageBitmap? {
         val bytes = repo.fetchImageBytes(imageUrl) ?: return null

@@ -22,7 +22,8 @@ import javax.inject.Singleton
 class ScheduleRepository @Inject constructor(
     private val dao: ScheduleDao,
 ) {
-    private val bootMutex = Mutex()
+    /** 串行化“初始化/保存学期/切换 active/删除学期”，避免用户切换与教务导入交错时互相覆盖 active 标志。 */
+    private val semesterMutex = Mutex()
 
     val semesters: Flow<List<Semester>> =
         dao.observeSemesters().map { list -> list.map { it.toDomain() } }
@@ -42,7 +43,7 @@ class ScheduleRepository @Inject constructor(
     fun observeCourses(semesterId: Long): Flow<List<Course>> =
         dao.observeCourses(semesterId).map { list -> list.map { it.toDomain() } }
 
-    suspend fun ensureBootstrap(today: LocalDate = LocalDate.now()): Semester = bootMutex.withLock {
+    suspend fun ensureBootstrap(today: LocalDate = LocalDate.now()): Semester = semesterMutex.withLock {
         if (dao.timeTableCount() == 0) {
             dao.upsertTimeTable(ScheduleDefaults.defaultTimeTable().toEntity())
         }
@@ -53,14 +54,29 @@ class ScheduleRepository @Inject constructor(
         created.copy(id = id)
     }
 
-    suspend fun saveSemester(semester: Semester): Long {
+    suspend fun saveSemester(semester: Semester): Long = semesterMutex.withLock {
         val id = dao.upsertSemester(semester.toEntity())
         if (semester.isActive) dao.setActiveSemester(id)
-        return id
+        id
     }
 
-    suspend fun setActiveSemester(id: Long) = dao.setActiveSemester(id)
-    suspend fun deleteSemester(id: Long) = dao.deleteSemester(id)
+    /**
+     * 导入同步专用：只写入学期元数据，绝不改变“当前 active 学期”的用户选择。
+     * 只有该学期本来就是当前 active 时才保留 isActive=true；新学期/旧学期一律保持非 active。
+     * （与 saveSemester 的区别：后者是用户在学期管理页显式保存/切换 active 的入口。）
+     */
+    suspend fun saveImportedSemester(semester: Semester): Long = semesterMutex.withLock {
+        val currentActiveId = dao.activeSemester()?.id
+        val shouldStayActive = when {
+            semester.id > 0L -> currentActiveId == semester.id
+            else -> currentActiveId == null && semester.isActive
+        }
+        val id = dao.upsertSemester(semester.copy(isActive = shouldStayActive).toEntity())
+        if (semester.id > 0L) semester.id else id
+    }
+
+    suspend fun setActiveSemester(id: Long) = semesterMutex.withLock { dao.setActiveSemester(id) }
+    suspend fun deleteSemester(id: Long) = semesterMutex.withLock { dao.deleteSemester(id) }
 
     suspend fun saveTimeTable(table: TimeTable): Long = dao.upsertTimeTable(table.toEntity())
     suspend fun deleteTimeTable(id: Long) = dao.deleteTimeTable(id)

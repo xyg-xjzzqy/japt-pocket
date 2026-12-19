@@ -67,6 +67,7 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.message.MessageCenterRepository
+import com.japt.pocket.v2.data.message.MessageCenterRequestPolicy
 import com.japt.pocket.v2.data.message.MessageCenterSnapshot
 import com.japt.pocket.v2.data.message.PortalMessageItem
 import com.japt.pocket.v2.data.message.UnifiedTodoItem
@@ -118,7 +119,13 @@ class MessageCenterViewModel @Inject constructor(
     val state: StateFlow<MessageCenterUiState> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var tabJob: Job? = null
+    private var detailJob: Job? = null
+    private var refreshSeq = 0L
+    private var affairSeq = 0L
+    private var detailSeq = 0L
     private var lastCasVersion = Long.MIN_VALUE
+    private var lastCasEpoch = Long.MIN_VALUE
 
     init {
         viewModelScope.launch {
@@ -133,43 +140,98 @@ class MessageCenterViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            combine(authSession.connectedKinds, authSession.casSessionVersion) { kinds, ver ->
-                (AuthKind.CAS in kinds) to ver
-            }.distinctUntilChanged().collect { (connected, ver) ->
+            combine(
+                authSession.connectedKinds,
+                authSession.casSessionVersion,
+                authSession.casAccountEpoch,
+            ) { kinds, ver, epoch ->
+                Triple(AuthKind.CAS in kinds, ver, epoch)
+            }.distinctUntilChanged().collect { (connected, ver, epoch) ->
                 val changed = lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion
+                val accountChanged = lastCasEpoch != Long.MIN_VALUE && epoch != lastCasEpoch
                 lastCasVersion = ver
-                _state.update {
-                    it.copy(
-                        casConnected = connected,
-                        requiresLogin = if (connected) false else it.requiresLogin,
-                    )
+                lastCasEpoch = epoch
+                if (accountChanged) {
+                    // 换号/退出：旧账号在途的刷新、tab、详情请求全部作废并清空页面态。
+                    refreshSeq++
+                    affairSeq++
+                    detailSeq++
+                    refreshJob?.cancel()
+                    refreshJob = null
+                    tabJob?.cancel()
+                    tabJob = null
+                    detailJob?.cancel()
+                    detailJob = null
+                    _state.value = MessageCenterUiState(casConnected = connected)
+                } else {
+                    _state.update {
+                        it.copy(
+                            casConnected = connected,
+                            requiresLogin = if (connected) false else it.requiresLogin,
+                        )
+                    }
                 }
                 if (connected) {
-                    refresh(silent = !changed && _state.value.updatedAtMillis > 0L)
+                    refresh(silent = !changed && !accountChanged && _state.value.updatedAtMillis > 0L)
                 }
             }
         }
     }
 
+    private fun isCurrentRefresh(seq: Long, epoch: Long): Boolean =
+        MessageCenterRequestPolicy.isCurrent(
+            requestSeq = seq,
+            activeSeq = refreshSeq,
+            requestEpoch = epoch,
+            currentEpoch = authSession.currentCasAccountEpoch(),
+        )
+
+    private fun isCurrentAffair(seq: Long, epoch: Long, tab: AffairTab): Boolean =
+        MessageCenterRequestPolicy.isCurrentTab(
+            requestSeq = seq,
+            activeSeq = affairSeq,
+            requestEpoch = epoch,
+            currentEpoch = authSession.currentCasAccountEpoch(),
+            requestedTab = tab.name,
+            activeTab = _state.value.affairTab.name,
+        )
+
     fun refresh(silent: Boolean = false) {
         if (!_state.value.casConnected) return
         val tab = _state.value.affairTab
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = ++refreshSeq
+        val affairToken = ++affairSeq
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            if (!silent) _state.update { it.copy(loading = true, error = null) }
+            if (!silent) {
+                _state.update { cur ->
+                    if (!isCurrentRefresh(seq, epoch)) cur else cur.copy(loading = true, error = null)
+                }
+            }
             try {
                 coroutineScope {
-                    val msgTask = async { msgRepo.refresh() }
-                    val affairTask = async { runCatching { affairRepo.refresh(tab) }.getOrNull() }
-                    val snap = msgTask.await()
-                    val affairs = affairTask.await()
+                    val msgResultTask = async { captureOutcome { msgRepo.refresh() } }
+                    val affairResultTask = async { captureOutcome { affairRepo.refresh(tab) } }
+                    val msgResult = msgResultTask.await()
+                    val affairResult = affairResultTask.await()
+                    val msgError = msgResult.exceptionOrNull()
+                    val affairError = affairResult.exceptionOrNull()
+                    // 会话失效优先；消息本体失败则整体失败，保留旧快照并显示原因。
+                    (msgError as? AppError.ReLoginRequired)?.let { throw it }
+                    (affairError as? AppError.ReLoginRequired)?.let { throw it }
+                    if (msgError != null) throw msgError
+                    val snap = msgResult.getOrThrow()
+                    if (!isCurrentRefresh(seq, epoch)) return@coroutineScope
                     _state.update { cur ->
+                        val tabStillCurrent = affairToken == affairSeq && cur.affairTab == tab
                         cur.copy(
                             snapshot = snap,
-                            affairs = affairs ?: cur.affairs,
-                            updatedAtMillis = System.currentTimeMillis(),
+                            affairs = if (affairError == null && tabStillCurrent) affairResult.getOrThrow() else cur.affairs,
+                            // 待办/审批刷新失败不把整页标成新鲜成功，明确给出部分失败错误。
+                            updatedAtMillis = if (affairError == null) System.currentTimeMillis() else cur.updatedAtMillis,
                             loading = false,
-                            error = null,
+                            error = affairError?.let { "待办与审批刷新失败：${it.toUserMessage()}" },
                             requiresLogin = false,
                         )
                     }
@@ -177,12 +239,14 @@ class MessageCenterViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        error = e.toUserMessage(),
-                    )
+                if (isCurrentRefresh(seq, epoch)) {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            error = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
@@ -190,62 +254,170 @@ class MessageCenterViewModel @Inject constructor(
 
     fun selectAffairTab(tab: AffairTab) {
         _state.update { it.copy(affairTab = tab) }
-        viewModelScope.launch {
-            runCatching { affairRepo.refresh(tab) }.onSuccess { items ->
-                _state.update { cur ->
-                    if (cur.affairTab == tab) cur.copy(affairs = items) else cur
+        tabJob?.cancel()
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = ++affairSeq
+        tabJob = viewModelScope.launch {
+            try {
+                val items = affairRepo.refresh(tab)
+                if (isCurrentAffair(seq, epoch, tab)) {
+                    _state.update { cur ->
+                        if (cur.affairTab == tab) cur.copy(affairs = items) else cur
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrentAffair(seq, epoch, tab)) {
+                    _state.update { cur ->
+                        cur.copy(
+                            affairs = cur.affairs,
+                            requiresLogin = e is AppError.ReLoginRequired || cur.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
     }
 
     fun openMessage(item: PortalMessageItem) {
+        detailJob?.cancel()
+        val seq = ++detailSeq
+        val epoch = authSession.currentCasAccountEpoch()
         _state.update { it.copy(selectedMessage = item, detailLoading = true) }
-        viewModelScope.launch {
-            val detail = runCatching { msgRepo.fetchMessageDetail(item) }.getOrDefault(item)
-            _state.update { it.copy(selectedMessage = detail, detailLoading = false) }
+        detailJob = viewModelScope.launch {
+            try {
+                val detail = msgRepo.fetchMessageDetail(item)
+                if (MessageCenterRequestPolicy.acceptsDetail(
+                        requestSeq = seq,
+                        activeSeq = detailSeq,
+                        requestEpoch = epoch,
+                        currentEpoch = authSession.currentCasAccountEpoch(),
+                        requestedMessageId = item.id,
+                        selectedMessageId = _state.value.selectedMessage?.id,
+                    )
+                ) {
+                    _state.update { it.copy(selectedMessage = detail, detailLoading = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (MessageCenterRequestPolicy.acceptsDetail(
+                        requestSeq = seq,
+                        activeSeq = detailSeq,
+                        requestEpoch = epoch,
+                        currentEpoch = authSession.currentCasAccountEpoch(),
+                        requestedMessageId = item.id,
+                        selectedMessageId = _state.value.selectedMessage?.id,
+                    )
+                ) {
+                    val loginRequired = e is AppError.ReLoginRequired
+                    _state.update {
+                        it.copy(
+                            detailLoading = false,
+                            selectedMessage = if (loginRequired) null else it.selectedMessage,
+                            requiresLogin = loginRequired || it.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
+                }
+            }
         }
     }
 
     fun closeMessage() {
+        detailSeq++
+        detailJob?.cancel()
+        detailJob = null
         _state.update { it.copy(selectedMessage = null, detailLoading = false) }
     }
 
     fun markAllRead() {
+        val epoch = authSession.currentCasAccountEpoch()
         viewModelScope.launch {
             try {
                 val msg = msgRepo.markAllMessagesRead()
-                _state.update { it.copy(toastMessage = msg) }
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    _state.update { it.copy(toastMessage = msg) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        toastMessage = e.toUserMessage(),
-                    )
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    _state.update {
+                        it.copy(
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
     }
 
     fun markTodoRead(item: UnifiedTodoItem) {
-        viewModelScope.launch { msgRepo.markTodoRead(item.id) }
+        val epoch = authSession.currentCasAccountEpoch()
+        viewModelScope.launch {
+            try {
+                msgRepo.markTodoRead(item.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    // 服务端失败时不改本地未读态，只提示错误，用户可稍后重试。
+                    _state.update {
+                        it.copy(
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun loadAffairFlow(item: PortalAffairItem) {
         val cur = _state.value
         if (item.id in cur.flowStepsById || item.id in cur.loadingFlowIds) return
+        val epoch = authSession.currentCasAccountEpoch()
+        val affairId = item.id
         viewModelScope.launch {
-            _state.update { it.copy(loadingFlowIds = it.loadingFlowIds + item.id) }
-            val steps = runCatching { affairRepo.fetchFlowRecord(item) }.getOrDefault(emptyList())
-            _state.update {
-                it.copy(
-                    loadingFlowIds = it.loadingFlowIds - item.id,
-                    flowStepsById = it.flowStepsById + (item.id to steps),
-                )
+            if (epoch != authSession.currentCasAccountEpoch()) return@launch
+            _state.update { it.copy(loadingFlowIds = it.loadingFlowIds + affairId) }
+            try {
+                val steps = affairRepo.fetchFlowRecord(item)
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    _state.update {
+                        it.copy(
+                            loadingFlowIds = it.loadingFlowIds - affairId,
+                            flowStepsById = it.flowStepsById + (affairId to steps),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (epoch == authSession.currentCasAccountEpoch()) {
+                    // 失败不写入空步骤，避免把“加载失败”缓存成“无进度”并阻止重试。
+                    _state.update {
+                        it.copy(
+                            loadingFlowIds = it.loadingFlowIds - affairId,
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
+                }
             }
         }
+    }
+
+    private suspend fun <T> captureOutcome(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     fun clearToast() {

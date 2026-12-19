@@ -23,7 +23,25 @@ data class ZfGrade(
     val extra: List<GradeField> = emptyList(),
 ) {
     val passed: Boolean? get() = GradeScale.passed(score, scoreText)
-    val isRetake: Boolean get() = examType.contains("补考") || examType.contains("重修")
+    private val attemptText: String
+        get() = buildString {
+            append(examType).append(' ').append(note)
+            extra.forEach { append(' ').append(it.label).append(':').append(it.value) }
+        }
+    /** 补考（正常考试未通过后的补考记录）。 */
+    val isMakeup: Boolean get() = attemptText.contains("补考")
+    /** 重修（整门课程重新修读的记录）。 */
+    val isRetakeCourse: Boolean get() = attemptText.contains("重修")
+    val isRetake: Boolean get() = isMakeup || isRetakeCourse
+    val isNormalAttempt: Boolean get() = !isRetake
+    /** 展示用：区分正常考试、补考与重修。 */
+    val attemptLabel: String
+        get() = when {
+            isRetakeCourse && isMakeup -> "重修/补考"
+            isRetakeCourse -> "重修"
+            isMakeup -> "补考"
+            else -> "正常考试"
+        }
     val scoreLabel: String get() = scoreText.ifBlank { "—" }
 }
 
@@ -65,11 +83,14 @@ data class ZfSemesterOption(val xnm: String, val xqm: String) {
     companion object {
         val ALL = ZfSemesterOption("", "")
 
-        fun termName(xqm: String): String = when (xqm.trim()) {
-            "3" -> "第1学期"
-            "12" -> "第2学期"
-            "16" -> "第3学期"
-            else -> if (xqm.isBlank()) "" else "学期$xqm"
+        fun termName(xqm: String): String {
+            val raw = xqm.trim()
+            return when (ZfGradeParser.normalizeXqm(raw)) {
+                "3" -> "第1学期"
+                "12" -> "第2学期"
+                "16" -> "第3学期"
+                else -> if (raw.isBlank()) "" else "学期$raw"
+            }
         }
 
         fun labelOf(xnm: String, xqm: String): String {
@@ -84,11 +105,12 @@ data class ZfSemesterOption(val xnm: String, val xqm: String) {
             if (xnm.isBlank() && xqm.isBlank()) return "全部"
             val y = xnm.trim().toIntOrNull()
             val span = if (y == null) "" else "${y % 100}-${(y + 1) % 100}"
-            val term = when (xqm.trim()) {
+            val rawTerm = xqm.trim()
+            val term = when (ZfGradeParser.normalizeXqm(rawTerm)) {
                 "3" -> "上"
                 "12" -> "下"
                 "16" -> "小"
-                else -> xqm
+                else -> rawTerm
             }
             return listOf(span, term).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "全部" }
         }

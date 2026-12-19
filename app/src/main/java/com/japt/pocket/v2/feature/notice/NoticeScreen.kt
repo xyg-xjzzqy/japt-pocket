@@ -67,9 +67,11 @@ import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.notice.NOTICE_CHANNELS
 import com.japt.pocket.v2.data.notice.NOTICE_CHANNEL_ALL
 import com.japt.pocket.v2.data.notice.NoticeItem
+import com.japt.pocket.v2.data.notice.NoticeRefreshException
 import com.japt.pocket.v2.data.notice.NoticeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -115,6 +117,7 @@ private data class OfficialSearchState(
 
 @HiltViewModel
 class NoticeViewModel @Inject constructor(
+    private val authSession: AuthSessionController,
     private val repo: NoticeRepository,
 ) : ViewModel() {
 
@@ -124,6 +127,9 @@ class NoticeViewModel @Inject constructor(
     private val searchState = MutableStateFlow(OfficialSearchState())
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
+    private var refreshSeq = 0L
+    private var searchSeq = 0L
+    private var lastAccountEpoch = authSession.currentCasAccountEpoch()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val cachedList = selectedChannel.flatMapLatest { repo.observeList(it) }
@@ -165,6 +171,23 @@ class NoticeViewModel @Inject constructor(
     )
 
     init {
+        viewModelScope.launch {
+            authSession.casAccountEpoch.collect { epoch ->
+                if (epoch != lastAccountEpoch) {
+                    lastAccountEpoch = epoch
+                    // 换号/退出：旧账号的在途结果全部作废，错误与搜索态不得串到新账号。
+                    refreshSeq++
+                    searchSeq++
+                    refreshJob?.cancel()
+                    refreshJob = null
+                    searchJob?.cancel()
+                    searchJob = null
+                    loading.value = false
+                    error.value = null
+                    searchState.value = OfficialSearchState()
+                }
+            }
+        }
         refresh()
     }
 
@@ -184,6 +207,8 @@ class NoticeViewModel @Inject constructor(
         }
         val ch = selectedChannel.value
         refreshJob?.cancel()
+        val seq = ++refreshSeq
+        val epoch = authSession.currentCasAccountEpoch()
         refreshJob = viewModelScope.launch {
             loading.value = true
             error.value = null
@@ -191,13 +216,20 @@ class NoticeViewModel @Inject constructor(
                 repo.refreshChannel(ch)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: NoticeRefreshException) {
+                if (isCurrentRefresh(seq, epoch, ch)) error.value = e.message ?: "部分栏目刷新失败，已保留上次内容"
             } catch (e: Throwable) {
-                if (selectedChannel.value == ch) error.value = e.toUserMessage()
+                if (isCurrentRefresh(seq, epoch, ch)) error.value = e.toUserMessage()
             } finally {
-                if (selectedChannel.value == ch) loading.value = false
+                if (isCurrentRefresh(seq, epoch, ch)) loading.value = false
             }
         }
     }
+
+    private fun isCurrentRefresh(seq: Long, epoch: Long, channelId: String): Boolean =
+        seq == refreshSeq &&
+            epoch == authSession.currentCasAccountEpoch() &&
+            selectedChannel.value == channelId
 
     fun searchOfficial(keyword: String, append: Boolean = false) {
         val q = keyword.trim()
@@ -208,10 +240,14 @@ class NoticeViewModel @Inject constructor(
         val cur = searchState.value
         val nextPage = if (append && cur.query == q) cur.page + 1 else 0
         searchJob?.cancel()
+        val seq = ++searchSeq
+        val epoch = authSession.currentCasAccountEpoch()
         searchJob = viewModelScope.launch {
-            searchState.update {
-                if (append && it.query == q) {
-                    it.copy(loading = true, error = null)
+            searchState.update { state ->
+                if (seq != searchSeq || epoch != authSession.currentCasAccountEpoch()) {
+                    state
+                } else if (append && state.query == q) {
+                    state.copy(loading = true, error = null)
                 } else {
                     OfficialSearchState(query = q, loading = true)
                 }
@@ -219,7 +255,7 @@ class NoticeViewModel @Inject constructor(
             try {
                 val page = repo.searchOfficialSite(q, pageIndex = nextPage, pageSize = 15)
                 searchState.update { s ->
-                    if (s.query != q) {
+                    if (seq != searchSeq || s.query != q || epoch != authSession.currentCasAccountEpoch()) {
                         s
                     } else {
                         val merged = if (nextPage == 0) {
@@ -241,14 +277,20 @@ class NoticeViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 searchState.update { s ->
-                    if (s.query != q) s else s.copy(loading = false, error = e.toUserMessage())
+                    if (seq != searchSeq || s.query != q || epoch != authSession.currentCasAccountEpoch()) {
+                        s
+                    } else {
+                        s.copy(loading = false, error = e.toUserMessage())
+                    }
                 }
             }
         }
     }
 
     fun clearSearch() {
+        searchSeq++
         searchJob?.cancel()
+        searchJob = null
         searchState.value = OfficialSearchState()
     }
 

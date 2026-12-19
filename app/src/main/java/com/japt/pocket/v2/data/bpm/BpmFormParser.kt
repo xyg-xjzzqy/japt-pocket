@@ -120,7 +120,7 @@ object BpmFormParser {
      * 或被重定向至统一身份认证 HTML 页。
      */
     fun looksLikeNotLoggedIn(httpCode: Int, rawBody: String): Boolean {
-        if (httpCode == 401 || httpCode == 403) return true
+        if (httpCode == 302 || httpCode == 401 || httpCode == 403) return true
         val trimmed = rawBody.trimStart()
         if (trimmed.startsWith("<")) {
             val lower = trimmed.lowercase()
@@ -414,7 +414,8 @@ object BpmFormParser {
                     label = label,
                     kind = kind,
                     value = value,
-                    required = required && kind != BpmFieldKind.READONLY && kind != BpmFieldKind.UNSUPPORTED,
+                    // 保留服务端 required 标记：只读/不支持控件即便不可编辑，也必须能被提交前审计识别，不能静默清掉。
+                    required = required,
                     placeholder = placeholder,
                     options = finalOptions,
                     componentType = compType,
@@ -428,8 +429,10 @@ object BpmFormParser {
     }
 
     /**
-     * 当 `forms/config` 未返回或解析不出组件树时，兜底仅提取可识别的真实业务字段，
-     * 严格拦截 EasyUI / 移动学工 BPM 引擎内部元数据键，防止出现未翻译英文输入框。
+     * 仅从预填值中提取可识别的真实业务字段，用于纯解析/诊断兜底，**不包含** designer 元数据
+     * （必填、只读、附件、子表等），不能作为完整可提交 schema。`BpmClient.loadLeaveForm`
+     * 在 `forms/config` 获取失败或解析为空时显式失败，不再使用本方法兜底提交。
+     * 仍严格拦截 EasyUI / 移动学工 BPM 引擎内部元数据键，防止出现未翻译英文输入框。
      */
     fun synthesizeFieldsFromPrefill(prefilledValues: Map<String, String>): List<BpmField> {
         if (prefilledValues.isEmpty()) return emptyList()
@@ -695,8 +698,6 @@ object BpmFormParser {
         return arr.mapNotNull { el ->
             val c = el as? JsonObject ?: return@mapNotNull null
             val flid = c.str("flid") ?: return@mapNotNull null
-            // 暂跳过一对多子表分类（sfydd == "1"），确保一对一主表信息清晰可填
-            if (c.str("sfydd") == "1") return@mapNotNull null
             YdxgCategoryMeta(
                 flid = flid,
                 flmc = c.str("flmc").orEmpty(),
@@ -704,20 +705,59 @@ object BpmFormParser {
                 baseUrl = c.str("baseUrl").orEmpty(),
                 flstdm = c.str("flstdm").orEmpty(),
                 pxh = c.int("pxh") ?: 0,
+                // 必须保留 sfydd；一对多子表分类不能被静默丢弃后只提交主表。
+                sfydd = c.str("sfydd").orEmpty(),
             )
         }.sortedBy { it.pxh }
     }
+
+    private fun ydxgFieldArray(data: JsonElement?): JsonArray? = when (data) {
+        is JsonArray -> data
+        is JsonObject -> (data["data"] as? JsonArray) ?: (data["list"] as? JsonArray)
+        else -> null
+    }
+
+    /** 判断 queryBdzdInfo 的 data 是否仍是我们能识别的字段列表结构。 */
+    fun isValidYdxgFieldsPayload(data: JsonElement?): Boolean = ydxgFieldArray(data) != null
+
+    /**
+     * 找出前端隐藏（sfxs != "1"）但服务端标记必填且可编辑、又没有任何预填值的字段。
+     * 这类字段用户看不到也无法填写，不能静默跳过并继续提交。
+     */
+    fun collectYdxgHiddenBlockers(data: JsonElement?): List<String> {
+        val arr = ydxgFieldArray(data) ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (el in arr) {
+            val item = el as? JsonObject ?: continue
+            val sfxs = item.str("sfxs")
+            if (sfxs == null || sfxs == "1") continue
+            if (item.str("sfbt") != "1" || item.str("sfbj") != "1") continue
+            val featureObj = item.str("bdkjcs")?.let(::parseObject)
+            val defaultVal = extractYdxgDefaultValue(featureObj)
+            val initValue = item.str("value") ?: item.str("initValue") ?: defaultVal
+            if (initValue.isNotBlank()) continue
+            val id = item.str("id") ?: item.str("blm") ?: item.str("stlm") ?: continue
+            val rawTitle = item.str("title") ?: item.str("zdmc") ?: id
+            out += cleanLabel(rawTitle).ifBlank { humanizeFallbackKey(id) }
+        }
+        return out
+    }
+
+    private fun extractYdxgDefaultValue(featureObj: JsonObject?): String =
+        featureObj?.get("defaultValue")?.let { dv ->
+            when (dv) {
+                is JsonPrimitive -> dv.contentOrNull.orEmpty()
+                is JsonArray -> dv.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(",")
+                else -> ""
+            }
+        }.orEmpty()
 
     fun parseYdxgFields(
         data: JsonElement?,
         category: YdxgCategoryMeta,
         isEditForm: Boolean = true,
     ): List<YdxgParsedFieldItem> {
-        val arr = when (data) {
-            is JsonArray -> data
-            is JsonObject -> (data["data"] as? JsonArray) ?: (data["list"] as? JsonArray)
-            else -> null
-        } ?: return emptyList()
+        val arr = ydxgFieldArray(data) ?: return emptyList()
 
         val result = mutableListOf<YdxgParsedFieldItem>()
         for (el in arr) {
@@ -736,16 +776,11 @@ object BpmFormParser {
             val bdkjlx = item.str("bdkjlx")?.lowercase().orEmpty()
             val featureObj = item.str("bdkjcs")?.let(::parseObject)
             val editable = isEditForm && (item.str("sfbj") == "1")
-            val required = item.str("sfbt") == "1" && editable
+            // 保留服务端必填标记，即便字段不可编辑或控件暂不支持，也交由提交前审计明确阻断。
+            val required = item.str("sfbt") == "1"
 
             val rawOptions = featureObj?.get("options")?.let(::parseOptionsElement).orEmpty()
-            val defaultVal = featureObj?.get("defaultValue")?.let { dv ->
-                when (dv) {
-                    is JsonPrimitive -> dv.contentOrNull.orEmpty()
-                    is JsonArray -> dv.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(",")
-                    else -> ""
-                }
-            }.orEmpty()
+            val defaultVal = extractYdxgDefaultValue(featureObj)
             val initValue = item.str("value") ?: item.str("initValue") ?: defaultVal
             val initText = item.str("text") ?: item.str("initText") ?: ""
             val dateFormat = featureObj?.str("format")
@@ -761,7 +796,7 @@ object BpmFormParser {
                 ?: ""
 
             val rawKind = when {
-                bdkjlx == "upload" -> BpmFieldKind.UNSUPPORTED
+                classifyUnsupported(bdkjlx) != null -> BpmFieldKind.UNSUPPORTED
                 !editable -> BpmFieldKind.READONLY
                 bdkjlx == "textarea" -> BpmFieldKind.MULTILINE
                 bdkjlx == "number" || bdkjlx == "inputnumber" -> BpmFieldKind.NUMBER
@@ -825,7 +860,7 @@ object BpmFormParser {
                     label = label,
                     kind = kind,
                     value = displayOrCodeValue,
-                    required = required && kind != BpmFieldKind.READONLY && kind != BpmFieldKind.UNSUPPORTED,
+                    required = required,
                     placeholder = placeholder,
                     options = finalOptions,
                     componentType = bdkjlx.ifBlank { "ydxg" },
@@ -843,6 +878,9 @@ object BpmFormParser {
                     initText = item.str("initText") ?: item.str("text").orEmpty(),
                     jdid = item.str("jdid").orEmpty(),
                     title = rawTitle,
+                    sfxs = item.str("sfxs").orEmpty(),
+                    sfbt = item.str("sfbt").orEmpty(),
+                    sfbj = item.str("sfbj").orEmpty(),
                 ),
                 remoteOption = remoteOption,
                 remotePrefill = remotePrefill,
@@ -883,6 +921,16 @@ object BpmFormParser {
         fields: List<BpmField>,
         values: Map<String, String>,
     ): String {
+        val oneToMany = session.categories.filter { it.isOneToMany }
+        require(oneToMany.isEmpty()) {
+            "表单包含一对多子表（${oneToMany.joinToString("、") { it.flmc.ifBlank { it.flid } }}），当前版本无法构造完整 manydto，已拒绝保存不完整数据"
+        }
+        val unsupported = fields.filter {
+            it.kind == BpmFieldKind.UNSUPPORTED && it.required && (values[it.key] ?: it.value).isBlank()
+        }
+        require(unsupported.isEmpty()) {
+            "表单包含必填且暂不支持在线填写的项目（${unsupported.joinToString("、") { it.label.ifBlank { it.key } }}），已拒绝保存不完整数据"
+        }
         val fieldByKey = fields.associateBy { it.key }
         val metasByCategory = session.fieldMetas.groupBy { it.flid }
 
@@ -1009,8 +1057,9 @@ object BpmFormParser {
         selectedApprover: BpmApproverOption?,
     ): YdxgNextNodeMeta? {
         val targetId = selectedApprover?.nodeId.orEmpty()
+        if (targetId.isBlank()) return session.nextNodes.firstOrNull()
+        // 已选审批人对应节点缺失时不要偷偷套用第一个节点的 initType/endBusinessId，避免 spzt 与 nextNodeId 不一致。
         return session.nextNodes.firstOrNull { it.nodeId == targetId }
-            ?: session.nextNodes.firstOrNull()
     }
 
     private fun computeYdxgSpzt(
@@ -1123,6 +1172,56 @@ object BpmFormParser {
             else -> Unit
         }
         return results
+    }
+
+    data class BpmSubmissionAudit(
+        val blockers: List<String> = emptyList(),
+        val missingRequired: List<BpmField> = emptyList(),
+    ) {
+        val canSubmit: Boolean
+            get() = blockers.isEmpty() && missingRequired.isEmpty()
+
+        val missingLabels: List<String>
+            get() = missingRequired.map { it.label.ifBlank { it.key } }
+
+        val missingMessage: String?
+            get() = if (missingRequired.isEmpty()) {
+                null
+            } else {
+                "请先填写：${missingLabels.take(5).joinToString("、")}"
+            }
+
+        /** 给用户看的第一条阻断/缺失原因；可提交时为 null。 */
+        val message: String?
+            get() = blockers.firstOrNull() ?: missingMessage
+    }
+
+    /**
+     * 提交前的纯函数审计：既检查表单能力阻断项（附件/子表/只读必填缺失等），也检查必填值。
+     * UI 用它禁用按钮并实时提示；数据层提交入口再审计一次，避免绕过 UI 提交残缺数据。
+     */
+    fun auditSubmission(
+        form: BpmLeaveForm,
+        values: Map<String, String>,
+    ): BpmSubmissionAudit {
+        val blockers = form.capabilityBlockers.toMutableList()
+        if (form.ydxgSession != null && form.fields.none { it.kind != BpmFieldKind.SECTION }) {
+            blockers += "未获取到可填写的表单字段，请重新加载后再试；若仍失败请前往学校网页端办理。"
+        }
+        val missing = form.fields.filter { field ->
+            when (field.kind) {
+                BpmFieldKind.SECTION, BpmFieldKind.READONLY, BpmFieldKind.UNSUPPORTED -> false
+                else -> {
+                    if (!field.required || !field.isEditable) return@filter false
+                    val current = if (values.containsKey(field.key)) values[field.key].orEmpty() else field.value
+                    current.isBlank()
+                }
+            }
+        }
+        return BpmSubmissionAudit(
+            blockers = blockers.filter { it.isNotBlank() }.distinct(),
+            missingRequired = missing,
+        )
     }
 
     /**

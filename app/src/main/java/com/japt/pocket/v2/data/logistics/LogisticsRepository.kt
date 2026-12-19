@@ -3,8 +3,12 @@ package com.japt.pocket.v2.data.logistics
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.library.AccountEpochGuard
 import com.japt.pocket.v2.domain.auth.AuthKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -25,36 +29,96 @@ class LogisticsRepository @Inject constructor(
     private val client: LogisticsClient,
     private val cacheStore: EncryptedCacheStore,
 ) {
+    private val accountLock = Any()
+    private val accountEpoch = AccountEpochGuard(UNBOUND_EPOCH, initiallyActive = false)
+    private val cacheMutex = Mutex()
+
     fun observeCache(): Flow<CachedSnapshot<LogisticsCacheSnapshot>?> =
         cacheStore.observe(CACHE_KEY, LogisticsCacheSnapshot.serializer())
 
-    fun resetSession() = client.resetSession()
+    fun currentAccountVersion(): Long = client.currentAccountVersion()
+
+    fun resetSession() {
+        synchronized(accountLock) {
+            accountEpoch.reset(newEpoch = UNBOUND_EPOCH, activeNow = false)
+        }
+        client.resetSession()
+    }
+
+    /** 账号切换/退出时删除磁盘上的旧账号快照；与 updateCache 共用互斥锁，旧写不会在清理后落盘。 */
+    suspend fun clearCache() {
+        cacheMutex.withLock {
+            cacheStore.clearKey(CACHE_KEY)
+        }
+    }
+
+    private fun captureAccount(): AccountEpochGuard.Token<Long> {
+        val version = client.currentAccountVersion()
+        synchronized(accountLock) {
+            val current = accountEpoch.capture()
+            return if (current.active && current.epoch == version) {
+                current
+            } else {
+                accountEpoch.reset(newEpoch = version, activeNow = true)
+            }
+        }
+    }
+
+    private fun ensureAccount(token: AccountEpochGuard.Token<Long>) {
+        val version = token.epoch
+        if (!accountEpoch.isCurrent(token) || version == null || !client.isAccountVersionCurrent(version)) {
+            throw CancellationException("后勤账号已切换或退出，已丢弃旧请求结果")
+        }
+    }
+
+    /** 等客户端返回后再次核验 epoch，旧账号的结果（含副作用写返回）不得进入新账号状态。 */
+    private suspend fun postForAccount(
+        token: AccountEpochGuard.Token<Long>,
+        path: String,
+        body: String = "",
+    ): LogisticsClient.BxEnvelope {
+        ensureAccount(token)
+        try {
+            val env = client.post(path, body)
+            ensureAccount(token)
+            return env
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            ensureAccount(token)
+            throw e
+        }
+    }
 
     suspend fun fetchProfile(): LogisticsMemberProfile {
-        val env = client.post("/api/member/get")
+        val token = captureAccount()
+        val env = postForAccount(token, "/api/member/get")
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "获取后勤用户信息失败" })
         val profile = LogisticsParser.parseProfile(env.data)
-        updateCache { it.copy(profile = profile) }
+        updateCache(token) { it.copy(profile = profile) }
         return profile
     }
 
     suspend fun fetchAttrTree(): List<LogisticsAttrNode> {
-        val env = client.post("/api/attr/get")
+        val token = captureAccount()
+        val env = postForAccount(token, "/api/attr/get")
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载报修地点与项目失败" })
         val tree = LogisticsParser.parseAttrTree(env.data)
-        if (tree.isNotEmpty()) updateCache { it.copy(attrTree = tree) }
+        if (tree.isNotEmpty()) updateCache(token) { it.copy(attrTree = tree) }
         return tree
     }
 
     suspend fun fetchRepairOrders(): List<RepairOrder> {
-        val env = client.post("/api/order/get")
+        val token = captureAccount()
+        val env = postForAccount(token, "/api/order/get")
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "获取我的报修工单失败" })
         val orders = LogisticsParser.parseRepairOrders(env.data)
-        updateCache { it.copy(repairOrders = orders) }
+        updateCache(token) { it.copy(repairOrders = orders) }
         return orders
     }
 
     suspend fun createRepairOrder(req: CreateRepairRequest): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("bxType", req.bxType)
             put("xiaoqu", req.schoolId)
@@ -100,23 +164,25 @@ class LogisticsRepository @Inject constructor(
                 },
             )
         }.toString()
-        val env = client.post("/api/order/create", body)
+        val env = postForAccount(token, "/api/order/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "提交报修工单失败" })
         return env.message.ifBlank { "报修工单已提交，维修师傅将尽快与您联系" }
     }
 
     suspend fun cancelRepairOrder(orderId: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("oid", orderId)
             put("act", "cancellations")
             put("star", 0)
         }.toString()
-        val env = client.post("/api/order/put", body)
+        val env = postForAccount(token, "/api/order/put", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "撤销工单失败" })
         return env.message.ifBlank { "已成功撤销该报修工单" }
     }
 
     suspend fun rateRepairOrder(orderId: String, star: Int, repaired: Boolean, review: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("oid", orderId)
             put("act", "evaluate")
@@ -124,28 +190,30 @@ class LogisticsRepository @Inject constructor(
             put("represult", if (repaired) "1" else "2")
             put("review", review.trim())
         }.toString()
-        val env = client.post("/api/order/put", body)
+        val env = postForAccount(token, "/api/order/put", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "提交维修评价失败" })
         return env.message.ifBlank { "评价已提交，感谢反馈" }
     }
 
     suspend fun addOrderNote(orderId: String, msg: String, username: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("oid", orderId)
             put("msg", msg.trim())
             put("username", username)
         }.toString()
-        val env = client.post("/api/leavemsg/create", body)
+        val env = postForAccount(token, "/api/leavemsg/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "工单留言失败" })
         return env.message.ifBlank { "留言已发送" }
     }
 
     suspend fun uploadImageBase64(dataUrl: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("uptype", "base64")
             put("imgdata", dataUrl)
         }.toString()
-        val env = client.post("/api/unitify/uploadfile", body)
+        val env = postForAccount(token, "/api/unitify/uploadfile", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "上传图片失败" })
         val urlPath = (env.data as? JsonObject)?.get("urlPath")?.let { (it as? JsonPrimitive)?.contentOrNull }
             ?: throw AppError.Server(env.httpCode, "图片上传未返回地址")
@@ -155,45 +223,49 @@ class LogisticsRepository @Inject constructor(
     // ── 意见通（后勤留言板） ──────────────────────────────────────────────────
 
     suspend fun fetchGuestbook(typeFilter: String = ""): List<GuestbookPost> {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("scon", "public")
             put("type", typeFilter)
         }.toString()
-        val env = client.post("/api/guestbook/get", body)
+        val env = postForAccount(token, "/api/guestbook/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载意见通留言失败" })
         val list = LogisticsParser.parseGuestbookList(env.data)
-        if (typeFilter.isBlank()) updateCache { it.copy(guestbook = list) }
+        if (typeFilter.isBlank()) updateCache(token) { it.copy(guestbook = list) }
         return list
     }
 
     suspend fun fetchGuestbookDetail(gid: String): GuestbookPost? {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("scon", "public")
             put("gid", gid)
         }.toString()
-        val env = client.post("/api/guestbook/get", body)
+        val env = postForAccount(token, "/api/guestbook/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载留言详情失败" })
         return LogisticsParser.parseGuestbookList(env.data).firstOrNull()
     }
 
     suspend fun createGuestbookPost(type: String, msg: String, photoPaths: List<String> = emptyList()): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("type", type)
             put("msg", msg.trim())
             put("msg_photo", photoPaths.joinToString("|"))
         }.toString()
-        val env = client.post("/api/guestbook/create", body)
+        val env = postForAccount(token, "/api/guestbook/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "发布留言失败" })
         return env.message.ifBlank { "留言已提交，待管理员审核后展示" }
     }
 
     suspend fun replyGuestbookPost(gid: String, msg: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("type", "回复")
             put("msg", msg.trim())
             put("repid", gid)
         }.toString()
-        val env = client.post("/api/guestbook/create", body)
+        val env = postForAccount(token, "/api/guestbook/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "提交回复失败" })
         return env.message.ifBlank { "回复已提交" }
     }
@@ -201,14 +273,15 @@ class LogisticsRepository @Inject constructor(
     // ── 失物招领 ──────────────────────────────────────────────────────────────
 
     suspend fun fetchLostFound(typeId: String): List<LostFoundItem> {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("scon", "public")
             put("type", typeId)
         }.toString()
-        val env = client.post("/api/lost/get", body)
+        val env = postForAccount(token, "/api/lost/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载失物招领失败" })
         val list = LogisticsParser.parseLostFound(env.data, typeId)
-        updateCache { cur ->
+        updateCache(token) { cur ->
             if (typeId == "2") cur.copy(lostFoundLost = list) else cur.copy(lostFoundFound = list)
         }
         return list
@@ -222,6 +295,7 @@ class LogisticsRepository @Inject constructor(
         address: String,
         photoPaths: List<String> = emptyList(),
     ): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("typeid", typeId)
             put("msg", msg.trim())
@@ -230,7 +304,7 @@ class LogisticsRepository @Inject constructor(
             put("address", address.trim())
             put("photourl", photoPaths.joinToString("|"))
         }.toString()
-        val env = client.post("/api/lost/create", body)
+        val env = postForAccount(token, "/api/lost/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "发布失物招领失败" })
         return env.message.ifBlank { "失物招领信息已发布" }
     }
@@ -238,43 +312,52 @@ class LogisticsRepository @Inject constructor(
     // ── 二手跳蚤市场 ──────────────────────────────────────────────────────────
 
     suspend fun fetchSecondHand(commType: String = ""): List<SecondHandItem> {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("scon", "public")
             put("comm_type", commType)
             put("sort", "asc")
         }.toString()
-        val env = client.post("/api/oldtrading/get", body)
+        val env = postForAccount(token, "/api/oldtrading/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载二手市场失败" })
         val list = LogisticsParser.parseSecondHandList(env.data)
-        if (commType.isBlank()) updateCache { it.copy(secondHand = list) }
+        if (commType.isBlank()) updateCache(token) { it.copy(secondHand = list) }
         return list
     }
 
     suspend fun fetchSecondHandComments(tradId: String): List<SecondHandComment> {
-        runCatching {
+        val token = captureAccount()
+        try {
             val hitBody = buildJsonObject {
                 put("id", tradId)
                 put("act", "counter")
             }.toString()
-            client.post("/api/oldtrading/put", hitBody)
+            // 浏览计数不是幂等写：只发送一次，失败也没有必要向用户提示或重试。
+            postForAccount(token, "/api/oldtrading/put", hitBody)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ensureAccount(token)
         }
         val body = buildJsonObject { put("tradid", tradId) }.toString()
-        val env = client.post("/api/oldtrading/leavemsg/get", body)
-        if (!env.isSuccess) return emptyList()
+        val env = postForAccount(token, "/api/oldtrading/leavemsg/get", body)
+        if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载二手留言失败" })
         return LogisticsParser.parseSecondHandComments(env.data)
     }
 
     suspend fun createSecondHandComment(tradId: String, msg: String): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("msg", msg.trim())
             put("tradid", tradId)
         }.toString()
-        val env = client.post("/api/oldtrading/leavemsg/create", body)
+        val env = postForAccount(token, "/api/oldtrading/leavemsg/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "发表留言失败" })
         return env.message.ifBlank { "留言已发送" }
     }
 
     suspend fun createSecondHandItem(req: CreateSecondHandRequest): String {
+        val token = captureAccount()
         val body = buildJsonObject {
             put("comm_type", req.commType)
             put("comm_degree", req.degree)
@@ -288,19 +371,33 @@ class LogisticsRepository @Inject constructor(
             put("comm_photo", req.photoPaths.joinToString("|"))
             put("id", "")
         }.toString()
-        val env = client.post("/api/oldtrading/create", body)
+        val env = postForAccount(token, "/api/oldtrading/create", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "发布二手宝贝失败" })
         return env.message.ifBlank { "二手信息已提交，审核通过后将在跳蚤市场展示" }
     }
 
-    private suspend fun updateCache(transform: (LogisticsCacheSnapshot) -> LogisticsCacheSnapshot) {
-        val cur = cacheStore.get(CACHE_KEY, LogisticsCacheSnapshot.serializer())?.value
-            ?: LogisticsCacheSnapshot()
-        cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), LogisticsCacheSnapshot.serializer())
+    private suspend fun updateCache(
+        token: AccountEpochGuard.Token<Long>,
+        transform: (LogisticsCacheSnapshot) -> LogisticsCacheSnapshot,
+    ) {
+        ensureAccount(token)
+        cacheMutex.withLock {
+            ensureAccount(token)
+            val version = token.epoch ?: throw CancellationException("后勤账号已切换或退出，已丢弃旧请求结果")
+            val stored = cacheStore.get(CACHE_KEY, LogisticsCacheSnapshot.serializer())?.value
+            // 旧版本或上一账号的快照不能作为合并基底，否则会把旧账号的其它字段带到新账号。
+            val base = stored?.takeIf { it.casVersion == version }
+                ?: LogisticsCacheSnapshot(casVersion = version)
+            val updated = transform(base).copy(casVersion = version)
+            ensureAccount(token)
+            cacheStore.put(CACHE_KEY, AuthKind.CAS, updated, LogisticsCacheSnapshot.serializer())
+        }
     }
 
     companion object {
-        const val CACHE_KEY = "bx_logistics_cache_v1"
+        // 与旧版 casSessionVersion 缓存命名空间隔离，避免升级后同值代次误命中旧账号快照。
+        const val CACHE_KEY = "bx_logistics_cache_v2"
+        private const val UNBOUND_EPOCH = -1L
     }
 }
 

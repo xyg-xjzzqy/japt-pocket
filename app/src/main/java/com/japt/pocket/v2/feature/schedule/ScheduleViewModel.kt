@@ -161,8 +161,13 @@ class ScheduleViewModel @Inject constructor(
                     preferredSemester = state.value.semester,
                 )
                 if (res.courseCount == 0) {
+                    val emptyMessage = if (res.emptyConfirmed) {
+                        "教务本学期暂无课程（已保留原有课表）"
+                    } else {
+                        "教务接口未返回本学期课程，已保留原有课表，可稍后重试"
+                    }
                     syncState.update {
-                        it.copy(syncing = false, message = "教务接口未返回本学期课程，可切换学期后下拉重试")
+                        it.copy(syncing = false, message = emptyMessage)
                     }
                 } else {
                     val calHint = if (res.calendar != null) " · 已校准官方校历" else ""

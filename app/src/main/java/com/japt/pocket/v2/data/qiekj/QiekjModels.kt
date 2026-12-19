@@ -46,6 +46,8 @@ data class QiekjDevice(
     val locationLabel: String = "",
     val workStatus: Int = 0,
     val favorite: Boolean = false,
+    val isBluetooth: Boolean = false,
+    val soldState: Int? = null,
 ) {
     val category: QiekjCategory get() = QiekjCategory.fromCode(categoryCode)
 }
@@ -56,6 +58,8 @@ data class QiekjSkuOption(
     val name: String,
     val priceYuan: String,
     val durationLabel: String = "",
+    val billingUnit: String = "",
+    val available: Boolean = true,
 )
 
 @Serializable
@@ -75,11 +79,44 @@ data class QiekjCachedSnapshot(
     val account: QiekjAccountInfo = QiekjAccountInfo(),
     val devices: List<QiekjDevice> = emptyList(),
     val orders: List<QiekjOrderItem> = emptyList(),
+    /** 仅保存当前 Token 的稳定 SHA-256 指纹（不落明文），用于隔离不同账号的加密缓存。 */
+    val ownerFingerprint: String = "",
 )
 
+@Serializable
 data class QiekjActiveRun(
     val device: QiekjDevice,
     val skuId: String = "",
     val orderNo: String = "",
     val startedAtMillis: Long = System.currentTimeMillis(),
+    /** 已发出停止请求但尚未确认设备/账单/扣款结果；为 true 时禁止自动或盲目再次停止。 */
+    val stopPendingConfirmation: Boolean = false,
+    val ownerFingerprint: String = "",
 )
+
+sealed interface QiekjInspectResult {
+    data class Ready(
+        val device: QiekjDevice,
+        val skus: List<QiekjSkuOption>,
+    ) : QiekjInspectResult
+
+    data class UnpaidOrder(
+        val device: QiekjDevice,
+        val orderNo: String,
+        val orderId: String?,
+        val payPriceYuan: String?,
+        val message: String,
+    ) : QiekjInspectResult
+}
+
+data class QiekjWaterStopResult(
+    val orderNo: String,
+    val orderId: String? = null,
+    val autoPaid: Boolean = false,
+    val payPriceYuan: String? = null,
+    val status: QiekjStopStatus = if (autoPaid) QiekjStopStatus.SETTLED else QiekjStopStatus.UNPAID,
+    val message: String = "",
+) {
+    /** 只有停止、账单和扣款都有明确结论时才允许清除活跃会话。 */
+    val activeCleared: Boolean get() = QiekjOperationLogic.canClearActive(status)
+}

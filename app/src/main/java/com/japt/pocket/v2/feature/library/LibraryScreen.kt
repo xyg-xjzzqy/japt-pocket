@@ -83,6 +83,7 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.library.AccountEpochGuard
 import com.japt.pocket.v2.data.library.DueUrgency
 import com.japt.pocket.v2.data.library.LibCategory
 import com.japt.pocket.v2.data.library.LibClient
@@ -93,6 +94,7 @@ import com.japt.pocket.v2.data.library.SearchField
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +105,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import javax.inject.Inject
 
@@ -167,27 +171,44 @@ class LibraryViewModel @Inject constructor(
     private val volatile = MutableStateFlow(LibVolatile())
     private var lastDiscoverCode: String? = null
     private var lastCasVersion: Long = Long.MIN_VALUE
+    private var lastCasConnected: Boolean? = null
     private var initialDelayDone = false
+    private val accountLock = Any()
+    private val accountEpoch = AccountEpochGuard(DISCONNECTED_EPOCH, initiallyActive = true)
+    private val savedBooksMutex = Mutex()
+    private var loansJob: Job? = null
     private var searchJob: Job? = null
+    private var autoRefreshJob: Job? = null
+    private var discoverJob: Job? = null
+    private var categoriesJob: Job? = null
+    private var hotJob: Job? = null
+    private var diagnoseJob: Job? = null
+    private val renewJobs = mutableMapOf<String, Job>()
     private val renewingKeys = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
             combine(
                 authSession.connectedKinds,
-                authSession.casSessionVersion,
+                authSession.casAccountEpoch,
             ) { kinds, ver -> (AuthKind.CAS in kinds) to ver }
                 .distinctUntilChanged()
                 .collect { (connected, ver) ->
-                    if (connected && ver != lastCasVersion) {
-                        lastCasVersion = ver
-                        if (!initialDelayDone) {
-                            initialDelayDone = true
-                            delay(220L)
+                    val changed = lastCasConnected != connected || (connected && lastCasVersion != ver)
+                    if (changed) {
+                        synchronized(accountLock) {
+                            accountEpoch.reset(
+                                newEpoch = if (connected) ver else DISCONNECTED_EPOCH,
+                                activeNow = true,
+                            )
                         }
-                        refreshLoans()
-                    } else if (!connected) {
+                        cancelAccountJobs()
+                        clearAccountState()
                         lastCasVersion = ver
+                        lastCasConnected = connected
+                        if (connected) {
+                            scheduleRefresh()
+                        }
                     }
                 }
         }
@@ -195,14 +216,17 @@ class LibraryViewModel @Inject constructor(
 
     val state: StateFlow<LibraryUiState> = combine(
         authSession.connectedKinds,
+        authSession.casAccountEpoch,
         libClient.observeCachedLoans(),
         cacheStore.observe(KEY_SAVED_BOOKS, SavedBooksSnapshot.serializer()),
         volatile,
-    ) { kinds, cached, saved, v ->
+    ) { kinds, ver, cached, saved, v ->
+        val connected = AuthKind.CAS in kinds
+        val visibleCache = cached?.takeIf { connected && it.value.casVersion == ver && ver >= 0L }
         LibraryUiState(
-            casConnected = AuthKind.CAS in kinds,
-            loans = cached?.value?.loans.orEmpty(),
-            loansUpdatedAt = cached?.updatedAtMillis ?: 0L,
+            casConnected = connected,
+            loans = visibleCache?.value?.loans.orEmpty(),
+            loansUpdatedAt = visibleCache?.updatedAtMillis ?: 0L,
             loansLoading = v.loansLoading,
             loansError = v.loansError,
             loansRequiresLogin = v.loansRequiresLogin,
@@ -232,55 +256,142 @@ class LibraryViewModel @Inject constructor(
 
     fun toggleBookmark(hit: LibSearchHit) {
         viewModelScope.launch {
-            val cur = cacheStore.get(KEY_SAVED_BOOKS, SavedBooksSnapshot.serializer())?.value?.books.orEmpty()
-            val key = hit.bookRecno.ifBlank { "${hit.title}|${hit.callNo}" }
-            val exists = cur.any { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
-            val next = if (exists) {
-                cur.filterNot { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
-            } else {
-                listOf(hit) + cur
+            savedBooksMutex.withLock {
+                val cur = cacheStore.get(KEY_SAVED_BOOKS, SavedBooksSnapshot.serializer())?.value?.books.orEmpty()
+                val key = hit.bookRecno.ifBlank { "${hit.title}|${hit.callNo}" }
+                val exists = cur.any { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
+                val next = if (exists) {
+                    cur.filterNot { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
+                } else {
+                    listOf(hit) + cur
+                }
+                cacheStore.put(KEY_SAVED_BOOKS, owner = null, value = SavedBooksSnapshot(next), serializer = SavedBooksSnapshot.serializer())
+                notify(if (exists) "已从书单移除《${hit.title}》" else "已收藏《${hit.title}》到书单")
             }
-            cacheStore.put(KEY_SAVED_BOOKS, owner = null, value = SavedBooksSnapshot(next), serializer = SavedBooksSnapshot.serializer())
-            notify(if (exists) "已从书单移除《${hit.title}》" else "已收藏《${hit.title}》到书单")
         }
     }
 
     private companion object {
         const val KEY_SAVED_BOOKS = "lib_saved_books_v1"
+        const val DISCONNECTED_EPOCH = -1L
+    }
+
+    private fun operationToken(): AccountEpochGuard.Token<Long> {
+        val connected = AuthKind.CAS in authSession.connectedKinds.value
+        val expected = if (connected) authSession.casAccountEpoch.value else DISCONNECTED_EPOCH
+        synchronized(accountLock) {
+            val current = accountEpoch.capture()
+            return if (current.active && current.epoch == expected) {
+                current
+            } else {
+                accountEpoch.reset(newEpoch = expected, activeNow = true)
+            }
+        }
+    }
+
+    private fun isCurrent(token: AccountEpochGuard.Token<Long>): Boolean {
+        val connected = AuthKind.CAS in authSession.connectedKinds.value
+        val expected = if (connected) authSession.casAccountEpoch.value else DISCONNECTED_EPOCH
+        return accountEpoch.isCurrent(token) && token.epoch == expected
+    }
+
+    private fun cancelAccountJobs() {
+        autoRefreshJob?.cancel()
+        autoRefreshJob = null
+        loansJob?.cancel()
+        loansJob = null
+        searchJob?.cancel()
+        searchJob = null
+        discoverJob?.cancel()
+        discoverJob = null
+        categoriesJob?.cancel()
+        categoriesJob = null
+        hotJob?.cancel()
+        hotJob = null
+        diagnoseJob?.cancel()
+        diagnoseJob = null
+        // 续借属于非幂等写：账号切换后取消等待协程并丢弃其回调，但绝不重新发送。
+        renewJobs.values.forEach { it.cancel() }
+        renewJobs.clear()
+        renewingKeys.clear()
+    }
+
+    private fun clearAccountState() {
+        // 书单是全局保存内容，不随账号切换清空；其余界面状态全部属于旧账号 epoch。
+        volatile.value = LibVolatile()
+        lastDiscoverCode = null
+    }
+
+    private fun scheduleRefresh() {
+        autoRefreshJob?.cancel()
+        autoRefreshJob = viewModelScope.launch {
+            val token = operationToken()
+            if (!initialDelayDone) {
+                initialDelayDone = true
+                delay(220L)
+            }
+            if (!isCurrent(token)) return@launch
+            refreshLoans()
+        }
     }
 
     fun refreshLoans() {
-        if (volatile.value.loansLoading) return
-        viewModelScope.launch {
+        if (AuthKind.CAS !in authSession.connectedKinds.value) return
+        if (loansJob?.isActive == true) return
+        val token = operationToken()
+        if (token.epoch != authSession.casAccountEpoch.value) return
+        loansJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
             volatile.update { it.copy(loansLoading = true, loansError = null, loansRequiresLogin = false) }
             try {
                 libClient.currentLoans()
+                if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(loansLoading = false) }
             } catch (e: CancellationException) {
+                if (isCurrent(token)) volatile.update { it.copy(loansLoading = false) }
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(loansLoading = false, loansError = e.toUserMessage(), loansRequiresLogin = true) }
             } catch (e: Throwable) {
+                if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(loansLoading = false, loansError = e.toUserMessage()) }
             }
         }
     }
 
     fun renew(loan: LibLoan) {
+        if (AuthKind.CAS !in authSession.connectedKinds.value) {
+            notify("请先连接统一身份认证后再续借")
+            return
+        }
         val key = loan.barcode.ifBlank { loan.title }
         if (!renewingKeys.add(key)) return
-        viewModelScope.launch {
+        val token = operationToken()
+        if (token.epoch != authSession.casAccountEpoch.value) {
+            renewingKeys.remove(key)
+            return
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                runCatching { libClient.renew(loan) }
-                    .onSuccess { res ->
-                        volatile.update { it.copy(message = res.message) }
-                        if (res.ok == true) refreshLoans()
-                    }
-                    .onFailure { e -> volatile.update { it.copy(message = e.toUserMessage()) } }
+                val res = libClient.renew(loan)
+                if (!isCurrent(token)) return@launch
+                volatile.update { it.copy(message = res.message) }
+                if (res.ok == true) refreshLoans()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrent(token)) volatile.update { it.copy(message = e.toUserMessage()) }
             } finally {
-                renewingKeys.remove(key)
+                // 旧 epoch 的 finally 不得移除新账号同条码的续借锁。
+                if (isCurrent(token)) {
+                    renewingKeys.remove(key)
+                    renewJobs.remove(key)
+                }
             }
         }
+        renewJobs[key] = job
+        job.start()
     }
 
     fun search(keyword: String, field: SearchField = volatile.value.searchSpec.field, page: Int = 1) {
@@ -295,12 +406,15 @@ class LibraryViewModel @Inject constructor(
             return
         }
         val spec = volatile.value.searchSpec.copy(keyword = trimmed, field = field, page = page)
+        val token = operationToken()
         searchJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
             volatile.update { it.copy(searchSpec = spec, searchLoading = true, searchError = null) }
             try {
                 val res = libClient.search(spec)
+                if (!isCurrent(token)) return@launch
                 volatile.update { cur ->
-                    if (cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
+                    if (!isCurrent(token) || cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
                         cur
                     } else {
                         val merged = if (page == 1) res.hits else cur.searchHits + res.hits
@@ -315,8 +429,13 @@ class LibraryViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrent(token)) return@launch
                 volatile.update { cur ->
-                    if (cur.searchSpec.keyword != trimmed) cur else cur.copy(searchLoading = false, searchError = e.toUserMessage())
+                    if (cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
+                        cur
+                    } else {
+                        cur.copy(searchLoading = false, searchError = e.toUserMessage())
+                    }
                 }
             }
         }
@@ -340,11 +459,14 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun loadRandomBooks() {
-        if (volatile.value.discoverLoading) return
-        viewModelScope.launch {
+        if (discoverJob?.isActive == true) return
+        val token = operationToken()
+        discoverJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
             volatile.update { it.copy(discoverLoading = true, discoverError = null) }
             try {
                 val batch = libClient.randomDiscovery(count = 10, excludeCode = lastDiscoverCode)
+                if (!isCurrent(token)) return@launch
                 lastDiscoverCode = batch.categoryCode
                 volatile.update {
                     it.copy(
@@ -357,37 +479,70 @@ class LibraryViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(discoverLoading = false, discoverError = e.toUserMessage()) }
             }
         }
     }
 
     fun loadCategories(parentId: String = "0") {
-        if (volatile.value.categoriesLoading) return
-        viewModelScope.launch {
+        if (categoriesJob?.isActive == true) return
+        val token = operationToken()
+        categoriesJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
             volatile.update { it.copy(categoriesLoading = true) }
-            val list = runCatching { libClient.categories(parentId) }.getOrDefault(emptyList())
-            volatile.update { it.copy(categoriesLoading = false, categories = list) }
+            try {
+                val list = libClient.categories(parentId)
+                if (!isCurrent(token)) return@launch
+                volatile.update { it.copy(categoriesLoading = false, categories = list) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (isCurrent(token)) volatile.update { it.copy(categoriesLoading = false) }
+            }
         }
     }
 
     fun loadHotKeywords() {
         if (volatile.value.hotKeywords.isNotEmpty()) return
-        viewModelScope.launch {
-            val words = runCatching { libClient.fetchHotKeywords() }.getOrDefault(emptyList())
-            if (words.isNotEmpty()) {
-                volatile.update { it.copy(hotKeywords = words) }
+        if (hotJob?.isActive == true) return
+        val token = operationToken()
+        hotJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
+            try {
+                val words = libClient.fetchHotKeywords()
+                if (isCurrent(token) && words.isNotEmpty()) {
+                    volatile.update { it.copy(hotKeywords = words) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 热搜词是可选装饰数据，失败保持空即可。
             }
         }
     }
 
     fun runDiagnose() {
-        if (volatile.value.diagnosing) return
-        viewModelScope.launch {
+        if (diagnoseJob?.isActive == true) return
+        if (AuthKind.CAS !in authSession.connectedKinds.value) {
+            notify("请先连接统一身份认证后再诊断")
+            return
+        }
+        val token = operationToken()
+        diagnoseJob = viewModelScope.launch {
+            if (!isCurrent(token)) return@launch
             volatile.update { it.copy(diagnosing = true) }
-            val text = runCatching { libClient.diagnoseLoans() }
-                .getOrElse { "诊断失败：${it.toUserMessage()}" }
-            volatile.update { it.copy(diagnosing = false, diagnostic = text) }
+            try {
+                val text = libClient.diagnoseLoans()
+                if (!isCurrent(token)) return@launch
+                volatile.update { it.copy(diagnosing = false, diagnostic = text) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrent(token)) {
+                    volatile.update { it.copy(diagnosing = false, diagnostic = "诊断失败：${e.toUserMessage()}") }
+                }
+            }
         }
     }
 

@@ -8,8 +8,10 @@ import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.TokenStore
+import com.japt.pocket.v2.data.library.RequestOriginPolicy
 import com.japt.pocket.v2.data.portal.PortalWire
 import com.japt.pocket.v2.domain.auth.appendCasTicket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,8 +63,25 @@ class LogisticsClient @Inject constructor(
         val isSessionExpired: Boolean get() = resultCode == CODE_EXPIRED
     }
 
+    /**
+     * 业务 POST 一律不自动跟随重定向、不让 OkHttp 自行重试连接：
+     * 写请求一旦发出只能有一次；同源跳转由客户端显式判断，跨域直接拒绝。
+     * 共享拦截器只会重试 GET/HEAD；本客户端所有业务请求均为 POST，不会被其重放。
+     */
+    private val apiHttp: OkHttpClient by lazy {
+        webHttp.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+    /** 探测与一次性 CAS 票据回调同样只发送一次；保留请求头、限速、脱敏日志与 Cookie 代次绑定。 */
     private val probeHttp: OkHttpClient by lazy {
-        webHttp.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        apiHttp.newBuilder().apply {
+            val kept = interceptors().filterNot { it.javaClass.simpleName.contains("TransportRetry") }
+            interceptors().clear()
+            interceptors().addAll(kept)
+        }.build()
     }
     private val authMutex = Mutex()
 
@@ -76,61 +95,121 @@ class LogisticsClient @Inject constructor(
 
     fun currentSessionHint(): LogisticsSession? = loadSession()
 
-    suspend fun post(path: String, bodyJson: String = ""): BxEnvelope = guarded(path) {
-        val session = ensureSession(force = false)
-        val first = postOnce(path, bodyJson, session)
-        if (!first.isSessionExpired) return@guarded first
-        val refreshed = ensureSession(force = true)
-        val second = postOnce(path, bodyJson, refreshed)
-        if (second.isSessionExpired) {
-            throw AppError.ReLoginRequired("后勤服务登录态已失效，请重新连接统一身份认证")
-        }
-        second
-    }
+    /** 供仓储层为缓存/回写绑定账号；静默续签不改变账号代次，显式切换/退出才会递增。 */
+    fun currentAccountVersion(): Long = auth.currentCasAccountEpoch()
 
-    private suspend fun <T> guarded(path: String, block: suspend () -> T): T {
+    fun isAccountVersionCurrent(version: Long): Boolean = auth.currentCasAccountEpoch() == version
+
+    /**
+     * 白名单只读查询最多重试一次；业务写入绝不自动重放。
+     * 写入在发送后遇到断线/超时无法判断服务端是否已落库，明确提示用户稍后刷新核对。
+     */
+    suspend fun post(path: String, bodyJson: String = ""): BxEnvelope {
+        val expectedVersion = auth.currentCasAccountEpoch()
         try {
-            return block()
+            return if (LogisticsRequestPolicy.isRetryableRead(path)) {
+                readWithRetry(path, bodyJson, expectedVersion)
+            } else {
+                postWriteOnce(path, bodyJson, expectedVersion)
+            }
         } catch (e: AppError) {
             throw e
         } catch (e: IOException) {
-            if (!TransportFailure.isTransient(e)) throw networkErrorOf("后勤服务 $path", e)
-            return try {
-                block()
-            } catch (e2: AppError) {
-                throw e2
-            } catch (e2: IOException) {
-                throw networkErrorOf("后勤服务 $path", e2, "重试后仍无法连接后勤平台")
-            }
+            throw networkErrorOf("后勤服务 $path", e)
         }
     }
 
-    private suspend fun ensureSession(force: Boolean): LogisticsSession {
-        val casVer = auth.casSessionVersion.value
+    private suspend fun readWithRetry(path: String, bodyJson: String, expectedVersion: Long): BxEnvelope =
+        withContext(Dispatchers.IO) {
+            var lastIo: IOException? = null
+            for (attempt in 0 until 2) {
+                try {
+                    val session = ensureSession(force = false, expectedVersion = expectedVersion)
+                    var env = postOnce(path, bodyJson, session, expectedVersion)
+                    if (env.isSessionExpired) {
+                        resetSessionForVersion(expectedVersion)
+                        val refreshed = ensureSession(force = true, expectedVersion = expectedVersion)
+                        env = postOnce(path, bodyJson, refreshed, expectedVersion)
+                        if (env.isSessionExpired) {
+                            throw AppError.ReLoginRequired("后勤服务登录态已失效，请重新连接统一身份认证")
+                        }
+                    }
+                    return@withContext env
+                } catch (e: IOException) {
+                    if (!TransportFailure.isTransient(e)) throw networkErrorOf("后勤服务 $path", e)
+                    lastIo = e
+                    if (attempt == 1) {
+                        throw networkErrorOf("后勤服务 $path", e, "重试后仍无法连接后勤平台")
+                    }
+                }
+            }
+            throw networkErrorOf("后勤服务 $path", lastIo ?: IOException("unknown"))
+        }
+
+    private suspend fun postWriteOnce(path: String, bodyJson: String, expectedVersion: Long): BxEnvelope {
+        // 发送前的建会话失败说明写请求尚未发出，按普通网络错误提示。
+        val session = ensureSession(force = false, expectedVersion = expectedVersion)
+        val env = try {
+            postOnce(path, bodyJson, session, expectedVersion)
+        } catch (_: IOException) {
+            // 写请求已交给 HTTP 栈：响应可能丢失，但服务端可能已处理，绝不重发。
+            throw AppError.Business(
+                LogisticsRequestPolicy.pendingWriteMessage(LogisticsRequestPolicy.writeActionLabel(path)),
+            )
+        }
+        if (env.isSessionExpired) {
+            resetSessionForVersion(expectedVersion)
+            throw AppError.Business(
+                "后勤服务登录态已失效，本次${LogisticsRequestPolicy.writeActionLabel(path)}结果未确认；" +
+                    "请重新连接后先刷新列表核对，勿立即重复操作",
+            )
+        }
+        return env
+    }
+
+    /** 与 ensureSession 串行，避免旧账号请求晚到的过期结果清掉新账号刚建立的会话。 */
+    private suspend fun resetSessionForVersion(expectedVersion: Long) {
+        authMutex.withLock {
+            ensureEpoch(expectedVersion)
+            resetSession()
+        }
+    }
+
+    private fun ensureEpoch(expectedVersion: Long) {
+        if (auth.currentCasAccountEpoch() != expectedVersion) {
+            throw CancellationException("账号已切换，已丢弃旧账号的后勤请求")
+        }
+    }
+
+    private suspend fun ensureSession(force: Boolean, expectedVersion: Long): LogisticsSession {
+        ensureEpoch(expectedVersion)
         val existing = loadSession()
-        if (!force && existing != null && existing.isValid && existing.casVersion == casVer) {
+        if (!force && existing != null && existing.isValid && existing.casVersion == expectedVersion) {
             return existing
         }
         return authMutex.withLock {
-            val latestVer = auth.casSessionVersion.value
+            ensureEpoch(expectedVersion)
             val current = loadSession()
-            if (!force && current != null && current.isValid && current.casVersion == latestVer) {
+            if (!force && current != null && current.isValid && current.casVersion == expectedVersion) {
                 return@withLock current
             }
             withContext(Dispatchers.IO) {
-                if (force || (current != null && current.casVersion != latestVer)) resetSession()
-                val ssoId = acquireSsoId()
+                ensureEpoch(expectedVersion)
+                if (force || (current != null && current.casVersion != expectedVersion)) resetSession()
+                val ssoId = acquireSsoId(expectedVersion)
+                ensureEpoch(expectedVersion)
                 val loginPayload = buildJsonObject {
                     put("logintype", "sso")
                     put("canal", "weixin")
                     put("loginname", ssoId)
                 }.toString()
-                val loginEnv = postRaw("/api/member/login", loginPayload, session = null)
+                val loginEnv = postRaw("/api/member/login", loginPayload, session = null, expectedVersion = expectedVersion)
                 if (!loginEnv.isSuccess) {
                     val msg = loginEnv.message.ifBlank { "后勤服务统一认证登录失败（${loginEnv.resultCode}）" }
                     throw AppError.Server(loginEnv.httpCode, msg)
                 }
-                val parsed = parseLoginSession(loginEnv.data, latestVer)
+                ensureEpoch(expectedVersion)
+                val parsed = parseLoginSession(loginEnv.data, expectedVersion)
                     ?: throw AppError.Server(loginEnv.httpCode, "后勤服务未返回有效会话令牌")
                 saveSession(parsed)
                 parsed
@@ -138,7 +217,7 @@ class LogisticsClient @Inject constructor(
         }
     }
 
-    private suspend fun acquireSsoId(): String {
+    private suspend fun acquireSsoId(expectedVersion: Long): String {
         // 1. 探测 /api/member/ssologin 获取准确 CAS service 参数
         val probeReq = Request.Builder()
             .url(SchoolConfig.BX_SSO_URL)
@@ -147,16 +226,34 @@ class LogisticsClient @Inject constructor(
             .get()
             .build()
         val service = probeHttp.newCall(probeReq).execute().use { resp ->
+            ensureEpoch(expectedVersion)
             val loc = resp.header("Location")
-            val directSso = extractSsoIdFromUrl(loc)
-            if (!directSso.isNullOrBlank()) return directSso
-            PortalWire.casServiceFrom(loc) ?: SchoolConfig.BX_SSO_URL
+            val decision = RequestOriginPolicy.resolveRedirect(SchoolConfig.BX_SSO_URL, loc)
+            if (decision.canFollowSameOrigin) {
+                val directSso = extractSsoIdFromUrl(decision.nextUrl)
+                if (!directSso.isNullOrBlank()) return directSso
+            }
+            val isCas = PortalWire.looksLikeCasLogin(loc)
+            val serviceFromLocation = PortalWire.casServiceFrom(loc)
+            if (!loc.isNullOrBlank() && !decision.canFollowSameOrigin && !isCas && serviceFromLocation == null) {
+                throw AppError.Business("后勤单点登录返回了非预期跳转，已停止以保护账号会话")
+            }
+            serviceFromLocation ?: SchoolConfig.BX_SSO_URL
         }
 
         // 2. 向 CAS 申请一次性 ST，携带 ST 访问 ssologin 并提取 302 里的 ssoid
+        ensureEpoch(expectedVersion)
+        if (!RequestOriginPolicy.isSameOrigin(SchoolConfig.BX_BASE, service)) {
+            throw AppError.Business("后勤单点登录回调到了非预期站点，已停止以保护认证票据")
+        }
         val st = auth.requireServiceTicket(service)
+        ensureEpoch(expectedVersion)
         var currentUrl = appendCasTicket(service, st)
+        if (!RequestOriginPolicy.isSameOrigin(SchoolConfig.BX_SSO_URL, currentUrl)) {
+            throw AppError.Business("后勤单点登录回调到了非预期站点，已停止以保护认证票据")
+        }
         repeat(6) {
+            ensureEpoch(expectedVersion)
             val req = Request.Builder()
                 .url(currentUrl)
                 .header("User-Agent", uaHolder.resolveOrFallback())
@@ -164,9 +261,8 @@ class LogisticsClient @Inject constructor(
                 .get()
                 .build()
             probeHttp.newCall(req).execute().use { resp ->
+                ensureEpoch(expectedVersion)
                 val loc = resp.header("Location")
-                val fromLoc = extractSsoIdFromUrl(loc)
-                if (!fromLoc.isNullOrBlank()) return fromLoc
                 val fromUrl = extractSsoIdFromUrl(resp.request.url.toString())
                 if (!fromUrl.isNullOrBlank()) return fromUrl
                 if (loc.isNullOrBlank()) {
@@ -177,18 +273,36 @@ class LogisticsClient @Inject constructor(
                 if (PortalWire.looksLikeCasLogin(loc)) {
                     throw AppError.ReLoginRequired("统一身份认证会话已过期，请重新登录")
                 }
-                val resolved = resp.request.url.resolve(loc)?.toString()
+                val decision = RequestOriginPolicy.resolveRedirect(currentUrl, loc)
+                if (!decision.valid) {
+                    throw AppError.Server(resp.code, "后勤单点登录跳转地址无效")
+                }
+                if (!decision.sameOrigin) {
+                    throw AppError.Business("后勤单点登录跳转到了非预期站点，已停止以保护认证票据")
+                }
+                val nextUrl = decision.nextUrl
                     ?: throw AppError.Server(resp.code, "后勤单点登录跳转地址无效")
-                currentUrl = resolved
+                val fromLoc = extractSsoIdFromUrl(nextUrl)
+                if (!fromLoc.isNullOrBlank()) return fromLoc
+                currentUrl = nextUrl
             }
         }
         throw AppError.ReLoginRequired("后勤服务单点登录跳转过多，请重新连接统一身份认证")
     }
 
-    private suspend fun postOnce(path: String, bodyJson: String, session: LogisticsSession): BxEnvelope =
-        withContext(Dispatchers.IO) { postRaw(path, bodyJson, session) }
+    private suspend fun postOnce(
+        path: String,
+        bodyJson: String,
+        session: LogisticsSession,
+        expectedVersion: Long,
+    ): BxEnvelope = withContext(Dispatchers.IO) { postRaw(path, bodyJson, session, expectedVersion) }
 
-    private fun postRaw(path: String, bodyJson: String, session: LogisticsSession?): BxEnvelope {
+    private fun postRaw(
+        path: String,
+        bodyJson: String,
+        session: LogisticsSession?,
+        expectedVersion: Long,
+    ): BxEnvelope {
         val url = "${SchoolConfig.BX_BASE}/${path.trimStart('/')}"
         val ts = bxTimestampMillis()
         val reqBuilder = Request.Builder()
@@ -204,8 +318,24 @@ class LogisticsClient @Inject constructor(
             reqBuilder.header("timestamp", ts)
             reqBuilder.header("sign", sign(session.token, ts, session.prikey))
         }
-        return webHttp.newCall(reqBuilder.build()).execute().use { resp ->
+        return apiHttp.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
+            ensureEpoch(expectedVersion)
+            if (resp.code == 401 || resp.code == 403) {
+                return BxEnvelope(resultCode = CODE_EXPIRED, message = "后勤服务登录态已失效", data = null, httpCode = resp.code)
+            }
+            if (resp.code in 300..399) {
+                val loc = resp.header("Location").orEmpty()
+                if (PortalWire.looksLikeCasLogin(loc) || loc.contains("login", ignoreCase = true)) {
+                    return BxEnvelope(resultCode = CODE_EXPIRED, message = "后勤服务登录态已失效", data = null, httpCode = resp.code)
+                }
+                return BxEnvelope(
+                    resultCode = -1,
+                    message = "后勤平台返回了非预期重定向（HTTP ${resp.code}），已停止",
+                    data = null,
+                    httpCode = resp.code,
+                )
+            }
             parseEnvelope(raw, resp.code)
         }
     }

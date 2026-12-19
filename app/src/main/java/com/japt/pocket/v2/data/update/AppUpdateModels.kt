@@ -29,6 +29,8 @@ data class GithubReleaseInfo(
     val apkDownloadUrl: String?,
     val apkSizeBytes: Long,
     val isPrerelease: Boolean = false,
+    /** GitHub Release API 提供的 SHA-256（格式 `sha256:<hex>`），缺省时仍需通过 APK 签名校验。 */
+    val apkSha256: String? = null,
 ) {
     val hasApkAsset: Boolean get() = !apkDownloadUrl.isNullOrBlank()
 }
@@ -94,6 +96,7 @@ internal data class GithubAssetDto(
     @SerialName("browser_download_url") val browserDownloadUrl: String = "",
     @SerialName("size") val size: Long = 0L,
     @SerialName("content_type") val contentType: String = "",
+    @SerialName("digest") val digest: String = "",
 )
 
 /**
@@ -219,6 +222,12 @@ object AppUpdateProtocol {
             apkDownloadUrl = bestApk?.browserDownloadUrl?.let(::normalizeHttpUrl)?.takeIf { it.isNotBlank() },
             apkSizeBytes = bestApk?.size?.coerceAtLeast(0L) ?: 0L,
             isPrerelease = dto.prerelease,
+            apkSha256 = bestApk?.digest?.trim()
+                ?.takeIf { it.lowercase(Locale.ROOT).startsWith("sha256:") }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' } }
+                ?.lowercase(Locale.ROOT),
         )
         UpdateCheckResult(
             currentVersion = currentVersion,

@@ -3,59 +3,210 @@ package com.japt.pocket.v2.data.portal
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class PortalRefreshReport(
-    val snapshot: PortalOverviewSnapshot,
-    val updatedAtMillis: Long,
-    val failures: List<String>,
-    val requiresLogin: Boolean,
-    val succeededCount: Int = 0,
+private data class PreviousRead<T>(
+    val snapshot: CachedSnapshot<T>?,
+    /** 本进程内已经在本账号代次成功读取过个人资料，缓存与当前账号代次的绑定可信。 */
+    val sameEpochTrusted: Boolean,
 )
 
 @Singleton
 class PortalRepository @Inject constructor(
     private val client: PortalClient,
     private val cacheStore: EncryptedCacheStore,
+    private val auth: AuthSessionController,
 ) {
+    private val stateLock = Any()
+    private val commitMutex = Mutex()
+    private val requestGate = PortalRequestGate()
+
+    /** 本进程最后一次绑定到门户缓存的 CAS 账号代次。 */
+    private var knownEpoch: Long? = null
+
+    /** 在本进程内成功读到新鲜个人资料的 (账号代次, 学号)；换号即清空。 */
+    private var verifiedProfile: Pair<Long, String>? = null
+
     fun observeOverview(): Flow<CachedSnapshot<PortalOverviewSnapshot>?> =
-        cacheStore.observe(KEY_OVERVIEW, PortalOverviewSnapshot.serializer())
+        observeScoped(KEY_OVERVIEW, PortalOverviewSnapshot.serializer())
 
     fun observeCampusCard(): Flow<CachedSnapshot<CampusCardSnapshot>?> =
-        cacheStore.observe(KEY_CARD, CampusCardSnapshot.serializer())
+        observeScoped(KEY_CARD, CampusCardSnapshot.serializer())
 
     fun resetSession() = client.resetSession()
 
     /**
-     * 并发拉取智慧门户 9 路校园速览数据；各源独立容错，仅覆盖本次成功返回的字段，
-     * 合并后加密落盘，同时同步刷新一卡通余额快照。
+     * 观察流按 CAS 账号代次与登录账号标识双重隔离：账号代次变化后只接受该时刻之后写入的缓存；
+     * 冷启动则核对快照写入时记录的账号标识。旧账号的持久化快照即使尚未被清理，也不会被新账号页面观察到。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> observeScoped(key: String, serializer: KSerializer<T>): Flow<CachedSnapshot<T>?> =
+        combine(
+            auth.casAccountEpoch,
+            auth.accountInfo
+                .map { it.initialized to it.casAccountHint?.trim().orEmpty() }
+                .distinctUntilChanged(),
+        ) { epoch, (initialized, ownerKey) -> Triple(epoch, initialized, ownerKey) }
+            .scan<Triple<Long, Boolean, String>, PortalCacheScope?>(null) { previous, (epoch, initialized, ownerKey) ->
+                PortalCachePolicy.nextScope(
+                    previous = previous,
+                    epoch = epoch,
+                    initialized = initialized,
+                    ownerKey = ownerKey,
+                    now = System.currentTimeMillis(),
+                )
+            }
+            .distinctUntilChanged()
+            .flatMapLatest { scope ->
+                if (scope == null) {
+                    flowOf(null)
+                } else {
+                    combine(
+                        cacheStore.observe(key, serializer),
+                        cacheStore.observe(KEY_CACHE_OWNER, String.serializer()),
+                    ) { snapshot, owner ->
+                        snapshot?.takeIf {
+                            PortalCachePolicy.allows(scope, it.updatedAtMillis, owner?.value)
+                        }
+                    }
+                }
+            }
+
+    private fun sameEpoch(epoch: Long): Boolean =
+        PortalOverviewPolicy.isSameAccountEpoch(epoch, auth.currentCasAccountEpoch())
+
+    private fun portalOwnerKey(): String =
+        auth.accountInfo.value.casAccountHint?.trim().orEmpty()
+
+    /**
+     * 绑定当前账号代次；若发现进程内发生过退出/换号，立即清掉旧账号的概览与一卡通缓存。
+     * 返回本进程是否已经有当前代次的新鲜个人资料作为可信绑定。
+     */
+    private suspend fun bindEpoch(epoch: Long): Boolean {
+        var clearOldAccountCache = false
+        synchronized(stateLock) {
+            if (!sameEpoch(epoch)) portalAccountChanged()
+            val known = knownEpoch
+            when {
+                known == null -> knownEpoch = epoch
+                known != epoch -> {
+                    knownEpoch = epoch
+                    verifiedProfile = null
+                    clearOldAccountCache = true
+                }
+            }
+        }
+        if (clearOldAccountCache) {
+            if (!sameEpoch(epoch)) portalAccountChanged()
+            cacheStore.clearKey(KEY_OVERVIEW)
+            cacheStore.clearKey(KEY_CARD)
+            cacheStore.clearKey(KEY_CACHE_OWNER)
+            if (!sameEpoch(epoch)) portalAccountChanged()
+        }
+        return synchronized(stateLock) { verifiedProfile?.first == epoch }
+    }
+
+    private fun markProfileVerified(epoch: Long, userId: String) {
+        synchronized(stateLock) {
+            if (knownEpoch == epoch && sameEpoch(epoch)) {
+                verifiedProfile = epoch to userId
+            }
+        }
+    }
+
+    private suspend fun <T> readPrevious(
+        key: String,
+        serializer: KSerializer<T>,
+        epoch: Long,
+    ): PreviousRead<T> {
+        val sameEpochTrusted = bindEpoch(epoch)
+        val cached = cacheStore.get(key, serializer)
+        if (!sameEpoch(epoch)) portalAccountChanged()
+        return PreviousRead(cached, sameEpochTrusted)
+    }
+
+    /** 仅在库中仍是本次写入的那一份（值与时间戳都一致）时才回滚，绝不误删新账号随后写入的数据。 */
+    private suspend fun <T> rollbackIfOwn(
+        key: String,
+        serializer: KSerializer<T>,
+        writtenValue: T,
+        writtenAt: Long,
+    ) = withContext(NonCancellable) {
+        val current = runCatching { cacheStore.get(key, serializer) }.getOrNull() ?: return@withContext
+        if (current.updatedAtMillis == writtenAt && current.value == writtenValue) {
+            runCatching { cacheStore.clearKey(key) }
+        }
+    }
+
+    /**
+     * 并发拉取智慧门户 9 路校园速览数据；各源独立容错，仅覆盖本次成功返回的字段。
+     *
+     * 会话安全：
+     * - 发起网络前记录 CAS 账号代次与同账号请求序号；返回、合并、落盘前都必须仍属于同一代次，
+     *   退出/换号后的旧响应直接按取消丢弃，绝不写回 KEY_OVERVIEW/KEY_CARD，也不返回给调用方；
+     * - 同账号并发刷新时较早请求的迟到响应不得覆盖较新请求；
+     * - 旧快照只允许在同一账号可信时作为失败字段的回填，冷启动通过学号与新鲜资料交叉核对。
+     *
+     * 新鲜度语义：只有全部来源本次都成功（含服务端明确的空列表）才整份落盘并推进 updatedAt；
+     * 部分失败只在本进程返回“新鲜字段 + 上一份可信旧字段”，报告标记 stale/partial 且保留旧时间戳；
+     * 全部失败保留上一份可信旧快照并标记 stale，不把旧数据重新写成“刚刚更新”。
      */
     suspend fun refreshOverview(): PortalRefreshReport = coroutineScope {
-        val previous = cacheStore.get(KEY_OVERVIEW, PortalOverviewSnapshot.serializer())?.value
-            ?: PortalOverviewSnapshot()
+        val epoch = auth.currentCasAccountEpoch()
+        val ticket = synchronized(stateLock) { requestGate.startOverview() }
+        val previousRead = readPrevious(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), epoch)
+        val cachedPrevious = previousRead.snapshot
 
         val profileSource = fetch(
             label = "个人资料",
             call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
             parse = PortalOverviewParser::profile,
         )
-        val userId = (profileSource as? PortalSource.Ready)?.value?.userId
-            ?.takeIf { it.isNotBlank() }
-            ?: previous.profile?.userId.orEmpty()
+        if (!sameEpoch(epoch)) portalAccountChanged()
+        val freshProfile = (profileSource as? PortalSource.Ready)?.value
+        if (freshProfile != null) markProfileVerified(epoch, freshProfile.userId)
+
+        val previousTrusted = PortalOverviewPolicy.canReusePrevious(
+            sameEpochTrusted = previousRead.sameEpochTrusted,
+            hasFreshProfile = freshProfile != null,
+            previousProfileUserId = cachedPrevious?.value?.profile?.userId,
+            freshProfileUserId = freshProfile?.userId,
+        )
+        val previous = if (previousTrusted) cachedPrevious?.value ?: PortalOverviewSnapshot() else PortalOverviewSnapshot()
+        val previousUpdatedAt = if (previousTrusted) cachedPrevious?.updatedAtMillis ?: 0L else 0L
+        val userId = PortalOverviewPolicy.resolveQueryUserId(
+            freshProfileUserId = freshProfile?.userId,
+            previousProfileUserId = previous.profile?.userId,
+            previousTrusted = previousTrusted,
+        )
         val today = LocalDate.now().toString()
         val gate = Semaphore(MAX_CONCURRENT_REQUESTS)
 
@@ -187,6 +338,9 @@ class PortalRepository @Inject constructor(
         val mail = mailTask.await()
         val noticeResults = noticeTasks.map { (col, task) -> col to task.await() }
 
+        // 所有网络请求都已返回：合并/写盘前再次核对账号代次，旧账号结果直接按取消丢弃。
+        if (!sameEpoch(epoch)) portalAccountChanged()
+
         val noticeList = noticeResults
             .mapNotNull { (_, res) -> (res as? PortalSource.Ready)?.value }
             .flatten()
@@ -215,45 +369,112 @@ class PortalRepository @Inject constructor(
             "一卡通" to balance,
             "未读邮件" to mail,
         )
-        val failures = corePairs.mapNotNull { (label, src) ->
+        val failures = (corePairs.mapNotNull { (label, src) ->
             if (src is PortalSource.Failed) label else null
         } + noticeResults.mapNotNull { (col, src) ->
             if (src is PortalSource.Failed) col.label else null
-        }
+        }).distinct()
         val succeededCount = corePairs.count { (_, src) -> src is PortalSource.Ready } +
             noticeResults.count { (_, src) -> src is PortalSource.Ready }
+        val totalCount = corePairs.size + noticeResults.size
         val requiresLogin = corePairs.any { (_, src) -> src is PortalSource.Failed && src.needsLogin } ||
             noticeResults.any { (_, src) -> src is PortalSource.Failed && src.needsLogin }
 
-        val now = System.currentTimeMillis()
-        if (merged.hasAnyData) {
-            cacheStore.put(KEY_OVERVIEW, AuthKind.CAS, merged, PortalOverviewSnapshot.serializer(), now)
-            if (merged.cardBalance != null) {
-                val prevCard = cacheStore.get(KEY_CARD, CampusCardSnapshot.serializer())?.value
-                cacheStore.put(
-                    KEY_CARD,
-                    AuthKind.CAS,
-                    CampusCardSnapshot(
-                        balance = merged.cardBalance,
-                        userName = merged.profile?.displayName ?: prevCard?.userName.orEmpty(),
-                        userId = merged.profile?.userId ?: prevCard?.userId.orEmpty(),
-                        sections = prevCard?.sections.orEmpty(),
-                        source = prevCard?.source?.ifBlank { "YKT/YKTYE" } ?: "YKT/YKTYE",
-                        yktBalanceRaw = merged.cardBalance,
-                        diagnostic = prevCard?.diagnostic.orEmpty(),
-                    ),
-                    CampusCardSnapshot.serializer(),
-                    now,
-                )
+        var overviewWritten = false
+        var writtenCard: CampusCardSnapshot? = null
+        var committedAt = previousUpdatedAt
+
+        val persistAllowed = PortalOverviewPolicy.shouldPersist(
+            failures = failures,
+            succeededCount = succeededCount,
+            totalCount = totalCount,
+            requiresLogin = requiresLogin,
+        )
+
+        if (persistAllowed) {
+            commitMutex.withLock {
+                val allowed = synchronized(stateLock) {
+                    sameEpoch(epoch) && requestGate.canCommitOverview(ticket)
+                }
+                if (!sameEpoch(epoch)) portalAccountChanged()
+                if (!allowed) portalRefreshSuperseded()
+                val now = System.currentTimeMillis()
+                cacheStore.put(KEY_OVERVIEW, AuthKind.CAS, merged, PortalOverviewSnapshot.serializer(), now)
+                overviewWritten = true
+                committedAt = now
+                if (!sameEpoch(epoch)) {
+                    rollbackIfOwn(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), merged, now)
+                    overviewWritten = false
+                    portalAccountChanged()
+                }
+                try {
+                    // 先写快照再写账号标识；观察流只有在两者匹配时才放行，冷启动也能挡住上一账号的旧缓存。
+                    cacheStore.put(
+                        KEY_CACHE_OWNER,
+                        AuthKind.CAS,
+                        portalOwnerKey(),
+                        String.serializer(),
+                        now,
+                    )
+                    if (merged.cardBalance != null) {
+                        val cardAllowed = synchronized(stateLock) {
+                            sameEpoch(epoch) && requestGate.canCommitCard(ticket)
+                        }
+                        if (cardAllowed) {
+                            val prevCard = cacheStore.get(KEY_CARD, CampusCardSnapshot.serializer())?.value
+                            if (!sameEpoch(epoch)) {
+                                rollbackIfOwn(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), merged, now)
+                                overviewWritten = false
+                                portalAccountChanged()
+                            }
+                            val card = CampusCardSnapshot(
+                                balance = merged.cardBalance,
+                                userName = merged.profile?.displayName ?: prevCard?.userName.orEmpty(),
+                                userId = merged.profile?.userId ?: prevCard?.userId.orEmpty(),
+                                sections = prevCard?.sections.orEmpty(),
+                                source = prevCard?.source?.ifBlank { "YKT/YKTYE" } ?: "YKT/YKTYE",
+                                yktBalanceRaw = merged.cardBalance,
+                                diagnostic = prevCard?.diagnostic.orEmpty(),
+                            )
+                            cacheStore.put(KEY_CARD, AuthKind.CAS, card, CampusCardSnapshot.serializer(), now)
+                            writtenCard = card
+                        }
+                    }
+                } catch (e: Throwable) {
+                    writtenCard?.let { rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), it, now) }
+                    if (overviewWritten) {
+                        rollbackIfOwn(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), merged, now)
+                    }
+                    throw e
+                }
+                if (!sameEpoch(epoch)) {
+                    writtenCard?.let { rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), it, now) }
+                    if (overviewWritten) {
+                        rollbackIfOwn(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), merged, now)
+                    }
+                    portalAccountChanged()
+                }
             }
         }
 
-        PortalRefreshReport(
-            snapshot = merged,
-            updatedAtMillis = now,
-            failures = failures.distinct(),
+        // 落盘锁释放后到真正返回前仍有极窄窗口：再核对一次代次，若已换号则回滚本次写入并丢弃结果。
+        if (overviewWritten && !sameEpoch(epoch)) {
+            writtenCard?.let { rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), it, committedAt) }
+            rollbackIfOwn(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), merged, committedAt)
+            portalAccountChanged()
+        }
+        // 部分失败不落盘、无需进提交锁；但若期间已有更新的同账号请求，旧响应同样不得回传给调用方。
+        if (!synchronized(stateLock) { requestGate.canCommitOverview(ticket) }) portalRefreshSuperseded()
+
+        PortalOverviewPolicy.buildReport(
+            merged = merged,
+            previousUpdatedAt = previousUpdatedAt,
+            now = committedAt,
+            failures = failures,
             requiresLogin = requiresLogin,
             succeededCount = succeededCount,
+            totalCount = totalCount,
+            persisted = overviewWritten,
         )
     }
 
@@ -263,10 +484,16 @@ class PortalRepository @Inject constructor(
      * 2. 同时尝试 `iPass/getIpassDetail/` 专用详情接口；
      * 3. 若专用详情为空，再按 `getPageByUserAndUrl?url=yktxq` 里的卡片 ID 探测门户卡片内容接口；
      * 4. 生成不含令牌与敏感凭据的接口诊断文本，方便辨别「门户原样返回 0」与「读取异常」。
+     *
+     * 会话安全：与概览共用账号代次和写卡请求序号；换号/退出后旧结果不得写回或返回。
+     * 新鲜度：只把本次真正取到的余额/明细写入快照，不再用上一账号或上一份旧值填充后标成最新；
+     * 本次没有任何新鲜数据时直接报错并保留原缓存（旧时间戳）。
      */
     suspend fun refreshCampusCard(): CampusCardSnapshot = coroutineScope {
-        val prevCard = cacheStore.get(KEY_CARD, CampusCardSnapshot.serializer())?.value
-            ?: CampusCardSnapshot()
+        val epoch = auth.currentCasAccountEpoch()
+        val ticket = synchronized(stateLock) { requestGate.startCardRefresh() }
+        val previousRead = readPrevious(KEY_CARD, CampusCardSnapshot.serializer(), epoch)
+        val cachedPrevious = previousRead.snapshot
         val diagLines = mutableListOf<String>()
 
         val profileSource = fetch(
@@ -274,11 +501,25 @@ class PortalRepository @Inject constructor(
             call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
             parse = PortalOverviewParser::profile,
         )
+        if (!sameEpoch(epoch)) portalAccountChanged()
         if (profileSource is PortalSource.Failed && profileSource.needsLogin) {
             throw AppError.ReLoginRequired("统一身份认证已失效，请重新登录")
         }
-        val profile = (profileSource as? PortalSource.Ready)?.value
-        val userId = profile?.userId?.takeIf { it.isNotBlank() } ?: prevCard.userId
+        val freshProfile = (profileSource as? PortalSource.Ready)?.value
+        if (freshProfile != null) markProfileVerified(epoch, freshProfile.userId)
+
+        val previousTrusted = PortalOverviewPolicy.canReusePrevious(
+            sameEpochTrusted = previousRead.sameEpochTrusted,
+            hasFreshProfile = freshProfile != null,
+            previousProfileUserId = cachedPrevious?.value?.userId,
+            freshProfileUserId = freshProfile?.userId,
+        )
+        val prevCard = if (previousTrusted) cachedPrevious?.value ?: CampusCardSnapshot() else CampusCardSnapshot()
+        val userId = PortalOverviewPolicy.resolveQueryUserId(
+            freshProfileUserId = freshProfile?.userId,
+            previousProfileUserId = prevCard.userId,
+            previousTrusted = previousTrusted,
+        )
         diagLines += "用户信息：" + if (userId.isNotBlank()) "已获取（尾号 ${userId.takeLast(4)}）" else "未获取到 userId"
 
         val yktResult = if (userId.isBlank()) {
@@ -316,6 +557,7 @@ class PortalRepository @Inject constructor(
             }
         }
         if (yktResult is PortalSource.Failed && yktResult.needsLogin) {
+            if (!sameEpoch(epoch)) portalAccountChanged()
             throw AppError.ReLoginRequired("统一身份认证已失效，请重新登录")
         }
 
@@ -359,7 +601,8 @@ class PortalRepository @Inject constructor(
 
                 var consecutiveRelogin = 0
                 for ((isPost, path) in candidates) {
-                    val env = if (isPost) client.post(path) else client.get(path)
+                    // getCard 虽以 POST 发送，但语义是只读查询，允许按幂等查询策略重试。
+                    val env = if (isPost) client.postQuery(path) else client.get(path)
                     val relogin = env.statusCode == PortalClient.RELOGIN_CODE
                     val secs = if (!relogin && env.success && env.data != null && env.data !is JsonPrimitive) {
                         PortalOverviewParser.genericCardSections(env.data)
@@ -381,36 +624,76 @@ class PortalRepository @Inject constructor(
             }
         }
 
+        if (!sameEpoch(epoch)) portalAccountChanged()
+
         val yktBalance = (yktResult as? PortalSource.Ready)?.value
         val detailBalance = PortalOverviewParser.extractBalanceFromSections(detailSections)
+        val hasFreshCardData = yktBalance != null || detailBalance != null || detailSections.isNotEmpty()
+        if (!hasFreshCardData) {
+            // 没有任何本次新鲜数据：不写缓存、不把旧余额重新标成最新，让页面显式看到失败。
+            val message = (yktResult as? PortalSource.Failed)?.message ?: "未能读取一卡通数据"
+            throw AppError.Server(0, message)
+        }
         val effectiveBalance = when {
             yktBalance != null && yktBalance > 0.0 -> yktBalance
             detailBalance != null && detailBalance > 0.0 -> detailBalance
             yktBalance != null -> yktBalance
-            detailBalance != null -> detailBalance
-            else -> prevCard.balance
+            else -> detailBalance
         }
         val source = when {
             detailBalance != null && detailBalance > 0.0 && (yktBalance == null || yktBalance == 0.0) ->
                 detailSourceName.ifBlank { "门户明细" }
             yktBalance != null -> "YKT/YKTYE"
             detailSourceName.isNotBlank() -> detailSourceName
-            else -> prevCard.source
+            detailSections.isNotEmpty() -> "门户明细"
+            else -> ""
         }
 
         val updated = CampusCardSnapshot(
             balance = effectiveBalance,
-            userName = profile?.displayName ?: prevCard.userName,
+            userName = freshProfile?.displayName ?: prevCard.userName,
             userId = userId,
-            sections = detailSections.ifEmpty { prevCard.sections },
+            sections = detailSections,
             source = source,
-            yktBalanceRaw = yktBalance ?: prevCard.yktBalanceRaw,
+            yktBalanceRaw = yktBalance,
             diagnostic = diagLines.joinToString("\n"),
         )
-        if (updated.balance == null && updated.sections.isEmpty() && yktResult is PortalSource.Failed) {
-            throw AppError.Server(0, yktResult.message)
+
+        var writtenAt = 0L
+        var written = false
+        commitMutex.withLock {
+            val allowed = synchronized(stateLock) {
+                sameEpoch(epoch) && requestGate.canCommitCard(ticket)
+            }
+            if (!sameEpoch(epoch)) portalAccountChanged()
+            if (!allowed) portalRefreshSuperseded()
+            val now = System.currentTimeMillis()
+            cacheStore.put(KEY_CARD, AuthKind.CAS, updated, CampusCardSnapshot.serializer(), now)
+            written = true
+            writtenAt = now
+            try {
+                cacheStore.put(
+                    KEY_CACHE_OWNER,
+                    AuthKind.CAS,
+                    portalOwnerKey(),
+                    String.serializer(),
+                    now,
+                )
+            } catch (e: Throwable) {
+                rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), updated, now)
+                written = false
+                throw e
+            }
+            if (!sameEpoch(epoch)) {
+                rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), updated, now)
+                written = false
+                portalAccountChanged()
+            }
         }
-        cacheStore.put(KEY_CARD, AuthKind.CAS, updated, CampusCardSnapshot.serializer())
+        if (written && !sameEpoch(epoch)) {
+            rollbackIfOwn(KEY_CARD, CampusCardSnapshot.serializer(), updated, writtenAt)
+            portalAccountChanged()
+        }
         updated
     }
 
@@ -457,6 +740,7 @@ class PortalRepository @Inject constructor(
     companion object {
         const val KEY_OVERVIEW = "portal_overview_v2"
         const val KEY_CARD = "campus_card_v2"
+        private const val KEY_CACHE_OWNER = "portal_cache_owner_v1"
         private const val MAX_NOTICES = 8
         private const val MAX_CONCURRENT_REQUESTS = 3
         private const val SILENT_RETRY_DELAY_MS = 700L

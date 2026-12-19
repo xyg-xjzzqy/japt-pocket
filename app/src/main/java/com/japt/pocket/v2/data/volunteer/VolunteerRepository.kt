@@ -2,11 +2,15 @@ package com.japt.pocket.v2.data.volunteer
 
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.json.JsonTree.textOf
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.swzx.SwzxAppClient
 import com.japt.pocket.v2.domain.auth.AuthKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +21,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,7 +32,14 @@ import javax.inject.Singleton
 class VolunteerRepository @Inject constructor(
     private val swzxClient: SwzxAppClient,
     private val cacheStore: EncryptedCacheStore,
+    private val authSession: AuthSessionController,
 ) {
+    private val cacheMutex = Mutex()
+    private val activitiesSeq = AtomicLong(0)
+    private val myActivitiesSeq = AtomicLong(0)
+    private val recordsSeq = AtomicLong(0)
+    private val summarySeq = AtomicLong(0)
+
     fun observeCache(): Flow<CachedSnapshot<VolunteerCacheSnapshot>?> =
         cacheStore.observe(CACHE_KEY, VolunteerCacheSnapshot.serializer())
 
@@ -47,61 +59,128 @@ class VolunteerRepository @Inject constructor(
             put("pageNum", 1)
             put("pageSize", pageSize)
         }.toString()
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = activitiesSeq.incrementAndGet()
         val env = swzxClient.postJson(CTX, "$API_BASE/mobileHome/getMobileHomeDataByParams", body)
-        if (!env.success) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载志愿活动失败" })
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "加载志愿活动失败",
+        )?.let { throw it }
+        if (!VolunteerParser.hasCollectionShape(env.data)) {
+            throw AppError.Parse("志愿活动列表返回格式异常")
+        }
         val list = VolunteerParser.parseActivities(env.data)
         if (keyword.isBlank() && !onlyAvailable) {
-            updateCache { it.copy(activities = list) }
+            updateCache(epoch, seq, activitiesSeq) { it.copy(activities = list) }
         }
         return list
     }
 
     suspend fun fetchMyActivities(keyword: String = ""): List<VolunteerActivity> {
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = myActivitiesSeq.incrementAndGet()
         val env = swzxClient.get(
             CTX,
             "$API_BASE/mineActivity/queryApprovedActivityList",
             mapOf("searchParams" to keyword.trim(), "pageNum" to "1", "pageSize" to "30"),
         )
-        if (!env.success) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载我的志愿活动失败" })
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "加载我的志愿活动失败",
+        )?.let { throw it }
+        if (!VolunteerParser.hasCollectionShape(env.data)) {
+            throw AppError.Parse("我的志愿活动列表返回格式异常")
+        }
         val list = VolunteerParser.parseActivities(env.data)
-        if (keyword.isBlank()) updateCache { it.copy(myActivities = list) }
+        if (keyword.isBlank()) updateCache(epoch, seq, myActivitiesSeq) { it.copy(myActivities = list) }
         return list
     }
 
     suspend fun fetchActivityRecords(keyword: String = ""): List<VolunteerRecord> {
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = recordsSeq.incrementAndGet()
         val env = swzxClient.get(
             CTX,
             "$API_BASE/mineVolunteerActivityRecord/queryActivityRecordList",
             mapOf("searchParams" to keyword.trim(), "pageNum" to "1", "pageSize" to "30"),
         )
-        if (!env.success) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载志愿记录失败" })
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "加载志愿记录失败",
+        )?.let { throw it }
+        if (!VolunteerParser.hasCollectionShape(env.data)) {
+            throw AppError.Parse("志愿记录列表返回格式异常")
+        }
         val list = VolunteerParser.parseRecords(env.data)
-        if (keyword.isBlank()) updateCache { it.copy(records = list) }
+        if (keyword.isBlank()) updateCache(epoch, seq, recordsSeq) { it.copy(records = list) }
         return list
     }
 
     suspend fun fetchDurationSummary(): VolunteerDurationSummary {
+        val epoch = authSession.currentCasAccountEpoch()
+        val seq = summarySeq.incrementAndGet()
         val env = swzxClient.get(CTX, "$API_BASE/mineDurationSummary/getReportCard")
-        if (!env.success) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载志愿时长统计失败" })
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "加载志愿时长统计失败",
+        )?.let { throw it }
+        if (!VolunteerParser.isSummaryShape(env.data)) {
+            throw AppError.Parse("志愿时长统计返回格式异常，未覆盖本地旧数据")
+        }
         val summary = VolunteerParser.parseSummary(env.data)
-        updateCache { it.copy(summary = summary) }
+        updateCache(epoch, seq, summarySeq) { it.copy(summary = summary) }
         return summary
     }
 
     suspend fun checkRegisterStatus(hdid: String): VolunteerRegisterStatus {
         val env = swzxClient.get(CTX, "$API_BASE/mobileHome/checkRegisterStatus", mapOf("hdid" to hdid))
-        if (!env.success) return VolunteerRegisterStatus()
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "查询活动报名状态失败",
+        )?.let { throw it }
+        if (!VolunteerParser.isRegisterStatusShape(env.data)) {
+            throw AppError.Parse("活动报名状态返回格式异常")
+        }
         return VolunteerParser.parseRegisterStatus(env.data)
     }
 
     suspend fun loadSignupForm(hdid: String): List<VolunteerFormField> {
-        val personEnv = runCatching {
+        // 个人信息只用于预填表单，失败可降级为空预填；但取消与会话失效必须向上传播。
+        val personEnv = try {
             swzxClient.get(CTX, "$API_BASE/mobileHome/queryPersonalInfo")
-        }.getOrNull()
-        val person = (personEnv?.data as? JsonObject) ?: JsonObject(emptyMap())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppError.ReLoginRequired) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val person = (personEnv?.takeIf { it.success }?.data as? JsonObject) ?: JsonObject(emptyMap())
         val itemsEnv = swzxClient.get(CTX, "$API_BASE/mobileHome/getMobileDetailsItemData", mapOf("hdid" to hdid))
-        if (!itemsEnv.success) {
-            throw AppError.Server(itemsEnv.httpCode, itemsEnv.message.ifBlank { "获取报名表单失败" })
+        VolunteerResponsePolicy.failureOf(
+            success = itemsEnv.success,
+            needsRelogin = itemsEnv.needsRelogin,
+            httpCode = itemsEnv.httpCode,
+            message = itemsEnv.message,
+            fallback = "获取报名表单失败",
+        )?.let { throw it }
+        if (!VolunteerParser.hasCollectionShape(itemsEnv.data)) {
+            throw AppError.Parse("报名表单返回格式异常")
         }
         return VolunteerParser.parseSignupFields(itemsEnv.data, person)
     }
@@ -124,22 +203,43 @@ class VolunteerRepository @Inject constructor(
             )
         }.toString()
         val env = swzxClient.postJson(CTX, "$API_BASE/mobileHome/activitySignUp", body)
-        if (!env.success) {
-            throw AppError.Server(env.httpCode, env.message.ifBlank { "活动报名未成功" })
-        }
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "活动报名未成功",
+        )?.let { throw it }
         return env.message.ifBlank { "志愿活动报名成功" }
     }
 
     suspend fun fetchApplyRecord(hdid: String): VolunteerApplyRecord {
         val env = swzxClient.get(CTX, "$API_BASE/mobileHome/queryApplyRecord", mapOf("hdid" to hdid))
-        if (!env.success) return VolunteerApplyRecord()
+        VolunteerResponsePolicy.failureOf(
+            success = env.success,
+            needsRelogin = env.needsRelogin,
+            httpCode = env.httpCode,
+            message = env.message,
+            fallback = "查询报名记录失败",
+        )?.let { throw it }
+        if (env.data !is JsonObject) throw AppError.Parse("报名记录返回格式异常")
         return VolunteerParser.parseApplyRecord(env.data)
     }
 
-    private suspend fun updateCache(transform: (VolunteerCacheSnapshot) -> VolunteerCacheSnapshot) {
-        val cur = cacheStore.get(CACHE_KEY, VolunteerCacheSnapshot.serializer())?.value
-            ?: VolunteerCacheSnapshot()
-        cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), VolunteerCacheSnapshot.serializer())
+    private suspend fun updateCache(
+        epoch: Long,
+        seq: Long,
+        latestSeq: AtomicLong,
+        transform: (VolunteerCacheSnapshot) -> VolunteerCacheSnapshot,
+    ) {
+        cacheMutex.withLock {
+            // 旧账号或更早发出的请求晚到时不得写缓存；读改写整体串行，避免时长/记录并发互相覆盖。
+            if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return
+            val cur = cacheStore.get(CACHE_KEY, VolunteerCacheSnapshot.serializer())?.value
+                ?: VolunteerCacheSnapshot()
+            if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return
+            cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), VolunteerCacheSnapshot.serializer())
+        }
     }
 
     companion object {
@@ -284,6 +384,18 @@ object VolunteerParser {
             ?: (data["rows"] as? JsonArray)
             ?: (data["data"] as? JsonArray)
         else -> null
+    }
+
+    internal fun hasCollectionShape(data: JsonElement?): Boolean = extractArray(data) != null
+
+    internal fun isSummaryShape(data: JsonElement?): Boolean {
+        val obj = data as? JsonObject ?: return false
+        return listOf("baseDataSource", "durationDataSource", "serviceDataSource", "awardDataSource").any { it in obj }
+    }
+
+    internal fun isRegisterStatusShape(data: JsonElement?): Boolean {
+        val obj = data as? JsonObject ?: return false
+        return obj.containsKey("sfkbm") || obj.containsKey("sfybm")
     }
 
     private fun JsonObject.boolFlag(key: String): Boolean {

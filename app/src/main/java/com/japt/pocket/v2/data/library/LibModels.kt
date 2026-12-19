@@ -26,7 +26,11 @@ data class LibLoan(
 }
 
 @Serializable
-data class LibLoansSnapshot(val loans: List<LibLoan>)
+data class LibLoansSnapshot(
+    val loans: List<LibLoan>,
+    // 旧缓存缺省 -1：账号归属未知，在拿到当前账号的新快照前不展示。
+    val casVersion: Long = -1L,
+)
 
 @Serializable
 data class LibSearchHit(

@@ -16,11 +16,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,10 +46,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -95,9 +99,12 @@ import com.japt.pocket.v2.data.portal.PortalOverviewParser
 import com.japt.pocket.v2.data.portal.PortalRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardSnapshot
+import com.japt.pocket.v2.data.wanxiao.SmsCooldown
+import com.japt.pocket.v2.data.wanxiao.StaleSessionException
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -143,6 +150,13 @@ class CardViewModel @Inject constructor(
 
     private val status = MutableStateFlow(LoadStatus())
     private var lastCasVersion: Long = Long.MIN_VALUE
+    private var casEpochSeen: Long = authSession.currentCasAccountEpoch()
+    private var sessionGuard: Long = 0L
+    private var wanxiaoRefreshJob: Job? = null
+    private var wanxiaoAuthJob: Job? = null
+
+    private fun isCurrentGuard(guard: Long, epoch: Long): Boolean =
+        guard == sessionGuard && epoch == authSession.currentCasAccountEpoch()
 
     init {
         viewModelScope.launch {
@@ -169,6 +183,21 @@ class CardViewModel @Inject constructor(
                         lastCasVersion = ver
                     }
                 }
+        }
+        // CAS 退出/换号：立刻取消完美校园在途任务、使仓库代次失效，并丢弃旧账号的内存 UI 状态。
+        viewModelScope.launch {
+            authSession.casAccountEpoch.collect { epoch ->
+                if (epoch != casEpochSeen) {
+                    casEpochSeen = epoch
+                    sessionGuard++
+                    wanxiaoRefreshJob?.cancel()
+                    wanxiaoRefreshJob = null
+                    wanxiaoAuthJob?.cancel()
+                    wanxiaoAuthJob = null
+                    status.value = LoadStatus()
+                    runCatching { wanxiaoCardRepository.onCasAccountChanged() }
+                }
+            }
         }
     }
 
@@ -217,14 +246,23 @@ class CardViewModel @Inject constructor(
 
     private fun refreshWanxiao() {
         if (status.value.loading) return
-        viewModelScope.launch {
+        val guard = sessionGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        wanxiaoRefreshJob?.cancel()
+        wanxiaoRefreshJob = viewModelScope.launch {
             status.update { it.copy(loading = true, error = null, requiresWanxiaoLogin = false, requiresLogin = false) }
             try {
                 wanxiaoCardRepository.refreshCard()
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(loading = false) }
+            } catch (e: StaleSessionException) {
+                if (isCurrentGuard(guard, epoch)) {
+                    status.update { it.copy(loading = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update {
                     it.copy(
                         loading = false,
@@ -233,6 +271,7 @@ class CardViewModel @Inject constructor(
                     )
                 }
             } catch (e: Throwable) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
@@ -257,15 +296,23 @@ class CardViewModel @Inject constructor(
 
     fun sendWanxiaoSms(phone: String, onSent: () -> Unit) {
         if (status.value.authBusy) return
-        viewModelScope.launch {
+        val guard = sessionGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        wanxiaoAuthJob = viewModelScope.launch {
             status.update { it.copy(authBusy = true, error = null) }
             try {
                 val msg = wanxiaoCardRepository.sendSmsCode(phone)
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(authBusy = false, snackbarMessage = msg) }
                 onSent()
+            } catch (e: StaleSessionException) {
+                if (isCurrentGuard(guard, epoch)) {
+                    status.update { it.copy(authBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(authBusy = false, snackbarMessage = e.toUserMessage()) }
             }
         }
@@ -273,10 +320,13 @@ class CardViewModel @Inject constructor(
 
     fun loginWanxiaoSms(phone: String, smsCode: String, onSuccess: () -> Unit) {
         if (status.value.authBusy) return
-        viewModelScope.launch {
+        val guard = sessionGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        wanxiaoAuthJob = viewModelScope.launch {
             status.update { it.copy(authBusy = true, error = null, requiresWanxiaoLogin = false) }
             try {
                 val snap = wanxiaoCardRepository.loginWithSms(phone, smsCode)
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update {
                     it.copy(
                         authBusy = false,
@@ -284,9 +334,14 @@ class CardViewModel @Inject constructor(
                     )
                 }
                 onSuccess()
+            } catch (e: StaleSessionException) {
+                if (isCurrentGuard(guard, epoch)) {
+                    status.update { it.copy(authBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(authBusy = false, snackbarMessage = e.toUserMessage()) }
             }
         }
@@ -299,10 +354,13 @@ class CardViewModel @Inject constructor(
         onSuccess: () -> Unit,
     ) {
         if (status.value.authBusy) return
-        viewModelScope.launch {
+        val guard = sessionGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        wanxiaoAuthJob = viewModelScope.launch {
             status.update { it.copy(authBusy = true, error = null, requiresWanxiaoLogin = false) }
             try {
                 val snap = wanxiaoCardRepository.loginWithPassword(phone, password, saveForAutoRenew)
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 val suffix = if (saveForAutoRenew) "（已开启自动保持登录）" else ""
                 status.update {
                     it.copy(
@@ -311,23 +369,46 @@ class CardViewModel @Inject constructor(
                     )
                 }
                 onSuccess()
+            } catch (e: StaleSessionException) {
+                if (isCurrentGuard(guard, epoch)) {
+                    status.update { it.copy(authBusy = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(authBusy = false, snackbarMessage = e.toUserMessage()) }
             }
         }
     }
 
     fun logoutWanxiao(onDone: () -> Unit) {
+        // 先推进守卫并取消在途任务，再进入仓库清理；旧 refresh/login 的任何回调都会因 guard 不匹配被丢弃。
+        sessionGuard++
+        wanxiaoRefreshJob?.cancel()
+        wanxiaoRefreshJob = null
+        wanxiaoAuthJob?.cancel()
+        wanxiaoAuthJob = null
+        status.update {
+            it.copy(
+                loading = false,
+                authBusy = false,
+                error = null,
+                requiresWanxiaoLogin = false,
+                requiresLogin = false,
+            )
+        }
+        val epoch = authSession.currentCasAccountEpoch()
         viewModelScope.launch {
             wanxiaoCardRepository.logout()
-            status.update {
-                it.copy(
-                    error = null,
-                    requiresWanxiaoLogin = false,
-                    snackbarMessage = "已解绑完美校园校园卡账号",
-                )
+            if (epoch == authSession.currentCasAccountEpoch()) {
+                status.update {
+                    it.copy(
+                        error = null,
+                        requiresWanxiaoLogin = false,
+                        snackbarMessage = "已解绑完美校园校园卡账号",
+                    )
+                }
             }
             onDone()
         }
@@ -369,14 +450,17 @@ fun CardScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
+    val sheetSnackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showDiag by remember { mutableStateOf(false) }
     var showWanxiaoSheet by remember { mutableStateOf(false) }
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.snackbarMessage) {
+    // ModalBottomSheet 在独立 Dialog 窗口中，主 Scaffold 的 Snackbar 会被它和输入法遮住。
+    // 登录面板打开时把提示交给面板内部顶部（键盘上方）的 Host；面板关闭后的提示仍走主页面。
+    LaunchedEffect(state.snackbarMessage, showWanxiaoSheet) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
-        snackbar.showSnackbar(msg)
+        if (showWanxiaoSheet) sheetSnackbar.showSnackbar(msg) else snackbar.showSnackbar(msg)
         viewModel.consumeSnackbar()
     }
 
@@ -655,6 +739,8 @@ fun CardScreen(
             initialPhone = state.wanxiaoPhoneHint,
             alreadyConnected = state.wanxiaoConnected,
             busy = state.authBusy,
+            snackbarHostState = sheetSnackbar,
+            snackbarMessage = state.snackbarMessage,
             onDismiss = { showWanxiaoSheet = false },
             onSendSms = viewModel::sendWanxiaoSms,
             onLoginSms = { phone, code ->
@@ -779,12 +865,14 @@ private fun WanxiaoCardBalanceHero(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun WanxiaoCardLoginSheet(
     initialPhone: String,
     alreadyConnected: Boolean,
     busy: Boolean,
+    snackbarHostState: SnackbarHostState,
+    snackbarMessage: String?,
     onDismiss: () -> Unit,
     onSendSms: (String, () -> Unit) -> Unit,
     onLoginSms: (String, String) -> Unit,
@@ -796,22 +884,36 @@ private fun WanxiaoCardLoginSheet(
     var smsCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var saveForAutoRenew by remember { mutableStateOf(true) }
-    var cooldown by remember { mutableIntStateOf(0) }
+    var cooldownDeadline by remember { mutableLongStateOf(0L) }
+    var cooldownSeconds by remember { mutableIntStateOf(0) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val smsActionsBring = remember { BringIntoViewRequester() }
+    val passwordActionsBring = remember { BringIntoViewRequester() }
+    val messageBring = remember { BringIntoViewRequester() }
 
-    LaunchedEffect(cooldown) {
-        if (cooldown > 0) {
-            delay(1_000L)
-            cooldown--
+    // 键盘弹出/提示出现后，把当前输入区和提示滚进可视区域（键盘占掉的高度由 BottomSheet 的 IME inset 提供）。
+    LaunchedEffect(snackbarMessage) {
+        if (snackbarMessage.isNullOrBlank()) return@LaunchedEffect
+        delay(120L)
+        runCatching { messageBring.bringIntoView() }
+    }
+
+    LaunchedEffect(cooldownDeadline) {
+        while (true) {
+            val remain = SmsCooldown.remainingSeconds(cooldownDeadline, System.currentTimeMillis())
+            cooldownSeconds = remain
+            if (remain <= 0) break
+            delay(250L)
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -849,84 +951,130 @@ private fun WanxiaoCardLoginSheet(
             )
 
             if (!usePassword) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(smsActionsBring),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedTextField(
-                        value = smsCode,
-                        onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
-                        label = { Text("短信验证码") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = { onSendSms(phone) { cooldown = 60 } },
-                        enabled = !busy && cooldown == 0 && phone.length == 11,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(if (cooldown > 0) "${cooldown}s" else "获取验证码")
-                    }
-                }
-                Button(
-                    onClick = { onLoginSms(phone, smsCode) },
-                    enabled = !busy && phone.length == 11 && smsCode.length >= 4,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                        OutlinedTextField(
+                            value = smsCode,
+                            onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
+                            label = { Text("短信验证码") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        scope.launch {
+                                            delay(320L)
+                                            runCatching { smsActionsBring.bringIntoView() }
+                                        }
+                                    }
+                                },
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在同步校园卡…")
-                    } else {
-                        Text("验证并同步余额")
+                        OutlinedButton(
+                            onClick = {
+                                onSendSms(phone) {
+                                    cooldownDeadline = SmsCooldown.deadlineAfter(System.currentTimeMillis())
+                                }
+                            },
+                            enabled = !busy && cooldownSeconds == 0 && phone.length == 11,
+                        ) {
+                            Text(if (cooldownSeconds > 0) "${cooldownSeconds}s" else "获取验证码")
+                        }
+                    }
+                    Button(
+                        onClick = { onLoginSms(phone, smsCode) },
+                        enabled = !busy && phone.length == 11 && smsCode.length >= 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在同步校园卡…")
+                        } else {
+                            Text("验证并同步余额")
+                        }
                     }
                 }
             } else {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("完美校园登录密码") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(passwordActionsBring),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("记住密码自动保持登录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            "登录过期时自动重登，无需反复验证",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("完美校园登录密码") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    scope.launch {
+                                        delay(320L)
+                                        runCatching { passwordActionsBring.bringIntoView() }
+                                    }
+                                }
+                            },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("记住密码自动保持登录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "登录过期时自动重登，无需反复验证",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = saveForAutoRenew, onCheckedChange = { saveForAutoRenew = it })
                     }
-                    Switch(checked = saveForAutoRenew, onCheckedChange = { saveForAutoRenew = it })
-                }
-                Button(
-                    onClick = { onLoginPassword(phone, password, saveForAutoRenew) },
-                    enabled = !busy && phone.length == 11 && password.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在登录并同步…")
-                    } else {
-                        Text("登录并同步余额")
+                    Button(
+                        onClick = { onLoginPassword(phone, password, saveForAutoRenew) },
+                        enabled = !busy && phone.length == 11 && password.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在登录并同步…")
+                        } else {
+                            Text("登录并同步余额")
+                        }
                     }
                 }
+            }
+
+            // 提示放在面板内容末尾，并随提示/键盘自动滚入视野；主页面 Snackbar 不会越过 Dialog 窗口显示到这里。
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(messageBring),
+                contentAlignment = Alignment.Center,
+            ) {
+                SnackbarHost(hostState = snackbarHostState)
             }
 
             if (alreadyConnected) {

@@ -79,11 +79,15 @@ data class ElectricitySnapshot(
 ) {
     /** 优先采用电表返回的近 7 天日耗电均值；否则按本地历史抄表记录估算（自动忽略充值跳升）。 */
     fun dailyAverageKwh(): Double? {
-        val validDaily = weeklyDailyUses.map { it.dayUseKwh }.filter { it > 0.01 }
+        // 近 7 天日耗电：0 度日同样是有效观测，必须计入分母，不能只对“有用电的天”求平均。
+        val validDaily = weeklyDailyUses.map { it.dayUseKwh }.filter { it.isFinite() && it >= 0.0 }
         if (validDaily.isNotEmpty()) {
-            return validDaily.average()
+            val avg = validDaily.average()
+            if (avg.isFinite()) return avg
         }
-        val ordered = history.sortedBy { it.timestampMillis }
+        val ordered = history
+            .filter { it.remainingKwh.isFinite() && it.timestampMillis > 0L }
+            .sortedBy { it.timestampMillis }
         if (ordered.size < 2) return null
         var totalUsed = 0.0
         var totalDays = 0.0
@@ -92,18 +96,21 @@ data class ElectricitySnapshot(
             val cur = ordered[i]
             val dtDays = (cur.timestampMillis - prev.timestampMillis) / 86_400_000.0
             val diff = prev.remainingKwh - cur.remainingKwh
-            if (dtDays in 0.2..30.0 && diff > 0.05) {
+            if (dtDays.isFinite() && dtDays in 0.2..30.0 && diff.isFinite() && diff > 0.05) {
                 totalUsed += diff
                 totalDays += dtDays
             }
         }
-        return if (totalDays >= 0.5 && totalUsed > 0.05) totalUsed / totalDays else null
+        if (totalDays < 0.5 || totalUsed <= 0.05) return null
+        val avg = totalUsed / totalDays
+        return avg.takeIf { it.isFinite() && it > 0.0 }
     }
 
     fun estimatedDaysLeft(): Int? {
         val rem = latest?.remainingKwh ?: return null
+        if (!rem.isFinite() || rem < 0.0) return null
         val avg = dailyAverageKwh() ?: return null
-        if (avg < 0.05) return null
+        if (!avg.isFinite() || avg < 0.05) return null
         return (rem / avg).toInt().coerceIn(0, 999)
     }
 

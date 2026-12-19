@@ -68,6 +68,7 @@ class SettingsViewModel @Inject constructor(
     val updateState: StateFlow<UpdatePanelUiState> = _updateState.asStateFlow()
 
     private var downloadJob: Job? = null
+    private var downloadGeneration = 0L
 
     fun setThemePreset(preset: ThemePreset) {
         viewModelScope.launch { uiPrefsStore.setThemePreset(preset) }
@@ -90,16 +91,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun clearAllCache() {
+        cancelApkDownload()
         viewModelScope.launch {
             authSession.clearAllEncryptedCache()
             updateRepository.clearDownloadedApks()
-            _updateState.update { state ->
-                if (state.downloadState is ApkDownloadState.Ready) {
-                    state.copy(downloadState = ApkDownloadState.Idle)
-                } else {
-                    state
-                }
-            }
         }
     }
 
@@ -140,6 +135,7 @@ class SettingsViewModel @Inject constructor(
 
     fun startApkDownload(release: GithubReleaseInfo) {
         downloadJob?.cancel()
+        val generation = ++downloadGeneration
         val displayName = AppUpdateProtocol.sanitizeApkFileName(release.apkName, release.tagName)
         downloadJob = viewModelScope.launch {
             _updateState.update {
@@ -156,43 +152,49 @@ class SettingsViewModel @Inject constructor(
                     release = release,
                     onProgress = { done, total ->
                         _updateState.update { state ->
-                            state.copy(
-                                downloadState = ApkDownloadState.Downloading(
-                                    fileName = displayName,
-                                    downloadedBytes = done,
-                                    totalBytes = total,
-                                ),
-                            )
+                            if (generation != downloadGeneration) state
+                            else state.copy(
+                                    downloadState = ApkDownloadState.Downloading(
+                                        fileName = displayName,
+                                        downloadedBytes = done,
+                                        totalBytes = total,
+                                    ),
+                                )
                         }
                     },
                 )
                 downloaded.onSuccess { file ->
                     _updateState.update {
-                        it.copy(
-                            downloadState = ApkDownloadState.Ready(
-                                filePath = file.absolutePath,
-                                fileName = file.name,
-                                sizeBytes = file.length(),
-                            ),
-                        )
+                        if (generation != downloadGeneration) it
+                        else it.copy(
+                                downloadState = ApkDownloadState.Ready(
+                                    filePath = file.absolutePath,
+                                    fileName = file.name,
+                                    sizeBytes = file.length(),
+                                ),
+                            )
                     }
                 }.onFailure { err ->
                     _updateState.update {
-                        it.copy(
-                            downloadState = ApkDownloadState.Failed(
-                                err.message ?: "下载安装包失败，请重试或改用网盘下载",
-                            ),
-                        )
+                        if (generation != downloadGeneration) it
+                        else it.copy(
+                                downloadState = ApkDownloadState.Failed(
+                                    err.message ?: "下载安装包失败，请重试或改用网盘下载",
+                                ),
+                            )
                     }
                 }
             } catch (ce: CancellationException) {
-                _updateState.update { it.copy(downloadState = ApkDownloadState.Idle) }
+                _updateState.update {
+                    if (generation == downloadGeneration) it.copy(downloadState = ApkDownloadState.Idle) else it
+                }
                 throw ce
             }
         }
     }
 
     fun cancelApkDownload() {
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         _updateState.update { it.copy(downloadState = ApkDownloadState.Idle) }

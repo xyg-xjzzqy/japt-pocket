@@ -69,7 +69,7 @@ class PortalClient @Inject constructor(
     }
 
     suspend fun get(path: String, params: Map<String, String> = emptyMap()): Envelope =
-        guarded(path) {
+        guarded(path, PortalRequestKind.Read) {
             ensureBootstrap(force = false)
             val first = getOnce(path, params)
             if (first.statusCode != RELOGIN_CODE) return@guarded first
@@ -77,28 +77,60 @@ class PortalClient @Inject constructor(
             getOnce(path, params)
         }
 
+    /**
+     * JSON POST 默认按“可能产生副作用的写”处理：传输异常不重发，收到重登码也不自动重建会话重放请求体。
+     * 仅当接口语义确为只读查询（如 query 或 get 前缀）时，调用方才能显式改用 [postQuery]。
+     */
     suspend fun post(path: String, bodyJson: String = "{}"): Envelope =
-        guarded(path) {
+        executePost(path, bodyJson, PortalRequestKind.WritePost)
+
+    /** 以 POST 发送但服务端语义为幂等只读查询；允许在传输失败或重登后自动重放。 */
+    suspend fun postQuery(path: String, bodyJson: String = "{}"): Envelope =
+        executePost(path, bodyJson, PortalRequestKind.IdempotentQueryPost)
+
+    private suspend fun executePost(path: String, bodyJson: String, kind: PortalRequestKind): Envelope =
+        guarded(path, kind) {
             ensureBootstrap(force = false)
             val first = postJsonOnce(path, bodyJson)
             if (first.statusCode != RELOGIN_CODE) return@guarded first
+            if (!PortalReplayPolicy.canReplayAfterRelogin(kind)) return@guarded first
             ensureBootstrap(force = true)
             postJsonOnce(path, bodyJson)
         }
 
-    private suspend fun <T> guarded(path: String, block: suspend () -> T): T {
+    private suspend fun <T> guarded(path: String, kind: PortalRequestKind, block: suspend () -> T): T {
+        // 记录发起请求时的 CAS 账号代次：退出/换号后在途请求不得把旧账号结果交给调用方，
+        // 也不得在重试时清掉新账号刚建立的 Cookie 会话。
+        val startEpoch = auth.currentCasAccountEpoch()
+        fun ensureSameEpoch() {
+            if (!PortalOverviewPolicy.isSameAccountEpoch(startEpoch, auth.currentCasAccountEpoch())) {
+                portalAccountChanged()
+            }
+        }
         try {
-            return block()
+            val result = block()
+            ensureSameEpoch()
+            return result
         } catch (e: AppError) {
+            ensureSameEpoch()
             throw e
         } catch (e: IOException) {
-            if (!TransportFailure.isTransient(e)) throw networkErrorOf("智慧门户 $path", e)
+            ensureSameEpoch()
+            if (!PortalReplayPolicy.canReplayAfterTransportFailure(kind) || !TransportFailure.isTransient(e)) {
+                throw networkErrorOf("智慧门户 $path", e)
+            }
+            ensureSameEpoch()
             resetSession()
+            ensureSameEpoch()
             return try {
-                block()
+                val retried = block()
+                ensureSameEpoch()
+                retried
             } catch (e2: AppError) {
+                ensureSameEpoch()
                 throw e2
             } catch (e2: IOException) {
+                ensureSameEpoch()
                 throw networkErrorOf("智慧门户 $path", e2, "自动重建门户会话重试仍失败")
             }
         }
@@ -199,7 +231,7 @@ class PortalClient @Inject constructor(
             .headers(browserHeaders(navigation = true, accept = ACCEPT_HTML))
             .build()
         http.newCall(request).execute().use { resp ->
-            resp.body?.string()
+            resp.body?.close()
             Nav(resp.code, resp.request.url.toString())
         }
     }

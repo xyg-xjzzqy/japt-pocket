@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,6 +62,7 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.ZfLoginOutcome
 import com.japt.pocket.v2.domain.auth.LoginInput
@@ -74,6 +76,7 @@ import javax.inject.Inject
 
 data class ZfLoginUiState(
     val submitting: Boolean = false,
+    val ssoSubmitting: Boolean = false,
     val loadingCaptcha: Boolean = false,
     val captchaBytes: ByteArray? = null,
     val error: String? = null,
@@ -106,8 +109,28 @@ class ZfLoginViewModel @Inject constructor(
         }
     }
 
+    /** 统一认证已连接时，用 CAS 票据免密换教务会话（不需要教务本地密码/验证码）。 */
+    fun loginWithCas() {
+        if (_state.value.submitting || _state.value.ssoSubmitting) return
+        viewModelScope.launch {
+            _state.update { it.copy(ssoSubmitting = true, error = null) }
+            when (val outcome = authSession.loginZfWithCas()) {
+                ZfLoginOutcome.Success -> _state.update { it.copy(ssoSubmitting = false, done = true) }
+                is ZfLoginOutcome.BadCredentials -> _state.update {
+                    it.copy(ssoSubmitting = false, error = outcome.message)
+                }
+                is ZfLoginOutcome.CaptchaRequired -> _state.update {
+                    it.copy(ssoSubmitting = false, error = outcome.message)
+                }
+                is ZfLoginOutcome.Error -> _state.update {
+                    it.copy(ssoSubmitting = false, error = outcome.message)
+                }
+            }
+        }
+    }
+
     fun submitNative(account: String, password: String, captchaCode: String) {
-        if (_state.value.submitting) return
+        if (_state.value.submitting || _state.value.ssoSubmitting) return
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, error = null) }
             when (val outcome = authSession.loginZfNative(account, password, captchaCode.takeIf { it.isNotBlank() })) {
@@ -143,6 +166,7 @@ fun ZfLoginScreen(
     var password by remember { mutableStateOf(viewModel.savedPasswordHint) }
     var captchaCode by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
 
     val inputIssue = remember(account, password) {
         LoginInput.inspect(account) ?: LoginInput.inspect(password)
@@ -157,6 +181,7 @@ fun ZfLoginScreen(
 
     val needsCaptcha = state.captchaBytes != null
     val canSubmit = !state.submitting &&
+        !state.ssoSubmitting &&
         account.isNotBlank() &&
         password.isNotBlank() &&
         inputIssue == null &&
@@ -206,15 +231,49 @@ fun ZfLoginScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!viewModel.casAlreadyConnected && onOpenUnifiedLogin != null) {
-                    Spacer(Modifier.height(6.dp))
+                if (viewModel.casAlreadyConnected) {
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = viewModel::loginWithCas,
+                        enabled = !state.submitting && !state.ssoSubmitting,
+                        shape = CorporateButtonShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (state.ssoSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在免密连接教务…")
+                        } else {
+                            Text("统一认证已连接 · 免密进入教务")
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "无需输入教务密码，由统一认证票据换取教务会话；过期后自动续签。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (onOpenUnifiedLogin != null) {
+                    Spacer(Modifier.height(4.dp))
                     TextButton(onClick = onOpenUnifiedLogin) {
-                        Text("统一认证与教务同密码？去一起登录")
+                        Text("先登录统一认证（推荐，可免密连接教务）")
                     }
                 }
             }
 
             BentoCard(modifier = Modifier.fillMaxWidth()) {
+                Text("教务本地密码直登（备用）", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "仅在未连接统一认证或明确知道教务本地密码时使用；统一认证密码不能用于这里。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = account,
                     onValueChange = { account = it },
@@ -320,6 +379,13 @@ fun ZfLoginScreen(
                     } else {
                         Text("登录教务")
                     }
+                }
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = { runCatching { uriHandler.openUri(SchoolConfig.ZF_PASSWORD_RETAKE_URL) } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("忘记教务密码？去教务自助找回")
                 }
             }
 

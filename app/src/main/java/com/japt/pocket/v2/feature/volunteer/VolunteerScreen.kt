@@ -74,7 +74,9 @@ import com.japt.pocket.v2.data.volunteer.VolunteerActivity
 import com.japt.pocket.v2.data.volunteer.VolunteerApplyRecord
 import com.japt.pocket.v2.data.volunteer.VolunteerDurationSummary
 import com.japt.pocket.v2.data.volunteer.VolunteerFormField
+import com.japt.pocket.v2.data.volunteer.VolunteerHoursPolicy
 import com.japt.pocket.v2.data.volunteer.VolunteerRecord
+import com.japt.pocket.v2.data.volunteer.VolunteerRequestPolicy
 import com.japt.pocket.v2.data.volunteer.VolunteerRegisterStatus
 import com.japt.pocket.v2.data.volunteer.VolunteerRepository
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -128,6 +130,9 @@ class VolunteerViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var detailJob: Job? = null
     private var lastCasVersion = Long.MIN_VALUE
+    private var lastCasEpoch = Long.MIN_VALUE
+    private var refreshSeq = 0L
+    private var detailSeq = 0L
 
     init {
         viewModelScope.launch {
@@ -145,20 +150,41 @@ class VolunteerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            combine(authSession.connectedKinds, authSession.casSessionVersion) { kinds, ver ->
-                (AuthKind.CAS in kinds) to ver
-            }.distinctUntilChanged().collect { (connected, ver) ->
+            combine(
+                authSession.connectedKinds,
+                authSession.casSessionVersion,
+                authSession.casAccountEpoch,
+            ) { kinds, ver, epoch ->
+                Triple(AuthKind.CAS in kinds, ver, epoch)
+            }.distinctUntilChanged().collect { (connected, ver, epoch) ->
                 val changed = lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion
+                val accountChanged = lastCasEpoch != Long.MIN_VALUE && epoch != lastCasEpoch
                 lastCasVersion = ver
-                if (changed) repo.resetSession()
-                _state.update {
-                    it.copy(
+                lastCasEpoch = epoch
+                if (changed || accountChanged) repo.resetSession()
+                if (accountChanged) {
+                    // 换号/退出：取消旧账号在途任务并清空页面状态，防止旧账号列表、详情、错误串号。
+                    refreshSeq++
+                    detailSeq++
+                    loadJob?.cancel()
+                    loadJob = null
+                    detailJob?.cancel()
+                    detailJob = null
+                    _state.value = VolunteerUiState(
                         casConnected = connected,
-                        requiresLogin = if (connected) false else it.requiresLogin,
+                        keyword = _state.value.keyword,
+                        onlyAvailable = _state.value.onlyAvailable,
                     )
+                } else {
+                    _state.update {
+                        it.copy(
+                            casConnected = connected,
+                            requiresLogin = if (connected) false else it.requiresLogin,
+                        )
+                    }
                 }
                 if (connected) {
-                    refreshTab(activeTab, silent = !changed && _state.value.updatedAtMillis > 0L)
+                    refreshTab(activeTab, silent = !changed && !accountChanged && _state.value.updatedAtMillis > 0L)
                 }
             }
         }
@@ -185,6 +211,8 @@ class VolunteerViewModel @Inject constructor(
 
     fun openActivity(act: VolunteerActivity) {
         detailJob?.cancel()
+        val seq = ++detailSeq
+        val epoch = authSession.currentCasAccountEpoch()
         _state.update {
             it.copy(
                 selectedActivity = act,
@@ -198,10 +226,18 @@ class VolunteerViewModel @Inject constructor(
             try {
                 val status = repo.checkRegisterStatus(act.id)
                 val record = if (status.hasRegistered) {
-                    runCatching { repo.fetchApplyRecord(act.id) }.getOrNull()
+                    try {
+                        repo.fetchApplyRecord(act.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: AppError.ReLoginRequired) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
                 } else null
                 _state.update { cur ->
-                    if (cur.selectedActivity?.id != act.id) {
+                    if (!isCurrentDetail(seq, epoch, act.id)) {
                         cur
                     } else {
                         cur.copy(
@@ -215,7 +251,7 @@ class VolunteerViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 _state.update { cur ->
-                    if (cur.selectedActivity?.id != act.id) {
+                    if (!isCurrentDetail(seq, epoch, act.id)) {
                         cur
                     } else {
                         cur.copy(detailLoading = false, toastMessage = e.toUserMessage())
@@ -225,24 +261,43 @@ class VolunteerViewModel @Inject constructor(
         }
     }
 
+    private fun isCurrentDetail(seq: Long, epoch: Long, actId: String): Boolean =
+        seq == detailSeq &&
+            epoch == authSession.currentCasAccountEpoch() &&
+            _state.value.selectedActivity?.id == actId
+
     fun startSignup(act: VolunteerActivity) {
         if (_state.value.detailLoading) return
+        val epoch = authSession.currentCasAccountEpoch()
+        val actId = act.id
         viewModelScope.launch {
-            _state.update { it.copy(detailLoading = true) }
+            _state.update { cur ->
+                if (cur.selectedActivity?.id != actId) cur else cur.copy(detailLoading = true)
+            }
             try {
-                val fields = repo.loadSignupForm(act.id)
+                val fields = repo.loadSignupForm(actId)
                 _state.update { cur ->
-                    if (cur.selectedActivity?.id != act.id) cur else cur.copy(signupFields = fields, detailLoading = false)
+                    if (cur.selectedActivity?.id != actId || epoch != authSession.currentCasAccountEpoch()) {
+                        cur
+                    } else {
+                        cur.copy(signupFields = fields, detailLoading = false)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        detailLoading = false,
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        toastMessage = e.toUserMessage(),
-                    )
+                _state.update { cur ->
+                    when {
+                        epoch != authSession.currentCasAccountEpoch() -> cur
+                        cur.selectedActivity?.id != actId -> cur.copy(
+                            requiresLogin = e is AppError.ReLoginRequired || cur.requiresLogin,
+                        )
+                        else -> cur.copy(
+                            detailLoading = false,
+                            requiresLogin = e is AppError.ReLoginRequired,
+                            toastMessage = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
@@ -278,6 +333,9 @@ class VolunteerViewModel @Inject constructor(
     }
 
     fun dismissActivity() {
+        detailSeq++
+        detailJob?.cancel()
+        detailJob = null
         _state.update {
             it.copy(
                 selectedActivity = null,
@@ -296,66 +354,102 @@ class VolunteerViewModel @Inject constructor(
     private fun refreshTab(tab: Int, silent: Boolean) {
         if (!_state.value.casConnected) return
         loadJob?.cancel()
+        val seq = ++refreshSeq
+        val epoch = authSession.currentCasAccountEpoch()
+        val keyword = _state.value.keyword
+        val onlyAvailable = _state.value.onlyAvailable
         loadJob = viewModelScope.launch {
-            if (!silent) _state.update { it.copy(loading = true, error = null) }
+            if (!silent) {
+                _state.update {
+                    if (!isCurrentRefresh(seq, epoch, tab)) it else it.copy(loading = true, error = null)
+                }
+            }
             try {
                 when (tab) {
                     0 -> {
                         val list = repo.fetchActivities(
-                            keyword = _state.value.keyword,
-                            onlyAvailable = _state.value.onlyAvailable,
+                            keyword = keyword,
+                            onlyAvailable = onlyAvailable,
                         )
-                        _state.update {
-                            it.copy(
-                                activities = list,
-                                updatedAtMillis = System.currentTimeMillis(),
-                                loading = false,
-                                error = null,
-                                requiresLogin = false,
-                            )
+                        if (isCurrentRefresh(seq, epoch, tab)) {
+                            _state.update {
+                                it.copy(
+                                    activities = list,
+                                    updatedAtMillis = System.currentTimeMillis(),
+                                    loading = false,
+                                    error = null,
+                                    requiresLogin = false,
+                                )
+                            }
                         }
                     }
                     1 -> {
                         val mine = repo.fetchMyActivities()
-                        _state.update {
-                            it.copy(
-                                myActivities = mine,
-                                updatedAtMillis = System.currentTimeMillis(),
-                                loading = false,
-                                error = null,
-                                requiresLogin = false,
-                            )
+                        if (isCurrentRefresh(seq, epoch, tab)) {
+                            _state.update {
+                                it.copy(
+                                    myActivities = mine,
+                                    updatedAtMillis = System.currentTimeMillis(),
+                                    loading = false,
+                                    error = null,
+                                    requiresLogin = false,
+                                )
+                            }
                         }
                     }
                     else -> coroutineScope {
-                        val sumTask = async { runCatching { repo.fetchDurationSummary() }.getOrNull() }
-                        val recTask = async { runCatching { repo.fetchActivityRecords() }.getOrNull() }
-                        val sum = sumTask.await()
-                        val recs = recTask.await()
-                        _state.update { cur ->
-                            cur.copy(
-                                summary = sum ?: cur.summary,
-                                records = recs ?: cur.records,
-                                updatedAtMillis = System.currentTimeMillis(),
-                                loading = false,
-                                error = null,
-                                requiresLogin = false,
-                            )
+                        val sumTask = async { captureOutcome { repo.fetchDurationSummary() } }
+                        val recTask = async { captureOutcome { repo.fetchActivityRecords() } }
+                        val outcome = VolunteerHoursPolicy.combine(sumTask.await(), recTask.await())
+                        if (isCurrentRefresh(seq, epoch, tab)) {
+                            val message = VolunteerHoursPolicy.errorMessage(outcome)
+                            val loginRequired = VolunteerHoursPolicy.requiresLogin(outcome)
+                            _state.update { cur ->
+                                cur.copy(
+                                    summary = outcome.summary.getOrNull() ?: cur.summary,
+                                    records = outcome.records.getOrNull() ?: cur.records,
+                                    // 任一接口失败都不推进新鲜时间戳；旧数据保留但必须显示错误。
+                                    updatedAtMillis = if (outcome.fullySucceeded) System.currentTimeMillis() else cur.updatedAtMillis,
+                                    loading = false,
+                                    error = message,
+                                    requiresLogin = if (outcome.fullySucceeded) false else loginRequired || cur.requiresLogin,
+                                )
+                            }
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        requiresLogin = e is AppError.ReLoginRequired,
-                        error = e.toUserMessage(),
-                    )
+                if (isCurrentRefresh(seq, epoch, tab)) {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
+                            error = e.toUserMessage(),
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private fun isCurrentRefresh(seq: Long, epoch: Long, tab: Int): Boolean =
+        VolunteerRequestPolicy.isCurrent(
+            requestSeq = seq,
+            activeSeq = refreshSeq,
+            requestedTab = tab,
+            activeTab = activeTab,
+            requestEpoch = epoch,
+            currentEpoch = authSession.currentCasAccountEpoch(),
+        )
+
+    private suspend fun <T> captureOutcome(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     private fun hasTabData(tab: Int): Boolean {
@@ -451,12 +545,17 @@ fun VolunteerScreen(
                             },
                             onToggleAvailable = viewModel::toggleOnlyAvailable,
                             onActivityClick = viewModel::openActivity,
+                            onRetry = { viewModel.refreshCurrent() },
                         )
                         1 -> MyActivitiesPane(
                             state = state,
                             onActivityClick = viewModel::openActivity,
+                            onRetry = { viewModel.refreshCurrent() },
                         )
-                        else -> VolunteerHoursPane(state = state)
+                        else -> VolunteerHoursPane(
+                            state = state,
+                            onRetry = { viewModel.refreshCurrent() },
+                        )
                     }
                 }
             }
@@ -487,6 +586,7 @@ private fun ActivitySquarePane(
     onClearSearch: () -> Unit,
     onToggleAvailable: (Boolean) -> Unit,
     onActivityClick: (VolunteerActivity) -> Unit,
+    onRetry: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -536,17 +636,27 @@ private fun ActivitySquarePane(
             }
         }
 
-        if (state.error != null && state.activities.isEmpty()) {
-            item(key = "vol_err") { ErrorStateCard(title = "加载失败", message = state.error) }
-        } else if (state.loading && state.activities.isEmpty()) {
+        if (state.error != null) {
+            item(key = "vol_err") {
+                ErrorStateCard(
+                    title = if (state.activities.isEmpty()) "加载失败" else "刷新失败，以下为上次内容",
+                    message = state.error,
+                    primaryLabel = "重试",
+                    onPrimary = onRetry,
+                )
+            }
+        }
+        if (state.loading && state.activities.isEmpty() && state.error == null) {
             item(key = "vol_skel") { SkeletonListItems(count = 4) }
         } else if (state.activities.isEmpty()) {
-            item(key = "vol_empty") {
-                EmptyStateCard(
-                    icon = AppIcons.VolunteerHeart,
-                    title = "暂无志愿活动",
-                    message = "当前筛选条件下没有开放中的团委志愿服务活动。",
-                )
+            if (state.error == null) {
+                item(key = "vol_empty") {
+                    EmptyStateCard(
+                        icon = AppIcons.VolunteerHeart,
+                        title = "暂无志愿活动",
+                        message = "当前筛选条件下没有开放中的团委志愿服务活动。",
+                    )
+                }
             }
         } else {
             items(state.activities, key = { it.id }) { act ->
@@ -560,23 +670,34 @@ private fun ActivitySquarePane(
 private fun MyActivitiesPane(
     state: VolunteerUiState,
     onActivityClick: (VolunteerActivity) -> Unit,
+    onRetry: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.error != null && state.myActivities.isEmpty()) {
-            item(key = "my_err") { ErrorStateCard(title = "加载失败", message = state.error) }
-        } else if (state.loading && state.myActivities.isEmpty()) {
+        if (state.error != null) {
+            item(key = "my_err") {
+                ErrorStateCard(
+                    title = if (state.myActivities.isEmpty()) "加载失败" else "刷新失败，以下为上次内容",
+                    message = state.error,
+                    primaryLabel = "重试",
+                    onPrimary = onRetry,
+                )
+            }
+        }
+        if (state.loading && state.myActivities.isEmpty() && state.error == null) {
             item(key = "my_skel") { SkeletonListItems(count = 3) }
         } else if (state.myActivities.isEmpty()) {
-            item(key = "my_empty") {
-                EmptyStateCard(
-                    icon = AppIcons.VolunteerHeart,
-                    title = "暂无已参与的志愿活动",
-                    message = "在「活动广场」报名审核通过后，活动会自动归档至此处。",
-                )
+            if (state.error == null) {
+                item(key = "my_empty") {
+                    EmptyStateCard(
+                        icon = AppIcons.VolunteerHeart,
+                        title = "暂无已参与的志愿活动",
+                        message = "在「活动广场」报名审核通过后，活动会自动归档至此处。",
+                    )
+                }
             }
         } else {
             items(state.myActivities, key = { "mine_${it.id}" }) { act ->
@@ -654,15 +775,29 @@ private fun VolunteerActivityCard(
 }
 
 @Composable
-private fun VolunteerHoursPane(state: VolunteerUiState) {
+private fun VolunteerHoursPane(
+    state: VolunteerUiState,
+    onRetry: () -> Unit,
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (state.loading && state.summary == null && state.records.isEmpty()) {
+        val hasCachedData = state.summary != null || state.records.isNotEmpty()
+        if (state.error != null) {
+            item(key = "hrs_err") {
+                ErrorStateCard(
+                    title = if (hasCachedData) "志愿时长刷新失败，以下为上次内容" else "加载失败",
+                    message = state.error,
+                    primaryLabel = "重试",
+                    onPrimary = onRetry,
+                )
+            }
+        }
+        if (state.loading && !hasCachedData && state.error == null) {
             item(key = "hrs_skel") { SkeletonListItems(count = 4) }
-        } else {
+        } else if (hasCachedData) {
             state.summary?.let { sum ->
                 item(key = "hrs_hero") {
                     BentoCard(
@@ -720,12 +855,14 @@ private fun VolunteerHoursPane(state: VolunteerUiState) {
                 state.summary?.serviceItems.orEmpty() + state.summary?.awardItems.orEmpty()
             }
             if (allRecords.isEmpty()) {
-                item(key = "hrs_empty") {
-                    EmptyStateCard(
-                        icon = AppIcons.VolunteerHeart,
-                        title = "暂无认证志愿记录",
-                        message = "参与团委志愿活动并完成时长认证后，将在此处累计显示。",
-                    )
+                if (state.error == null) {
+                    item(key = "hrs_empty") {
+                        EmptyStateCard(
+                            icon = AppIcons.VolunteerHeart,
+                            title = "暂无认证志愿记录",
+                            message = "参与团委志愿活动并完成时长认证后，将在此处累计显示。",
+                        )
+                    }
                 }
             } else {
                 item(key = "hrs_rec_hdr") {

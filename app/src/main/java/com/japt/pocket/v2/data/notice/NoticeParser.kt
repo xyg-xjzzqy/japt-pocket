@@ -65,12 +65,30 @@ object NoticeParser {
         DOT_ALL_CI,
     )
     private val DECORATIVE_IMG = Regex("""(?:cont-tit-|spacer\.gif|/images/icon)""", RegexOption.IGNORE_CASE)
+    private val SHELL_LOGIN_FORM = Regex("""<input\b[^>]*\btype\s*=\s*["']?password\b""", RegexOption.IGNORE_CASE)
+    private val SHELL_TITLE_ERROR = Regex(
+        """^(?:(?:error|错误|提示)\s*[-—_:：]?\s*)?(?:(?:400|401|403|404|405|408|410|500|502|503|504)(?:\b|$|\s|错误|页面)|not\s*found|forbidden|access\s+denied|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout|页面不存在|页面未找到|找不到页面|访问出错|出错了|发生错误|系统繁忙|系统异常|服务器错误|访问被拒绝|无权访问|非法访问|请求错误)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SHELL_TITLE_LOGIN = Regex(
+        """(?:统一身份认证|统一认证|用户登录|账号登录|登录平台|登录系统|系统登录|身份认证登录|cas\s*登录|login|sign\s*in|^登录)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SHELL_NOTICE_WORDS = Regex("""通知|公告|公示|关于|安排|活动|评选|名单|报告|讲座|比赛|竞赛|方案|办法|细则|指南|提示|提醒|计划""")
+    private val SHELL_TEXT = Regex(
+        """请先登录|请登录后|请登录访问|登录已失效|会话已失效|您尚未登录|用户未登录|用户名或密码错误|访问的页面不存在|您访问的页面不存在|页面不存在|找不到该页面|页面未找到|系统繁忙|系统异常，请稍后|服务器开小差|404\s*(?:错误|Not\s*Found)|403\s*Forbidden|500\s*Internal""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BODY_TAG = Regex("""<body\b[^>]*>(.*?)</body\s*>""", DOT_ALL_CI)
+    private val CHROME_TAGS = Regex("""<(nav|header|footer|aside|noscript)\b[^>]*>.*?</\1\s*>""", DOT_ALL_CI)
+    private val PARAGRAPH = Regex("""<p\b[^>]*>(.*?)</p\s*>""", DOT_ALL_CI)
 
     private const val NUL = "\u0000"
     private const val SOH = "\u0001"
     private val SLOT_SPLIT = Regex("""\u0000(\d+)\u0001""")
 
     fun parseList(html: String, pageUrl: String, channel: NoticeChannel): NoticePage {
+        if (detectShellPage(html) != null) return NoticePage()
         val cleaned = clean(html)
         val rows = LINE_ITEM.findAll(cleaned).mapNotNull { rowOf(it.value) }.toList()
             .ifEmpty { Regex("""<li\b[^>]*>(.*?)</li>""", DOT_ALL_CI).findAll(cleaned).mapNotNull { rowOf(it.value) }.toList() }
@@ -119,6 +137,16 @@ object NoticeParser {
     }
 
     fun parseDetail(html: String, url: String): NoticeDetail {
+        // 0. 登录页/错误页/空白壳必须先于任何正文提取被拒绝，绝不能让页眉页脚或提示文字冒充正文。
+        val shell = detectShellPage(html)
+        if (shell != null) {
+            return NoticeDetail(
+                url = url,
+                blocks = emptyList(),
+                diagnostic = "bytes=${html.length} | rejected=$shell",
+                rejectedReason = shell,
+            )
+        }
         // 1. 先在原始 HTML（去注释/脚本前）圈定文章内容区，彻底隔离全站页眉/侧边栏/页脚推荐新闻
         val rawScope = extractArticleScope(html)
         val hasExplicitScope = rawScope != null
@@ -131,8 +159,10 @@ object NoticeParser {
         val bodyHit = findBodyContainer(cleanedScope)
             ?: if (hasExplicitScope) findBodyContainer(cleanedWhole) else null
 
-        val bodySource = bodyHit?.source ?: cleanedScope
-        val body = bodyHit?.innerHtml.orEmpty()
+        // 无 CMS 正文容器时才尝试“通用正文”回退；回退必须带真正的段落证据，纯导航/空壳不提取。
+        val genericSource = if (bodyHit == null && !hasExplicitScope) extractGenericArticleBody(cleanedWhole) else null
+        val bodySource = bodyHit?.source ?: if (hasExplicitScope) cleanedScope else genericSource.orEmpty()
+        val body = bodyHit?.innerHtml ?: genericSource.orEmpty()
         val head = when {
             bodyHit != null -> {
                 val start = if (bodyHit.source === cleanedScope && hasExplicitScope) {
@@ -143,6 +173,7 @@ object NoticeParser {
                 bodySource.substring(start, bodyHit.openTagStart)
             }
             hasExplicitScope -> cleanedScope
+            genericSource != null -> genericSource
             else -> ""
         }
 
@@ -176,21 +207,103 @@ object NoticeParser {
         val headText = normalizeSpace(decodeEntities(stripTags(head.replace(BLOCK_END, " | ").replace(BR, " | "))))
         val date = normDate(DATE_LABELLED.find(headText)?.groupValues?.getOrNull(1) ?: DATE_ISO.find(headText)?.value.orEmpty())
         val origin = ORIGIN.find(headText)?.groupValues?.getOrNull(1)?.trim()?.trim('【', '】', ' ').orEmpty()
+        // 只有标题（以及日期/来源等版式元信息）的 article/容器不是正文：h1 被切块后会变成唯一 Paragraph，不能据此判为有效内容。
+        val substantiveBody = hasSubstantiveBody(blocks, title)
+        val acceptedBlocks = if (substantiveBody) blocks else emptyList()
         val diag = buildDetailDiagnostic(
             html = html,
             hasScope = hasExplicitScope,
-            bodyContainer = bodyHit?.matchedBy ?: "none",
-            blockCount = blocks.size,
+            bodyContainer = bodyHit?.matchedBy ?: (if (genericSource != null) "generic_fallback" else "none"),
+            blockCount = acceptedBlocks.size,
         )
+        val rejected = if (!substantiveBody) "正文为空" else ""
 
         return NoticeDetail(
             url = url,
             title = title,
             date = date,
             origin = origin,
-            blocks = blocks,
+            blocks = acceptedBlocks,
             diagnostic = diag,
+            rejectedReason = rejected,
         )
+    }
+
+    /**
+     * 识别“不是公告内容”的响应：登录表单/登录标题、HTTP 错误页、空响应或只有系统提示的短页面。
+     * 纯函数，供列表与详情共用。
+     */
+    internal fun detectShellPage(html: String): String? {
+        if (html.isBlank()) return "空响应"
+        if (SHELL_LOGIN_FORM.containsMatchIn(html)) return "登录页"
+        val rawTitle = TITLE_TAG.find(html)?.groupValues?.get(1)
+            ?.let { normalizeSpace(stripTags(decodeEntities(it))) }
+            .orEmpty()
+        val title = SITE_SUFFIX.replace(rawTitle, "").trim().ifBlank { rawTitle }
+        if (title.isNotBlank()) {
+            if (SHELL_TITLE_ERROR.containsMatchIn(title)) return "错误页"
+            if (title.length <= 24 && !SHELL_NOTICE_WORDS.containsMatchIn(title) && SHELL_TITLE_LOGIN.containsMatchIn(title)) {
+                return "登录页"
+            }
+        }
+        val visible = normalizeSpace(decodeEntities(stripTags(clean(html))))
+        if (visible.length < 10) return "空白页面"
+        if (visible.length <= 800 && SHELL_TEXT.containsMatchIn(visible)) return "错误或登录提示页"
+        return null
+    }
+
+    /**
+     * 通用文章模板回退：去掉语义化页眉页脚后，必须存在足够的正文段落且正文占比合理。
+     * 空壳、导航拼盘、只有标题的页面返回 null，由调用方明确报错而不是展示伪正文。
+     */
+    private fun extractGenericArticleBody(cleanedHtml: String): String? {
+        val inner = BODY_TAG.find(cleanedHtml)?.groupValues?.get(1) ?: cleanedHtml
+        val strippedChrome = CHROME_TAGS.replace(inner, " ")
+        val paragraphTexts: List<String> = PARAGRAPH.findAll(strippedChrome)
+            .map { match -> normalizeSpace(decodeEntities(stripTags(match.groupValues[1]))) }
+            .filter { text -> text.length >= 20 }
+            .toList()
+        if (paragraphTexts.isEmpty()) return null
+        val visible = normalizeSpace(decodeEntities(stripTags(strippedChrome)))
+        if (visible.length < 80) return null
+        var paragraphChars = 0
+        for (text in paragraphTexts) paragraphChars += text.length
+        if (paragraphChars * 4 < visible.length) return null
+        return strippedChrome
+    }
+
+    private val META_ONLY_LINE = Regex(
+        """^(?:发布(?:日期|时间|机构)|来源|作者|编辑|审核|摄影|供稿(?:单位)?|浏览次数|点击(?:次数|量)?|访问量|字体|字号|打印|关闭|分享到?)\s*[:：]""",
+    )
+    private val DATE_ONLY_LINE = Regex(
+        """^\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$""",
+    )
+
+    /**
+     * 判断切块后是否有“标题之外”的真实内容：
+     * 图片/表格/链接等非段落块直接算内容；段落需排除与文章标题相同的文字、纯日期和“发布日期/来源/作者”等版式元信息。
+     */
+    private fun hasSubstantiveBody(blocks: List<NoticeBlock>, title: String): Boolean {
+        if (blocks.isEmpty()) return false
+        val titleKey = title.filter { it.isLetterOrDigit() }.lowercase()
+        return blocks.any { block ->
+            when (block) {
+                is NoticeBlock.Paragraph -> {
+                    val text = normalizeSpace(block.text)
+                    when {
+                        text.isEmpty() -> false
+                        META_ONLY_LINE.containsMatchIn(text) -> false
+                        DATE_ONLY_LINE.matches(text) -> false
+                        else -> {
+                            val key = text.filter { it.isLetterOrDigit() }.lowercase()
+                            key.isNotEmpty() && (titleKey.isEmpty() || key != titleKey)
+                        }
+                    }
+                }
+                is NoticeBlock.Unsupported -> block.label.isNotBlank()
+                else -> true
+            }
+        }
     }
 
     internal fun blocksOf(body: String, pageUrl: String): List<NoticeBlock> {

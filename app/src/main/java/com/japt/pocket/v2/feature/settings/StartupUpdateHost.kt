@@ -75,6 +75,7 @@ class StartupUpdateViewModel @Inject constructor(
     val cloudDriveCode: String = updateRepository.builtInConfig().cloudDriveCode
 
     private var downloadJob: Job? = null
+    private var downloadGeneration = 0L
 
     fun checkOnLaunchIfNeeded() {
         if (!updateRepository.consumeLaunchCheckSlot()) return
@@ -104,6 +105,7 @@ class StartupUpdateViewModel @Inject constructor(
     fun startGithubDownload() {
         val release = _state.value.release ?: return
         downloadJob?.cancel()
+        val generation = ++downloadGeneration
         val displayName = AppUpdateProtocol.sanitizeApkFileName(release.apkName, release.tagName)
         downloadJob = viewModelScope.launch {
             _state.update {
@@ -120,49 +122,56 @@ class StartupUpdateViewModel @Inject constructor(
                     release = release,
                     onProgress = { done, total ->
                         _state.update { s ->
-                            s.copy(
-                                downloadState = ApkDownloadState.Downloading(
-                                    fileName = displayName,
-                                    downloadedBytes = done,
-                                    totalBytes = total,
-                                ),
-                            )
+                            if (generation != downloadGeneration) s
+                            else s.copy(
+                                    downloadState = ApkDownloadState.Downloading(
+                                        fileName = displayName,
+                                        downloadedBytes = done,
+                                        totalBytes = total,
+                                    ),
+                                )
                         }
                     },
                 )
                 result.onSuccess { file ->
                     _state.update {
-                        it.copy(
-                            downloadState = ApkDownloadState.Ready(
-                                filePath = file.absolutePath,
-                                fileName = file.name,
-                                sizeBytes = file.length(),
-                            ),
-                        )
+                        if (generation != downloadGeneration) it
+                        else it.copy(
+                                downloadState = ApkDownloadState.Ready(
+                                    filePath = file.absolutePath,
+                                    fileName = file.name,
+                                    sizeBytes = file.length(),
+                                ),
+                            )
                     }
                 }.onFailure { err ->
                     _state.update {
-                        it.copy(
-                            downloadState = ApkDownloadState.Failed(
-                                err.message ?: "下载失败，请重试或改用网盘更新",
-                            ),
-                        )
+                        if (generation != downloadGeneration) it
+                        else it.copy(
+                                downloadState = ApkDownloadState.Failed(
+                                    err.message ?: "下载失败，请重试或改用网盘更新",
+                                ),
+                            )
                     }
                 }
             } catch (ce: CancellationException) {
-                _state.update { it.copy(downloadState = ApkDownloadState.Idle) }
+                _state.update {
+                    if (generation == downloadGeneration) it.copy(downloadState = ApkDownloadState.Idle) else it
+                }
                 throw ce
             }
         }
     }
 
     fun cancelDownload() {
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         _state.update { it.copy(downloadState = ApkDownloadState.Idle) }
     }
 
     fun dismiss() {
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         _state.update { it.copy(visible = false, downloadState = ApkDownloadState.Idle) }

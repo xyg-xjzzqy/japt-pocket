@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.dorm
 
+import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.qr.QrDecoder
 import com.japt.pocket.v2.data.electricity.DailyElectricUse
 import com.japt.pocket.v2.data.electricity.ElectricityReading
@@ -7,12 +9,19 @@ import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.electricity.WanxiaoConfig
 import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.data.qiekj.QiekjActiveRun
 import com.japt.pocket.v2.data.qiekj.QiekjCategory
+import com.japt.pocket.v2.data.qiekj.QiekjDevice
 import com.japt.pocket.v2.data.qiekj.QiekjRepository
 import com.japt.pocket.v2.data.qiekj.QiekjSigner
+import com.japt.pocket.v2.data.qzxy.QzxyActiveOrder
 import com.japt.pocket.v2.data.qzxy.QzxyBleFrame
 import com.japt.pocket.v2.data.qzxy.QzxyBleQueryParser
 import com.japt.pocket.v2.data.qzxy.QzxyCrypto
+import com.japt.pocket.v2.data.qzxy.QzxyDevice
+import com.japt.pocket.v2.data.qzxy.QzxyRepository
+import com.japt.pocket.v2.data.qzxy.QzxySession
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -25,6 +34,7 @@ import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 class DormLifeProtocolsTest {
 
@@ -278,6 +288,123 @@ class DormLifeProtocolsTest {
     }
 
     @Test
+    fun `qzxy BLE compat auth overrides phoneSystem and version without mutating base auth`() {
+        val session = QzxySession(
+            loginCode = "LC_TEST",
+            userId = "1001",
+            accountId = "2001",
+            projectId = "52",
+            telephone = "13800000000",
+            projectAccounts = mapOf("52" to "2001", "71" to "3002"),
+        )
+        val base = session.authFields(targetProjectId = "71")
+        val compat = session.bleCompatAuthFields(targetProjectId = "71")
+
+        assertEquals("android", base["phoneSystem"])
+        assertEquals("6.5.28", base["version"])
+        assertEquals("ios", compat["phoneSystem"])
+        assertEquals("6.5.34", compat["version"])
+        assertEquals("71", compat["projectId"])
+        assertEquals("3002", compat["accountId"])
+        assertEquals("LC_TEST", compat["loginCode"])
+
+        val dev = QzxyDevice(
+            deviceId = "3145",
+            deviceName = "10栋603花洒",
+            snCode = "00158304D300",
+            macPlain = "00158304D300",
+            projectId = "71",
+            bigTypeId = 4,
+            smallTypeId = 1,
+            isBle = true,
+        )
+        val rateFields = QzxyRepository.buildBleRateOrderFields(
+            device = dev,
+            macType = "0033",
+            protocolType = "",
+            randomNumberLower = "DEADBEEF",
+            signature = "sig123",
+        )
+        assertEquals("deadbeef", rateFields["randomNumber"])
+        assertEquals("00158304D300", rateFields["macAddress"])
+
+        val uploadFields = QzxyRepository.buildBleUploadFields(
+            protocolType = "0A",
+            randomNumberLower = "ABCD",
+            xfDataLower = "80AABB",
+            signature = "sig456",
+        )
+        assertEquals("abcd", uploadFields["randomNumber"])
+        assertEquals("80aabb", uploadFields["xfData"])
+
+        // Business error message must not be prefixed with "数据解析异常："
+        assertEquals(
+            "系统版本错误,请更新到最新版本",
+            AppError.Business("系统版本错误,请更新到最新版本").toUserMessage(),
+        )
+        assertEquals(
+            "数据解析异常：响应非 JSON 格式",
+            AppError.Parse("响应非 JSON 格式").toUserMessage(),
+        )
+    }
+
+    @Test
+    fun `qzxy AES clData decryption MAC conversion and active order serialization`() {
+        val aesKey = SecretKeySpec("20210118klcx@002".toByteArray(Charsets.US_ASCII), "AES")
+        val pkcsCipher = Cipher.getInstance("AES/ECB/PKCS5Padding").apply {
+            init(Cipher.ENCRYPT_MODE, aesKey)
+        }
+        val b64 = Base64.getEncoder().encodeToString(
+            pkcsCipher.doFinal("20261219-8001AABBCCDD".toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals("20261219-8001AABBCCDD", QzxyCrypto.decryptClDataRaw(b64))
+        assertEquals("8001AABBCCDD", QzxyCrypto.decryptBleWriteBackHex(b64))
+        assertNull(QzxyCrypto.decryptBleWriteBackHex(""))
+
+        // Zero-padded payload (matching native C-string behavior)
+        val zeroPadded = ByteArray(32).apply {
+            val bytes = "ok-11223344".toByteArray(Charsets.UTF_8)
+            System.arraycopy(bytes, 0, this, 0, bytes.size)
+        }
+        val noPadCipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, aesKey)
+        }
+        val zeroB64 = Base64.getEncoder().encodeToString(noPadCipher.doFinal(zeroPadded))
+        assertEquals("11223344", QzxyCrypto.decryptBleWriteBackHex(zeroB64))
+
+        // Broadcast <-> Ledger MAC conversion
+        assertEquals("00158304D300", QzxyCrypto.publicAddressOf("C0:15:83:04:D3:00"))
+        assertNull(QzxyCrypto.publicAddressOf("00:15:83:04:D3:00"))
+        assertEquals("C0158304D300", QzxyCrypto.connectAddressFor("00158304D300"))
+        assertEquals("C47F0EDDD7C0", QzxyCrypto.connectAddressFor("C4:7F:0E:DD:D7:C0"))
+        val variants = QzxyCrypto.macLookupVariants("C0158304D300")
+        assertEquals("C0:15:83:04:D3:00", variants[0])
+        assertEquals("00158304d300", variants[1])
+
+        // Active order persistence round-trip
+        val active = QzxyActiveOrder(
+            device = QzxyDevice(
+                deviceId = "99",
+                deviceName = "宿舍花洒",
+                snCode = "00158304D300",
+                macPlain = "00158304D300",
+                isBle = true,
+            ),
+            orderNo = "ORD001",
+            startedAtMillis = 1_700_000_000_000L,
+            viaBle = true,
+            bleConsumeDate = "20261219140000",
+            bleProtocolType = "0A",
+            bleRandomNumber = "deadbeef",
+            bleConnectMac = "C0158304D300",
+        )
+        assertEquals("C0158304D300", active.device.bleConnectMac)
+        val encoded = json.encodeToString(active)
+        val decoded = json.decodeFromString(QzxyActiveOrder.serializer(), encoded)
+        assertEquals(active, decoded)
+    }
+
+    @Test
     fun `qzxy BLE frame build wire round-trip CRC verification and query parser`() {
         val payload = byteArrayOf(0x01, 0x02, 0x7F, 0xAA.toByte())
         val frame = QzxyBleFrame.build(0x21, payload)
@@ -350,9 +477,13 @@ class DormLifeProtocolsTest {
         assertEquals(64, s1.length)
         assertEquals(s1, s2)
 
-        val risk = QiekjSigner.signOrderRisk("04", "861234567890", "0", "0", "1700000000000", "tok_abc")
-        assertEquals(64, risk.length)
-        assertTrue(risk.all { it in "0123456789abcdef" })
+        val risk1 = QiekjSigner.signOrderRisk("/goods/water/unlock", "04", "861234567890", "0", "0", "1700000000000", "tok_abc")
+        val risk2 = QiekjSigner.signOrderRisk("goods/water/unlock", "04", "861234567890", "0", "0", "1700000000000", "tok_abc")
+        val riskShower = QiekjSigner.signOrderRisk("/goods/shower/unlock", "08", "861234567890", "0", "0", "1700000000000", "tok_abc")
+        assertEquals(64, risk1.length)
+        assertEquals(risk1, risk2)
+        assertTrue(risk1 != riskShower)
+        assertTrue(risk1.all { it in "0123456789abcdef" })
     }
 
     @Test
@@ -411,6 +542,47 @@ class DormLifeProtocolsTest {
         assertEquals(1, skus.size)
         assertEquals("3.00", skus[0].priceYuan)
         assertEquals("35分钟", skus[0].durationLabel)
+
+        // Metered water SKU: numeric 64-bit skuId + nested extAttr.level[0].price + scanAvailable
+        val waterDet = json.parseToJsonElement(
+            """{"goodsId":"g1","categoryCode":"04","extAttr":{"flowmeter":1}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val unit = QiekjRepository.resolveMeteredUnit(waterDet, QiekjCategory.WATER)
+        assertEquals("/L", unit)
+        val waterSkuEl = json.parseToJsonElement(
+            """[{"skuId":9007199254740993,"name":"热水","price":"0.04","scanAvailable":true,"extAttr":"{\"level\":[{\"price\":\"0.28\"}]}"},{"skuId":9007199254740994,"name":"温水","price":"0.02","scanAvailable":false}]""",
+        )
+        val waterSkus = QiekjRepository.parseSkus(waterSkuEl, meteredUnit = unit)
+        assertEquals(2, waterSkus.size)
+        assertEquals("9007199254740993", waterSkus[0].skuId)
+        assertEquals("0.28", waterSkus[0].priceYuan)
+        assertEquals("/L", waterSkus[0].billingUnit)
+        assertTrue(waterSkus[0].available)
+        assertFalse(waterSkus[1].available)
+
+        // code=2128 unpaid order extraction from /goods/normal/skus
+        val unpaidEnvelope = json.parseToJsonElement(
+            """{"code":2128,"msg":"您有未支付的订单","data":{"incompleteOrderNo":"ORD_UNPAID_1","incompleteOrderId":"ID_99"}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val unpaid = QiekjRepository.extractUnpaidOrder(
+            unpaidEnvelope,
+            QiekjDevice(goodsId = "g1", goodsName = "1栋2楼直饮水", categoryCode = "04"),
+        )
+        assertNotNull(unpaid)
+        assertEquals("ORD_UNPAID_1", unpaid!!.orderNo)
+        assertEquals("ID_99", unpaid.orderId)
+
+        val okEnvelope = json.parseToJsonElement("""{"code":0,"data":[]}""") as kotlinx.serialization.json.JsonObject
+        assertNull(QiekjRepository.extractUnpaidOrder(okEnvelope, QiekjDevice(goodsId = "g1", goodsName = "水机")))
+
+        // Active water run serialization round-trip
+        val run = QiekjActiveRun(
+            device = QiekjDevice(goodsId = "g1", goodsName = "1栋2楼直饮水", categoryCode = "04", imei = "8600"),
+            skuId = "9007199254740993",
+            orderNo = "ORD_WATER_1",
+            startedAtMillis = 1_700_000_000_000L,
+        )
+        assertEquals(run, json.decodeFromString(QiekjActiveRun.serializer(), json.encodeToString(run)))
 
         val ordEl = json.parseToJsonElement(
             """{"records":[{"id":"o1","orderNo":"NO2026","machineName":"滚筒洗衣机03","machineFunctionName":"标准洗","payPrice":"3.00","createTime":"2026-12-18 19:00"}]}""",

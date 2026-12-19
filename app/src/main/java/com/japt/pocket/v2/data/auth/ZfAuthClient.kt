@@ -7,8 +7,11 @@ import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.ZfCookies
 import com.japt.pocket.v2.core.network.ZfProbeHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -23,15 +26,16 @@ sealed interface ZfLoginOutcome {
 }
 
 /**
- * 正方教务 100% 纯原生 RSA 直登客户端（零 WebView / CookieManager 依赖）。
+ * 正方教务纯原生客户端（零 WebView / CookieManager 依赖），支持两条登录路径：
  *
- * 实测吉职正方 V9 完整链路：
- * 1. `GET /xtgl/login_slogin.html` 拿干净的 `JSESSIONID`、`route` 与 `csrftoken`；
- * 2. `GET /xtgl/login_getPublicKey.html` 拿 Base64 RSA 公钥；
- * 3. 若学校要求图形验证码，原生拉取 `GET /jwglxt/kaptcha` 图片字节由 Compose 直接渲染，并在同一会话内提交 `yzm`；
- * 4. `POST /xtgl/login_logoutAccount.html` 后提交加密密码表单（绝不静默重试防锁号）；
- * 5. 沿 `probeHttp` 追踪正方 V9 两跳 `302 -> login_slogin(签发新JSESSIONID) -> 302 index_initMenu -> 200 OK`；
- * 6. 成功后的 `JSESSIONID` 与 `route` 已由 `@ZfCookies` 自动 AES-256-GCM 加密落盘，冷启动免重登。
+ * **主路径：统一认证票据免密换教务会话（无需教务本地密码）**
+ * `GET https://jwxt.japt.com.cn/sso/lyiotlogin?ticket=ST-...` → 302 → 302 → 302 → 302 → 200 `index_initMenu`。
+ *
+ * **兜底路径：正方本地密码 RSA 直登**
+ *
+ * 会话隔离：每次登录/验证码预取都在独立的临时 [MemoryCookieJar] 里完成，只有仍然属于当前代次且登录成功时，
+ * 才把临时 Jar 一次性提交到持久化的 @ZfCookies。退出或新登录会使旧代次失效，迟到的旧响应只会写入其私有临时 Jar，
+ * 无法清空或覆盖新会话；失败尝试也不会再破坏当前有效会话。
  */
 @Singleton
 class ZfAuthClient @Inject constructor(
@@ -43,18 +47,91 @@ class ZfAuthClient @Inject constructor(
         val csrf: String,
         val modulus: String,
         val exponent: String,
+        val jar: MemoryCookieJar,
+        val generation: Long,
     )
+
+    private val opMutex = Mutex()
+    private val stateLock = Any()
+
+    @Volatile
+    private var generation: Long = 0L
 
     @Volatile
     private var pendingLogin: PendingLogin? = null
 
+    /** 退出登录/显式新登录前调用：使所有在途操作失效，并清空当前持久化教务会话。 */
+    fun invalidateSession() {
+        synchronized(stateLock) {
+            generation += 1L
+            pendingLogin = null
+            cookieJar.clear()
+        }
+    }
+
+    /** 仅取消在途的验证码/登录操作，不影响已经提交的有效会话。 */
+    fun cancelPending() {
+        synchronized(stateLock) {
+            generation += 1L
+            pendingLogin = null
+        }
+    }
+
+    private fun clientFor(jar: MemoryCookieJar): OkHttpClient =
+        probeHttp.newBuilder().cookieJar(jar).build()
+
+    private fun commitIfCurrent(jar: MemoryCookieJar, opGen: Long): Boolean = synchronized(stateLock) {
+        if (generation != opGen) {
+            jar.clear()
+            false
+        } else {
+            cookieJar.replaceAllFrom(jar)
+            pendingLogin = null
+            true
+        }
+    }
+
+    private fun setPendingIfCurrent(pending: PendingLogin, opGen: Long): Boolean = synchronized(stateLock) {
+        if (generation != opGen) {
+            pending.jar.clear()
+            false
+        } else {
+            pendingLogin = pending
+            true
+        }
+    }
+
     /** 在当前正方登录会话上刷新原生图形验证码（`/jwglxt/kaptcha`）。 */
     suspend fun fetchCaptchaImage(): ByteArray? = withContext(Dispatchers.IO) {
-        val ua = uaHolder.resolveOrFallback()
-        if (pendingLogin == null) {
-            runCatching { prepareSession(ua) }
+        opMutex.withLock {
+            val opGen = generation
+            val ua = uaHolder.resolveOrFallback()
+            val cached = pendingLogin?.takeIf { it.generation == opGen }
+            if (cached != null) {
+                val bytes = downloadKaptcha(ua, clientFor(cached.jar))
+                return@withLock bytes.takeIf { generation == opGen }
+            }
+            val jar = MemoryCookieJar()
+            when (val prep = prepareSession(ua, jar)) {
+                is PrepOutcome.NeedsCaptcha -> {
+                    if (setPendingIfCurrent(prep.pending, opGen)) prep.captchaBytes else null
+                }
+                is PrepOutcome.Ready -> {
+                    if (setPendingIfCurrent(prep.pending, opGen)) {
+                        downloadKaptcha(ua, clientFor(jar))
+                    } else {
+                        null
+                    }
+                }
+                is PrepOutcome.AlreadySignedIn -> {
+                    if (commitIfCurrent(jar, opGen)) null else null
+                }
+                is PrepOutcome.Failed -> {
+                    jar.clear()
+                    null
+                }
+            }
         }
-        downloadKaptcha(ua)
     }
 
     suspend fun loginNative(
@@ -62,113 +139,183 @@ class ZfAuthClient @Inject constructor(
         password: String,
         captchaCode: String? = null,
     ): ZfLoginOutcome = withContext(Dispatchers.IO) {
-        val ua = uaHolder.resolveOrFallback()
-        val trimmedCode = captchaCode?.trim().orEmpty()
-        try {
-            val cachedPending = pendingLogin
-            val session = if (trimmedCode.isNotEmpty() && cachedPending != null) {
-                cachedPending
-            } else {
-                pendingLogin = null
-                cookieJar.clear()
-                when (val prep = prepareSession(ua)) {
-                    is PrepOutcome.AlreadySignedIn -> return@withContext ZfLoginOutcome.Success
-                    is PrepOutcome.NeedsCaptcha -> {
-                        pendingLogin = prep.pending
-                        return@withContext ZfLoginOutcome.CaptchaRequired(
-                            message = "教务系统当前要求输入图形验证码",
-                            captchaBytes = prep.captchaBytes,
+        opMutex.withLock {
+            val opGen = generation
+            val ua = uaHolder.resolveOrFallback()
+            val trimmedCode = captchaCode?.trim().orEmpty()
+            try {
+                val cachedPending = pendingLogin?.takeIf { it.generation == opGen }
+                val session = if (trimmedCode.isNotEmpty() && cachedPending != null) {
+                    cachedPending
+                } else {
+                    pendingLogin = null
+                    val freshJar = MemoryCookieJar()
+                    val client = clientFor(freshJar)
+                    when (val prep = prepareSession(ua, freshJar)) {
+                        is PrepOutcome.AlreadySignedIn -> {
+                            return@withLock if (commitIfCurrent(freshJar, opGen)) {
+                                ZfLoginOutcome.Success
+                            } else {
+                                ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                            }
+                        }
+                        is PrepOutcome.NeedsCaptcha -> {
+                            return@withLock if (setPendingIfCurrent(prep.pending, opGen)) {
+                                ZfLoginOutcome.CaptchaRequired(
+                                    message = "教务系统当前要求输入图形验证码",
+                                    captchaBytes = prep.captchaBytes,
+                                )
+                            } else {
+                                ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                            }
+                        }
+                        is PrepOutcome.Failed -> {
+                            freshJar.clear()
+                            return@withLock ZfLoginOutcome.Error(prep.reason)
+                        }
+                        is PrepOutcome.Ready -> prep.pending
+                    }
+                }
+                val jar = session.jar
+                val client = clientFor(jar)
+
+                val encryptedPassword = runCatching {
+                    Crypto.encryptZfPassword(password, session.modulus, session.exponent)
+                }.getOrElse {
+                    clearPendingIfSame(opGen)
+                    jar.clear()
+                    return@withLock ZfLoginOutcome.Error("密码加密异常，请重试。")
+                }
+
+                // 复刻线上 login.js yhdl() 登录前清理旧会话（仅作用于本次隔离会话，非阻塞容错）
+                runCatching {
+                    client.newCall(
+                        Request.Builder()
+                            .url("${SchoolConfig.ZF_BASE}/xtgl/login_logoutAccount.html")
+                            .header("User-Agent", ua)
+                            .header("Referer", SchoolConfig.ZF_LOGIN_URL)
+                            .header("Origin", ZF_ORIGIN)
+                            .header("X-Requested-With", "XMLHttpRequest")
+                            .post(FormBody.Builder().add("csrfTokenLogout", "").build())
+                            .build(),
+                    ).execute().close()
+                }
+
+                val formBuilder = FormBody.Builder()
+                    .add("csrftoken", session.csrf)
+                    .add("language", "zh_CN")
+                    .add("ydType", "")
+                    .add("yhm", account)
+                    .add("mm", encryptedPassword)
+                    .add("mm", encryptedPassword)
+                if (trimmedCode.isNotEmpty()) {
+                    formBuilder.add("yzm", trimmedCode)
+                }
+
+                val postReq = Request.Builder()
+                    .url("${SchoolConfig.ZF_LOGIN_URL}?time=${System.currentTimeMillis()}")
+                    .header("User-Agent", ua)
+                    .header("Referer", SchoolConfig.ZF_LOGIN_URL)
+                    .header("Origin", ZF_ORIGIN)
+                    .header("Accept", ACCEPT_HTML)
+                    .post(formBuilder.build())
+                    .build()
+
+                val landed = executeAndFollow(client, postReq, ua = ua)
+                if (landed.code in 200..299 && ZfAuthParser.isAuthenticatedLanding(landed.finalUrl, landed.body)) {
+                    return@withLock if (commitIfCurrent(jar, opGen)) {
+                        ZfLoginOutcome.Success
+                    } else {
+                        ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                    }
+                }
+
+                val hint = ZfAuthParser.extractErrorHint(landed.body)
+                val pageNeedsCaptcha = ZfAuthParser.requiresCaptchaOnPage(landed.body) ||
+                    ZfAuthParser.looksLikeCaptchaError(hint)
+
+                if (pageNeedsCaptcha) {
+                    val freshCsrf = ZfAuthParser.extractCsrfToken(landed.body) ?: session.csrf
+                    val freshKey = fetchPublicKey(ua, client)
+                        ?: ZfAuthParser.PublicKeyPayload(session.modulus, session.exponent)
+                    val refreshed = PendingLogin(freshCsrf, freshKey.modulus, freshKey.exponent, jar, opGen)
+                    if (!setPendingIfCurrent(refreshed, opGen)) {
+                        return@withLock ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                    }
+                    val img = downloadKaptcha(ua, client)
+                    if (img != null && img.isNotEmpty() && generation == opGen) {
+                        return@withLock ZfLoginOutcome.CaptchaRequired(
+                            message = hint?.takeIf { it.isNotBlank() } ?: "请输入正方教务图形验证码",
+                            captchaBytes = img,
                         )
                     }
-                    is PrepOutcome.Failed -> {
-                        cookieJar.clear()
-                        return@withContext ZfLoginOutcome.Error(prep.reason)
+                }
+
+                clearPendingIfSame(opGen)
+                jar.clear()
+                when {
+                    ZfAuthParser.looksLikeCredentialError(hint) ->
+                        ZfLoginOutcome.BadCredentials(hint ?: "教务学号或密码错误，请核对后再试")
+
+                    !hint.isNullOrBlank() ->
+                        ZfLoginOutcome.Error("教务提示：$hint")
+
+                    else ->
+                        ZfLoginOutcome.Error("正方教务直登未完成（HTTP ${landed.code}），请稍后重试。")
+                }
+            } catch (e: IOException) {
+                clearPendingIfSame(opGen)
+                ZfLoginOutcome.Error("连接正方教务失败（${e.message ?: "网络异常"}），请检查网络后重试。")
+            }
+        }
+    }
+
+    private fun clearPendingIfSame(opGen: Long) {
+        synchronized(stateLock) {
+            if (generation == opGen) pendingLogin = null
+        }
+    }
+
+    /**
+     * 使用统一认证签发的教务 ST 免密建立正方会话。
+     * 不提交任何学号/密码；仅在隔离会话确认登录成功后提交 Cookie。
+     */
+    suspend fun loginWithServiceTicket(serviceTicket: String): ZfLoginOutcome = withContext(Dispatchers.IO) {
+        val ticket = serviceTicket.trim()
+        if (!ticket.startsWith("ST-", ignoreCase = true)) {
+            return@withContext ZfLoginOutcome.Error("统一认证未返回有效的教务票据，请重新登录统一认证后再试。")
+        }
+        opMutex.withLock {
+            val opGen = generation
+            val ua = uaHolder.resolveOrFallback()
+            clearPendingIfSame(opGen)
+            val jar = MemoryCookieJar()
+            val client = clientFor(jar)
+            try {
+                val url = SchoolConfig.ZF_SSO_URL.toHttpUrl().newBuilder()
+                    .addQueryParameter("ticket", ticket)
+                    .build()
+                val getTicket = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ua)
+                    .header("Accept", ACCEPT_HTML)
+                    .get()
+                    .build()
+                val landed = executeAndFollow(client, getTicket, ua = ua)
+                if (landed.code in 200..299 && ZfAuthParser.isAuthenticatedLanding(landed.finalUrl, landed.body)) {
+                    return@withLock if (commitIfCurrent(jar, opGen)) {
+                        ZfLoginOutcome.Success
+                    } else {
+                        ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
                     }
-                    is PrepOutcome.Ready -> prep.pending
                 }
+                jar.clear()
+                ZfLoginOutcome.Error("教务系统未接受统一认证票据（HTTP ${landed.code}），请重新登录统一认证后再试。")
+            } catch (e: IOException) {
+                clearPendingIfSame(opGen)
+                jar.clear()
+                ZfLoginOutcome.Error("连接正方教务失败（${e.message ?: "网络异常"}），请检查网络后重试。")
             }
-
-            val encryptedPassword = runCatching {
-                Crypto.encryptZfPassword(password, session.modulus, session.exponent)
-            }.getOrElse {
-                pendingLogin = null
-                cookieJar.clear()
-                return@withContext ZfLoginOutcome.Error("密码加密异常，请重试。")
-            }
-
-            // 复刻线上 login.js yhdl() 登录前清理旧会话（非阻塞容错）
-            runCatching {
-                probeHttp.newCall(
-                    Request.Builder()
-                        .url("${SchoolConfig.ZF_BASE}/xtgl/login_logoutAccount.html")
-                        .header("User-Agent", ua)
-                        .header("Referer", SchoolConfig.ZF_LOGIN_URL)
-                        .header("Origin", ZF_ORIGIN)
-                        .header("X-Requested-With", "XMLHttpRequest")
-                        .post(FormBody.Builder().add("csrfTokenLogout", "").build())
-                        .build(),
-                ).execute().close()
-            }
-
-            val formBuilder = FormBody.Builder()
-                .add("csrftoken", session.csrf)
-                .add("language", "zh_CN")
-                .add("ydType", "")
-                .add("yhm", account)
-                .add("mm", encryptedPassword)
-                .add("mm", encryptedPassword)
-            if (trimmedCode.isNotEmpty()) {
-                formBuilder.add("yzm", trimmedCode)
-            }
-
-            val postReq = Request.Builder()
-                .url("${SchoolConfig.ZF_LOGIN_URL}?time=${System.currentTimeMillis()}")
-                .header("User-Agent", ua)
-                .header("Referer", SchoolConfig.ZF_LOGIN_URL)
-                .header("Origin", ZF_ORIGIN)
-                .header("Accept", ACCEPT_HTML)
-                .post(formBuilder.build())
-                .build()
-
-            val landed = executeAndFollow(postReq, ua = ua)
-            if (landed.code in 200..299 && ZfAuthParser.isAuthenticatedLanding(landed.finalUrl, landed.body)) {
-                pendingLogin = null
-                return@withContext ZfLoginOutcome.Success
-            }
-
-            val hint = ZfAuthParser.extractErrorHint(landed.body)
-            val pageNeedsCaptcha = ZfAuthParser.requiresCaptchaOnPage(landed.body) ||
-                ZfAuthParser.looksLikeCaptchaError(hint)
-
-            if (pageNeedsCaptcha) {
-                val freshCsrf = ZfAuthParser.extractCsrfToken(landed.body) ?: session.csrf
-                val freshKey = fetchPublicKey(ua) ?: ZfAuthParser.PublicKeyPayload(session.modulus, session.exponent)
-                pendingLogin = PendingLogin(freshCsrf, freshKey.modulus, freshKey.exponent)
-                val img = downloadKaptcha(ua)
-                if (img != null && img.isNotEmpty()) {
-                    return@withContext ZfLoginOutcome.CaptchaRequired(
-                        message = hint?.takeIf { it.isNotBlank() } ?: "请输入正方教务图形验证码",
-                        captchaBytes = img,
-                    )
-                }
-            }
-
-            pendingLogin = null
-            cookieJar.clear()
-            when {
-                ZfAuthParser.looksLikeCredentialError(hint) ->
-                    ZfLoginOutcome.BadCredentials(hint ?: "教务学号或密码错误，请核对后再试")
-
-                !hint.isNullOrBlank() ->
-                    ZfLoginOutcome.Error("教务提示：$hint")
-
-                else ->
-                    ZfLoginOutcome.Error("正方教务直登未完成（HTTP ${landed.code}），请稍后重试。")
-            }
-        } catch (e: IOException) {
-            pendingLogin = null
-            cookieJar.clear()
-            ZfLoginOutcome.Error("连接正方教务失败（${e.message ?: "网络异常"}），请检查网络后重试。")
         }
     }
 
@@ -179,8 +326,11 @@ class ZfAuthClient @Inject constructor(
         data class Failed(val reason: String) : PrepOutcome
     }
 
-    private fun prepareSession(ua: String): PrepOutcome {
+    private fun prepareSession(ua: String, jar: MemoryCookieJar): PrepOutcome {
+        val client = clientFor(jar)
+        val opGen = generation
         val step1 = executeAndFollow(
+            client,
             Request.Builder()
                 .url(SchoolConfig.ZF_LOGIN_URL)
                 .header("User-Agent", ua)
@@ -194,11 +344,11 @@ class ZfAuthClient @Inject constructor(
         }
         val csrf = ZfAuthParser.extractCsrfToken(step1.body)
             ?: return PrepOutcome.Failed("未能在教务登录页读取安全令牌，请稍后重试。")
-        val key = fetchPublicKey(ua)
+        val key = fetchPublicKey(ua, client)
             ?: return PrepOutcome.Failed("未能读取教务加密公钥，请稍后重试。")
-        val pending = PendingLogin(csrf, key.modulus, key.exponent)
+        val pending = PendingLogin(csrf, key.modulus, key.exponent, jar, opGen)
         if (ZfAuthParser.requiresCaptchaOnPage(step1.body)) {
-            val img = downloadKaptcha(ua)
+            val img = downloadKaptcha(ua, client)
             if (img != null && img.isNotEmpty()) {
                 return PrepOutcome.NeedsCaptcha(pending, img)
             }
@@ -206,9 +356,9 @@ class ZfAuthClient @Inject constructor(
         return PrepOutcome.Ready(pending)
     }
 
-    private fun fetchPublicKey(ua: String): ZfAuthParser.PublicKeyPayload? {
+    private fun fetchPublicKey(ua: String, client: OkHttpClient): ZfAuthParser.PublicKeyPayload? {
         val pkUrl = "${SchoolConfig.ZF_BASE}${SchoolConfig.ZF_PUBLIC_KEY_PATH}?time=${System.currentTimeMillis()}"
-        val pkJson = probeHttp.newCall(
+        val pkJson = client.newCall(
             Request.Builder()
                 .url(pkUrl)
                 .header("User-Agent", ua)
@@ -220,8 +370,8 @@ class ZfAuthClient @Inject constructor(
         return ZfAuthParser.parsePublicKey(pkJson)
     }
 
-    private fun downloadKaptcha(ua: String): ByteArray? = runCatching {
-        probeHttp.newCall(
+    private fun downloadKaptcha(ua: String, client: OkHttpClient): ByteArray? = runCatching {
+        client.newCall(
             Request.Builder()
                 .url("${SchoolConfig.ZF_BASE}/kaptcha?time=${System.currentTimeMillis()}")
                 .header("User-Agent", ua)
@@ -243,14 +393,14 @@ class ZfAuthClient @Inject constructor(
     /**
      * 逐跳跟随 3xx 重定向，完整兼容正方 V9 `POST login -> 302 login_slogin(发新JSESSIONID) -> 302 index_initMenu -> 200` 两阶段跳转。
      */
-    private fun executeAndFollow(initial: Request, ua: String, maxHops: Int = 6): FollowResult {
+    private fun executeAndFollow(client: OkHttpClient, initial: Request, ua: String, maxHops: Int = 6): FollowResult {
         var req = initial
         var code = 0
         var finalUrl = initial.url.toString()
         var body = ""
         for (hop in 0..maxHops) {
             var nextLocation: String? = null
-            probeHttp.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 code = resp.code
                 finalUrl = resp.request.url.toString()
                 nextLocation = resp.header("Location")

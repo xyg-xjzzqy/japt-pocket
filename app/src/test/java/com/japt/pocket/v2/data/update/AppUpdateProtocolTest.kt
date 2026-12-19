@@ -120,4 +120,19 @@ class AppUpdateProtocolTest {
         assertEquals("2.0 KB", AppUpdateProtocol.formatByteSize(2048L))
         assertEquals("6.50 MB", AppUpdateProtocol.formatByteSize(6_815_744L))
     }
+
+    @Test
+    fun parseGithubRelease_acceptsOnlyWellFormedSha256Digest() {
+        val digest = "A".repeat(64)
+        fun payload(value: String) = """
+            {"tag_name":"v2.3.0","assets":[{"name":"app-arm64-release.apk",
+            "browser_download_url":"https://example.com/app.apk","size":100,"digest":"$value"}]}
+        """.trimIndent()
+
+        val valid = AppUpdateProtocol.parseGithubRelease(payload("sha256:$digest"), "2.0.0", json).getOrThrow()
+        assertEquals(digest.lowercase(), valid.release.apkSha256)
+        assertNull(AppUpdateProtocol.parseGithubRelease(payload("md5:$digest"), "2.0.0", json).getOrThrow().release.apkSha256)
+        assertNull(AppUpdateProtocol.parseGithubRelease(payload("sha256:abc"), "2.0.0", json).getOrThrow().release.apkSha256)
+        assertNull(AppUpdateProtocol.parseGithubRelease(payload(""), "2.0.0", json).getOrThrow().release.apkSha256)
+    }
 }

@@ -197,7 +197,7 @@ fun MeScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "输入一次学号密码，即可同时登录统一认证与教务系统。",
+                        "输入一次统一认证学号密码，即可同时登录门户，并用统一认证票据免密连接教务系统。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

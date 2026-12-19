@@ -176,7 +176,7 @@ class CasLoginViewModel @Inject constructor(
                             it.copy(
                                 submitting = false,
                                 casConnectedPartial = true,
-                                zfFollowUpMessage = "统一认证已成功连接；正方教务返回「${zf.message}」，可能两套系统密码不同。可直接进入首页，或点下方单独登录教务。",
+                                zfFollowUpMessage = "统一认证已成功连接；教务免密连接返回「${zf.message}」。可直接进入首页，或到教务登录页重新尝试免密连接。",
                             )
                         }
                     }
@@ -185,7 +185,7 @@ class CasLoginViewModel @Inject constructor(
                             it.copy(
                                 submitting = false,
                                 casConnectedPartial = true,
-                                zfFollowUpMessage = "统一认证已成功连接；正方教务当前要求输入图形验证码，请点击下方进入教务登录页输入验证码。",
+                                zfFollowUpMessage = "统一认证已成功连接；教务免密连接需要额外验证，请到教务登录页重新尝试。",
                             )
                         }
                     }
@@ -340,7 +340,7 @@ fun CasLoginScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "输入学号和密码即可登录校园门户与教务系统，账号密码仅保存在本机。",
+                    "输入学号和密码登录统一身份认证；开启联动后，将用统一认证票据免密连接教务，无需另输教务密码。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -460,9 +460,9 @@ fun CasLoginScreen(
                         )
                         Text(
                             if (viewModel.zfAlreadyConnected) {
-                                "教务已登录，开启后将顺便刷新"
+                                "教务已连接，开启后将重新获取教务票据并刷新会话"
                             } else {
-                                "用同一学号密码同步课表、成绩和空教室"
+                                "通过统一认证票据免密连接，同步课表、成绩和空教室"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

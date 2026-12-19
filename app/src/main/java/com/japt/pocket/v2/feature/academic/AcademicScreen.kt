@@ -74,6 +74,7 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.zf.ZfAcademicStatusSnapshot
 import com.japt.pocket.v2.data.zf.ZfCalendarInfo
 import com.japt.pocket.v2.data.zf.ZfEnrolledCourse
+import com.japt.pocket.v2.data.zf.ZfEnrolledCoursesSnapshot
 import com.japt.pocket.v2.data.zf.ZfStudentProfile
 import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -99,6 +100,8 @@ data class AcademicUiState(
     val calendar: ZfCalendarInfo? = null,
     val profile: ZfStudentProfile? = null,
     val enrolledCourses: List<ZfEnrolledCourse> = emptyList(),
+    /** null=尚未成功同步过选课名单；非 null 且 courses 为空=教务明确返回的真实空课表。 */
+    val enrolledSnapshot: ZfEnrolledCoursesSnapshot? = null,
     val status: ZfAcademicStatusSnapshot? = null,
     val updatedAtMillis: Long = 0L,
     val loading: Boolean = false,
@@ -109,7 +112,7 @@ data class AcademicUiState(
         get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
 
     val hasAnyCachedData: Boolean
-        get() = calendar != null || profile != null || enrolledCourses.isNotEmpty() || status != null
+        get() = calendar != null || profile != null || enrolledSnapshot != null || enrolledCourses.isNotEmpty() || status != null
 }
 
 private data class AcademicLoadStatus(
@@ -154,6 +157,7 @@ class AcademicViewModel @Inject constructor(
             calendar = bundle.cal?.value,
             profile = bundle.prof?.value,
             enrolledCourses = bundle.enrolled?.value?.courses.orEmpty(),
+            enrolledSnapshot = bundle.enrolled?.value,
             status = bundle.status?.value,
             updatedAtMillis = latestAt,
             loading = st.loading,
@@ -177,13 +181,13 @@ class AcademicViewModel @Inject constructor(
             ) { kinds, ver -> (AuthKind.ZF in kinds) to ver }
                 .distinctUntilChanged()
                 .collect { (connected, ver) ->
-                    val shouldSync = connected && ver != lastSyncedVersion
-                    val isInitial = lastSyncedVersion == Long.MIN_VALUE
-                    lastSyncedVersion = ver
                     if (connected && loadStatus.value.requiresZfLogin) {
                         loadStatus.update { it.copy(requiresZfLogin = false, error = null) }
                     }
-                    if (shouldSync) {
+                    // 只在已连接且会话版本变化时同步；未连接时不要把版本“消费”掉，避免重新登录后不自动刷新。
+                    if (connected && ver != lastSyncedVersion) {
+                        val isInitial = lastSyncedVersion == Long.MIN_VALUE
+                        lastSyncedVersion = ver
                         if (isInitial) delay(220L)
                         refresh()
                     }
@@ -411,10 +415,15 @@ private fun EnrolledCoursesTab(
             item(key = "enr_skel") { SkeletonListItems(count = 5) }
         } else if (state.enrolledCourses.isEmpty()) {
             item(key = "enr_empty") {
+                val syncedEmpty = state.enrolledSnapshot != null
                 EmptyStateCard(
                     icon = AppIcons.MenuBook,
-                    title = "暂无本学期选课记录",
-                    message = "下拉刷新或点击下方按钮同步已选课程与学分。",
+                    title = if (syncedEmpty) "暂无本学期选课记录" else "尚未同步选课名单",
+                    message = if (syncedEmpty) {
+                        "教务已明确返回空课表；可下拉刷新重试或稍后再查看。"
+                    } else {
+                        "当前没有可用的选课缓存，下拉刷新或点击下方按钮同步已选课程与学分。"
+                    },
                     actionLabel = "同步选课",
                     onAction = onRefresh,
                 )

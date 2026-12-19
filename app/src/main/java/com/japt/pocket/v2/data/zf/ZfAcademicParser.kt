@@ -6,6 +6,8 @@ import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -25,9 +27,9 @@ data class ZfCalendarInfo(
         get() {
             val year = xnm.toIntOrNull()
             val yearText = if (year != null) "$year-${year + 1}" else xnm
-            val qText = when (xqm) {
-                "3", "1" -> "第1学期"
-                "12", "2" -> "第2学期"
+            val qText = when (ZfGradeParser.normalizeXqm(xqm)) {
+                "3" -> "第1学期"
+                "12" -> "第2学期"
                 "16" -> "第3学期"
                 else -> ""
             }
@@ -180,8 +182,10 @@ object ZfAcademicParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun parseSelectedTermFromHtml(html: String): Pair<String, String>? {
-        val xnm = extractSelectedOption(html, "xnm")?.takeIf { it.length == 4 && it.all(Char::isDigit) }
-        val xqm = extractSelectedOption(html, "xqm")?.takeIf { it in setOf("3", "12", "16") }
+        val xnm = extractSelectedOption(html, "xnm")
+            ?.trim()?.substringBefore('-')
+            ?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+        val xqm = extractSelectedOption(html, "xqm")?.let(ZfGradeParser::normalizeXqm)
         return if (xnm != null && xqm != null) xnm to xqm else null
     }
 
@@ -213,8 +217,10 @@ object ZfAcademicParser {
         val inferredXnm = xnm.ifBlank {
             if (startDate.monthValue >= 8) startDate.year.toString() else (startDate.year - 1).toString()
         }
-        val inferredXqm = xqm.ifBlank {
+        val inferredXqm = ZfGradeParser.normalizeXqm(xqm) ?: if (xqm.isBlank()) {
             if (startDate.monthValue in 2..7) "12" else "3"
+        } else {
+            xqm.trim()
         }
         return ZfCalendarInfo(
             xnm = inferredXnm,
@@ -291,11 +297,49 @@ object ZfAcademicParser {
         return ZfRoomFilterOptions(campuses = campuses, buildings = buildings)
     }
 
-    /** 解析正方 `N255010` 选课名单查询 JSON（`/xkcx/xkmdcx_cxXkmdcxIndex.html?doType=query`）。 */
-    fun parseEnrolledCoursesJson(raw: String): List<ZfEnrolledCourse> {
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
-        val rows = JsonTree.pickRows(root) { it.hasAny("kcmc", "KCMC") }
-        return rows.mapNotNull { obj ->
+    private val ENROLLED_KEYS = arrayOf("kcmc", "KCMC")
+    private val EVAL_KEYS = arrayOf("kcmc", "jxb_id", "pjzt", "kcmc_name")
+    private val WARNING_KEYS = arrayOf("yjlxmc", "yjyy", "yjnr", "tjsj", "xnm", "yjyy")
+
+    private fun checkedRoot(raw: String, label: String): ZfRowsResult<Pair<JsonElement, Boolean>> {
+        if (raw.isBlank()) return ZfRowsResult.Failure("$label 接口返回空响应，可能登录已失效，请重新登录后重试。")
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+            ?: return ZfRowsResult.Failure("$label 数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
+        if (root !is JsonObject && root !is JsonArray) {
+            return ZfRowsResult.Failure("$label 返回了空数据或格式异常，可能登录已失效，请重新登录后重试。")
+        }
+        val explicit = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.totalIsZero(root)
+        if (!explicit) return ZfRowsResult.Failure("$label 响应中未找到数据列表，可能登录已失效或接口变更。")
+        ZfResponseChecks.businessFailure(root, hasRows = false)?.let { return ZfRowsResult.Failure(it) }
+        return ZfRowsResult.Data(root to explicit)
+    }
+
+    /** 提取数据数组里的行对象；用于区分“显式空数组”与“有行但字段完全不认识”。 */
+    private fun collectRowObjects(node: JsonElement): List<JsonObject> = when (node) {
+        is JsonArray -> node.filterIsInstance<JsonObject>()
+        is JsonObject -> node.flatMap { (key, value) ->
+            when {
+                key in setOf("rows", "items", "data", "list", "records", "datas") && value is JsonArray ->
+                    value.filterIsInstance<JsonObject>()
+                value is JsonObject || value is JsonArray -> collectRowObjects(value)
+                else -> emptyList()
+            }
+        }
+        else -> emptyList()
+    }
+
+    /** 严格解析选课名单：空体/非 JSON/业务失败/缺行容器/行字段异常 → Failure；显式空数组才是真实空课表。 */
+    fun parseEnrolledCoursesChecked(raw: String): ZfRowsResult<List<ZfEnrolledCourse>> {
+        val root = when (val checked = checkedRoot(raw, "选课名单")) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value.first
+        }
+        val rowObjects = collectRowObjects(root)
+        val rows = JsonTree.pickRows(root) { it.hasAny(*ENROLLED_KEYS) }
+        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
+            return ZfRowsResult.Failure("选课名单数据格式异常（未识别到课程字段），已保留原有数据，请稍后重试。")
+        }
+        val parsed = rows.mapNotNull { obj ->
             val name = obj.textOf("kcmc", "KCMC")?.trim().orEmpty()
             if (name.isBlank()) return@mapNotNull null
             val teacherRaw = obj.textOf("jsxx", "jsxm", "JSXM").orEmpty()
@@ -317,30 +361,78 @@ object ZfAcademicParser {
                 isRetake = obj.textOf("cxbj").orEmpty().let { it == "是" || it == "1" },
             )
         }.distinctBy { "${it.courseCode}|${it.courseName}|${it.className}" }
+        if (rows.isNotEmpty() && parsed.isEmpty()) {
+            return ZfRowsResult.Failure("选课名单数据格式异常（课程名称为空），已保留原有数据，请稍后重试。")
+        }
+        return ZfRowsResult.Data(parsed, explicitRows = true)
     }
 
-    /** 解析 `N401605` 评教列表 JSON，返回待评教/可评教条目数。 */
-    fun parseEvalPendingCount(raw: String): Int {
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return 0
-        val rows = JsonTree.pickRows(root) { it.hasAny("kcmc", "jxb_id", "pjzt") }
-        return rows.count { row ->
+    /** 保持 ZfClient 调用签名；解析失败抛 AppError.Parse，绝不把失败响应当作“无选课/空课表”。 */
+    fun parseEnrolledCoursesJson(raw: String): List<ZfEnrolledCourse> =
+        when (val result = parseEnrolledCoursesChecked(raw)) {
+            is ZfRowsResult.Data -> result.value
+            is ZfRowsResult.Failure -> throw com.japt.pocket.v2.core.error.AppError.Parse(result.message)
+        }
+
+    /** 严格解析评教任务：显式 rows=[] → Data(0)；空体/非 JSON/业务失败/字段异常 → Failure。 */
+    fun parseEvalPendingChecked(raw: String): ZfRowsResult<Int> {
+        val root = when (val checked = checkedRoot(raw, "评教任务")) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value.first
+        }
+        val rowObjects = collectRowObjects(root)
+        val rows = JsonTree.pickRows(root) { it.hasAny(*EVAL_KEYS) }
+        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
+            return ZfRowsResult.Failure("评教任务数据格式异常（未识别到评教字段），暂无法确认待评教数量，请稍后重试。")
+        }
+        val count = rows.count { row ->
             val st = row.textOf("tjzt", "pjzt", "zt").orEmpty()
             !st.contains("已评") && !st.contains("已提交") && st != "1"
         }
+        return ZfRowsResult.Data(count, explicitRows = true)
     }
 
-    /** 解析 `N105505` 学业预警 JSON，返回预警条目摘要列表。 */
-    fun parseAcademicWarnings(raw: String): List<String> {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank() || trimmed == "null") return emptyList()
-        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() ?: return emptyList()
-        val rows = JsonTree.pickRows(root) { it.hasAny("yjlxmc", "yjyy", "yjnr", "tjsj", "xnm") }
-        return rows.mapNotNull { row ->
+    /** 保持 ZfClient 调用签名；解析失败抛 AppError.Parse，避免把失败响应当作“无待评教”。 */
+    fun parseEvalPendingCount(raw: String): Int =
+        when (val result = parseEvalPendingChecked(raw)) {
+            is ZfRowsResult.Data -> result.value
+            is ZfRowsResult.Failure -> throw com.japt.pocket.v2.core.error.AppError.Parse(result.message)
+        }
+
+    /** 严格解析学业预警：显式空 rows → Data(empty)；行字段异常/业务失败 → Failure。 */
+    fun parseAcademicWarningsChecked(raw: String): ZfRowsResult<List<String>> {
+        val root = when (val checked = checkedRoot(raw, "学业预警")) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value.first
+        }
+        val rowObjects = collectRowObjects(root)
+        val rows = JsonTree.pickRows(root) { it.hasAny(*WARNING_KEYS) }
+        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
+            return ZfRowsResult.Failure("学业预警数据格式异常（未识别到预警字段），暂无法确认预警状态，请稍后重试。")
+        }
+        val parsed = rows.mapNotNull { row ->
             listOf(
                 row.textOf("yjlxmc", "yjmc"),
                 row.textOf("yjyy", "yjnr", "bz"),
                 row.textOf("xnmc", "xnm"),
             ).filterNotNull().filter { it.isNotBlank() }.joinToString(" · ").takeIf { it.isNotBlank() }
+        }
+        if (rows.isNotEmpty() && parsed.isEmpty()) {
+            return ZfRowsResult.Failure("学业预警数据格式异常（预警内容为空），暂无法确认预警状态，请稍后重试。")
+        }
+        return ZfRowsResult.Data(parsed, explicitRows = true)
+    }
+
+    /**
+     * 解析 `N105505` 学业预警 JSON。接口在“无预警”时真实返回空体或字面量 null，这是合法空集合；
+     * 其它空响应/非 JSON/业务失败/字段异常则抛出 AppError.Parse，由上层保留旧缓存并显示错误。
+     */
+    fun parseAcademicWarnings(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank() || trimmed == "null") return emptyList()
+        return when (val result = parseAcademicWarningsChecked(trimmed)) {
+            is ZfRowsResult.Data -> result.value
+            is ZfRowsResult.Failure -> throw com.japt.pocket.v2.core.error.AppError.Parse(result.message)
         }
     }
 

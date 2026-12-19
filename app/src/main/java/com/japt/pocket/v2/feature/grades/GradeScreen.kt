@@ -82,16 +82,22 @@ import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.zf.GradeScale
 import com.japt.pocket.v2.data.zf.GradeSnapshot
 import com.japt.pocket.v2.data.zf.GradeStats
+import com.japt.pocket.v2.data.zf.GradeCacheCommitter
 import com.japt.pocket.v2.data.zf.ZfClient
 import com.japt.pocket.v2.data.zf.ZfGrade
 import com.japt.pocket.v2.data.zf.ZfGradeParser
+import com.japt.pocket.v2.data.zf.ZfGradeSyncPolicy
+import com.japt.pocket.v2.data.zf.ZfRowsResult
 import com.japt.pocket.v2.data.zf.ZfSemesterOption
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,6 +105,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -136,19 +144,57 @@ class GradeViewModel @Inject constructor(
 
     private var syncJob: Job? = null
     private var lastSyncedZfVersion: Long = Long.MIN_VALUE
+    /** 每次用户切换/发起新同步都递增；旧任务在提交缓存与更新界面前都要校验，避免旧响应覆盖新选择。 */
+    private var runGeneration: Long = 0L
+    private var userSelectedOnce: Boolean = false
+    /** 正在事务式提交缓存（含可能的中途回滚）；此时缓存观察者看到的中间态不能直接套到界面。 */
+    @Volatile
+    private var activeCommits: Int = 0
+    private val commitMutex = Mutex()
+    private val committer = GradeCacheCommitter(
+        read = { key ->
+            cacheStore.get(key, GradeSnapshot.serializer())?.let {
+                GradeCacheCommitter.CachedGradeSnapshot(it.value, it.updatedAtMillis)
+            }
+        },
+        write = { key, snap, now -> cacheStore.put(key, AuthKind.ZF, snap, GradeSnapshot.serializer(), now) },
+        remove = { key -> cacheStore.clearKey(key) },
+    )
 
     init {
         // 1. 持续监听本地加密缓存（同步完成后立刻反映到界面）
         viewModelScope.launch {
             cacheStore.observe(KEY_LATEST, GradeSnapshot.serializer()).collect { latest ->
-                if (latest == null) return@collect
+                if (activeCommits > 0) return@collect
+                if (latest == null) {
+                    // 缓存被清空：退出登录或切换账号。仅靠数据库清空还不够——同一个 ViewModel 可能继续存活，
+                    // 必须丢弃内存中的旧账号成绩，等新会话重新同步（在途任务由会话状态变化负责取消失效）。
+                    runGeneration++
+                    userSelectedOnce = false
+                    _state.update { cur ->
+                        cur.copy(
+                            semesters = ZfGradeParser.fallbackSemesters(),
+                            selected = ZfSemesterOption.ALL,
+                            grades = emptyList(),
+                            stats = GradeStats(),
+                            updatedAtMillis = 0L,
+                            loading = false,
+                            syncHint = null,
+                            error = null,
+                            requiresZfLogin = false,
+                        )
+                    }
+                    return@collect
+                }
                 val snap = latest.value
                 val opt = ZfSemesterOption(snap.xnm, snap.xqm)
                 _state.update { cur ->
                     val fromGrades = ZfGradeParser.extractSemestersFromGrades(snap.grades)
                     val mergedSemesters = mergeSemesters(listOf(opt) + fromGrades, cur.semesters)
-                    val shouldApply = cur.grades.isEmpty() ||
-                        (cur.selected.key == opt.key && latest.updatedAtMillis >= cur.updatedAtMillis)
+                    // 只有当前选中的就是该快照，或冷启动尚未进行任何用户选择/同步时，才允许把 KEY_LATEST 套到界面，
+                    // 避免后台写入的另一学期快照把用户正在查看的学期顶掉。
+                    val shouldApply = (cur.selected.key == opt.key && latest.updatedAtMillis >= cur.updatedAtMillis) ||
+                        (!userSelectedOnce && cur.selected.isAll && cur.grades.isEmpty())
                     if (shouldApply) {
                         cur.copy(
                             semesters = mergedSemesters,
@@ -180,6 +226,13 @@ class GradeViewModel @Inject constructor(
                         error = if (connected && it.requiresZfLogin) null else it.error,
                     )
                 }
+                if (!connected) {
+                    // 教务会话已断开/切换身份：旧账号的在途同步不得继续写缓存或回填界面。
+                    runGeneration++
+                    syncJob?.cancel()
+                    syncJob = null
+                    return@collect
+                }
                 if (connected && version != lastSyncedZfVersion) {
                     val isInitial = lastSyncedZfVersion == Long.MIN_VALUE
                     lastSyncedZfVersion = version
@@ -192,10 +245,13 @@ class GradeViewModel @Inject constructor(
 
     fun selectSemester(option: ZfSemesterOption) {
         if (_state.value.selected == option) return
+        userSelectedOnce = true
+        runGeneration++
         syncJob?.cancel()
         _state.update { it.copy(selected = option, loading = false, syncHint = null, error = null, requiresZfLogin = false) }
         viewModelScope.launch {
             loadCachedFor(option)
+            if (_state.value.selected != option) return@launch
             if (authSession.isConnected(AuthKind.ZF)) {
                 if (option.isAll) autoCrawlGrades() else refreshSelected(option)
             }
@@ -228,9 +284,11 @@ class GradeViewModel @Inject constructor(
      */
     private fun autoCrawlGrades() {
         if (syncJob?.isActive == true) return
+        val generation = ++runGeneration
         syncJob = viewModelScope.launch {
+            if (generation != runGeneration) return@launch
             _state.update {
-                it.copy(
+                if (generation != runGeneration) it else it.copy(
                     loading = true,
                     syncHint = "正在从正方教务自动同步成绩…",
                     error = null,
@@ -239,22 +297,33 @@ class GradeViewModel @Inject constructor(
             }
             try {
                 val html = zfClient.fetchGradePageHtml()
+                ensureActive()
+                if (generation != runGeneration) return@launch
                 val discovered = withContext(Dispatchers.Default) {
                     html?.let { ZfGradeParser.parseSemesters(it) }.orEmpty()
                 }
                 if (discovered.isNotEmpty()) {
                     _state.update { cur ->
-                        cur.copy(semesters = mergeSemesters(discovered, cur.semesters))
+                        if (generation != runGeneration) cur
+                        else cur.copy(semesters = mergeSemesters(discovered, cur.semesters))
                     }
                 }
 
                 // 优先直接爬取全部学期（一次拿全，省去学生猜学期）
                 val allRaw = zfClient.fetchGrades("", "")
-                val allGrades = withContext(Dispatchers.Default) { ZfGradeParser.parse(allRaw) }
-                val now = System.currentTimeMillis()
+                ensureActive()
+                if (generation != runGeneration) return@launch
+                val allGrades = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(allRaw) }) {
+                    is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
+                    is ZfRowsResult.Data -> outcome.value
+                }
 
                 if (allGrades.isNotEmpty()) {
-                    cacheAllAndSplitSemesters(allGrades, now)
+                    val now = System.currentTimeMillis()
+                    ensureActive()
+                    commitInOrder(ZfGradeSyncPolicy.planAllCaches(allGrades, now), now, generation)
+                        .getOrElse { throw it }
+                    if (generation != runGeneration) return@launch
                     val fromGrades = ZfGradeParser.extractSemestersFromGrades(allGrades)
                     val merged = mergeSemesters(fromGrades + discovered, _state.value.semesters)
                     val currentSelected = _state.value.selected
@@ -266,9 +335,10 @@ class GradeViewModel @Inject constructor(
                     val targetOption = if (displayedGrades.isNotEmpty()) currentSelected else ZfSemesterOption.ALL
                     val finalGrades = if (targetOption.isAll) allGrades else displayedGrades
                     _state.update {
-                        it.copy(
+                        if (generation != runGeneration) it else it.copy(
                             loading = false,
                             syncHint = null,
+                            error = null,
                             semesters = merged,
                             selected = targetOption,
                             grades = finalGrades,
@@ -286,9 +356,15 @@ class GradeViewModel @Inject constructor(
                 var hitOption: ZfSemesterOption? = null
                 var hitGrades: List<ZfGrade> = emptyList()
                 for (opt in concreteCandidates) {
-                    _state.update { it.copy(syncHint = "正在自动同步 ${opt.label} 成绩…") }
+                    ensureActive()
+                    if (generation != runGeneration) return@launch
+                    _state.update { if (generation != runGeneration) it else it.copy(syncHint = "正在自动同步 ${opt.label} 成绩…") }
                     val raw = zfClient.fetchGrades(opt.xnm, opt.xqm)
-                    val parsed = ZfGradeParser.parse(raw)
+                    ensureActive()
+                    val parsed = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(raw) }) {
+                        is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
+                        is ZfRowsResult.Data -> outcome.value
+                    }
                     if (parsed.isNotEmpty()) {
                         hitOption = opt
                         hitGrades = parsed
@@ -297,13 +373,16 @@ class GradeViewModel @Inject constructor(
                 }
 
                 if (hitOption != null) {
-                    val snap = GradeSnapshot(hitOption.xnm, hitOption.xqm, hitGrades)
-                    cacheStore.put(cacheKey(hitOption), AuthKind.ZF, snap, GradeSnapshot.serializer(), now)
-                    cacheStore.put(KEY_LATEST, AuthKind.ZF, snap, GradeSnapshot.serializer(), now)
+                    val now = System.currentTimeMillis()
+                    ensureActive()
+                    commitInOrder(ZfGradeSyncPolicy.planFallbackCache(hitOption, hitGrades), now, generation)
+                        .getOrElse { throw it }
+                    if (generation != runGeneration) return@launch
                     _state.update {
-                        it.copy(
+                        if (generation != runGeneration) it else it.copy(
                             loading = false,
                             syncHint = null,
+                            error = null,
                             selected = hitOption,
                             grades = hitGrades,
                             stats = ZfGradeParser.stats(hitGrades),
@@ -311,13 +390,13 @@ class GradeViewModel @Inject constructor(
                         )
                     }
                 } else {
+                    // 全部学期与候选学期都没有拿到任何成绩：保留旧缓存与旧界面，只提示，不把空响应当成“真实无数据”。
+                    if (generation != runGeneration) return@launch
                     _state.update {
-                        it.copy(
+                        if (generation != runGeneration) it else it.copy(
                             loading = false,
                             syncHint = null,
-                            grades = emptyList(),
-                            stats = GradeStats(),
-                            updatedAtMillis = now,
+                            error = "教务暂未返回成绩（可能尚未出分或接口未返回数据），已保留本地缓存。",
                         )
                     }
                 }
@@ -325,7 +404,7 @@ class GradeViewModel @Inject constructor(
                 throw e
             } catch (e: AppError.ReLoginRequired) {
                 _state.update {
-                    it.copy(
+                    if (generation != runGeneration) it else it.copy(
                         loading = false,
                         syncHint = null,
                         error = e.toUserMessage(),
@@ -334,7 +413,7 @@ class GradeViewModel @Inject constructor(
                 }
             } catch (e: Throwable) {
                 _state.update {
-                    it.copy(
+                    if (generation != runGeneration) it else it.copy(
                         loading = false,
                         syncHint = null,
                         error = e.toUserMessage(),
@@ -345,10 +424,13 @@ class GradeViewModel @Inject constructor(
     }
 
     private fun refreshSelected(target: ZfSemesterOption) {
+        userSelectedOnce = true
         syncJob?.cancel()
+        val generation = ++runGeneration
         syncJob = viewModelScope.launch {
+            if (generation != runGeneration || _state.value.selected != target) return@launch
             _state.update {
-                it.copy(
+                if (generation != runGeneration || it.selected != target) it else it.copy(
                     loading = true,
                     syncHint = "正在同步 ${target.label} 成绩…",
                     error = null,
@@ -357,20 +439,61 @@ class GradeViewModel @Inject constructor(
             }
             try {
                 val raw = zfClient.fetchGrades(target.xnm, target.xqm)
-                val parsed = ZfGradeParser.parse(raw)
-                val now = System.currentTimeMillis()
-                val snap = GradeSnapshot(target.xnm, target.xqm, parsed)
-                cacheStore.put(cacheKey(target), AuthKind.ZF, snap, GradeSnapshot.serializer(), now)
-                if (parsed.isNotEmpty()) {
-                    cacheStore.put(KEY_LATEST, AuthKind.ZF, snap, GradeSnapshot.serializer(), now)
+                ensureActive()
+                val parsed = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(raw) }) {
+                    is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
+                    is ZfRowsResult.Data -> outcome.value
                 }
+                ensureActive()
+                if (generation != runGeneration || _state.value.selected != target) return@launch
+                val now = System.currentTimeMillis()
+                if (parsed.isEmpty()) {
+                    // 已选学期的显式空列表：本地有旧成绩时不静默清空（防止网关/教务异常空成功造成数据丢失）；
+                    // 本地本来就没有该学期成绩时，仍按真实空结果展示。
+                    val knownGrades = if (_state.value.selected == target) {
+                        _state.value.grades
+                    } else {
+                        cacheStore.get(cacheKey(target), GradeSnapshot.serializer())?.value?.grades.orEmpty()
+                    }
+                    if (knownGrades.isEmpty()) {
+                        commitInOrder(ZfGradeSyncPolicy.planSelectedCaches(target, parsed), now, generation)
+                            .getOrElse { throw it }
+                    }
+                    if (generation != runGeneration || _state.value.selected != target) return@launch
+                    _state.update { cur ->
+                        if (generation != runGeneration || cur.selected != target) {
+                            cur.copy(loading = false, syncHint = null)
+                        } else if (knownGrades.isNotEmpty()) {
+                            cur.copy(
+                                loading = false,
+                                syncHint = null,
+                                error = "教务返回了空成绩列表，已保留本地缓存；如确认成绩已被清空，请稍后重试。",
+                            )
+                        } else {
+                            cur.copy(
+                                loading = false,
+                                syncHint = null,
+                                error = null,
+                                grades = emptyList(),
+                                stats = GradeStats(),
+                                updatedAtMillis = now,
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                // 只有拿到合法且完整的响应后才在提交锁内一次性写入缓存；失败/取消不会走到这里。
+                commitInOrder(ZfGradeSyncPolicy.planSelectedCaches(target, parsed), now, generation)
+                    .getOrElse { throw it }
+                if (generation != runGeneration || _state.value.selected != target) return@launch
                 _state.update { cur ->
-                    if (cur.selected != target) {
+                    if (generation != runGeneration || cur.selected != target) {
                         cur.copy(loading = false, syncHint = null)
                     } else {
                         cur.copy(
                             loading = false,
                             syncHint = null,
+                            error = null,
                             grades = parsed,
                             stats = ZfGradeParser.stats(parsed),
                             updatedAtMillis = now,
@@ -381,7 +504,7 @@ class GradeViewModel @Inject constructor(
                 throw e
             } catch (e: AppError.ReLoginRequired) {
                 _state.update { cur ->
-                    if (cur.selected != target) {
+                    if (generation != runGeneration || cur.selected != target) {
                         cur
                     } else {
                         cur.copy(
@@ -394,7 +517,7 @@ class GradeViewModel @Inject constructor(
                 }
             } catch (e: Throwable) {
                 _state.update { cur ->
-                    if (cur.selected != target) {
+                    if (generation != runGeneration || cur.selected != target) {
                         cur
                     } else {
                         cur.copy(
@@ -408,40 +531,46 @@ class GradeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun cacheAllAndSplitSemesters(allGrades: List<ZfGrade>, now: Long) {
-        val allSnap = GradeSnapshot("", "", allGrades)
-        cacheStore.put(cacheKey(ZfSemesterOption.ALL), AuthKind.ZF, allSnap, GradeSnapshot.serializer(), now)
-        cacheStore.put(KEY_LATEST, AuthKind.ZF, allSnap, GradeSnapshot.serializer(), now)
-        val grouped = allGrades.groupBy { g ->
-            val y = g.xnm.trim()
-            val q = ZfGradeParser.normalizeXqm(g.xqm).orEmpty()
-            if (y.toIntOrNull() != null && q.isNotBlank()) ZfSemesterOption(y, q) else null
-        }
-        grouped.forEach { (opt, rows) ->
-            if (opt != null && rows.isNotEmpty()) {
-                cacheStore.put(
-                    cacheKey(opt),
-                    AuthKind.ZF,
-                    GradeSnapshot(opt.xnm, opt.xqm, rows),
-                    GradeSnapshot.serializer(),
-                    now,
-                )
+    /**
+     * 串行化的缓存提交段：先校验代次，再在 NonCancellable + Mutex 中整批写入（失败由 committer 回滚）。
+     * 取消若发生在网络/解析阶段会直接抛出，不会进入这里；一旦进入提交段则要么完整写入，要么回滚旧快照。
+     */
+    private suspend fun commitInOrder(
+        plan: List<Pair<String, GradeSnapshot>>,
+        now: Long,
+        generation: Long,
+    ): Result<Unit> {
+        if (generation != runGeneration) return Result.failure(CancellationException("成绩同步已被新的请求取代"))
+        activeCommits += 1
+        try {
+            return withContext(NonCancellable) {
+                commitMutex.withLock {
+                    if (generation != runGeneration) {
+                        Result.failure(CancellationException("成绩同步已被新的请求取代"))
+                    } else {
+                        committer.commit(plan, now, stillValid = { generation == runGeneration })
+                    }
+                }
             }
+        } finally {
+            activeCommits = (activeCommits - 1).coerceAtLeast(0)
         }
     }
 
     private suspend fun loadCachedFor(option: ZfSemesterOption) {
-        val snap = cacheStore.get(cacheKey(option), GradeSnapshot.serializer())
+        currentCoroutineContext().ensureActive()
+        val snap = runCatching { cacheStore.get(cacheKey(option), GradeSnapshot.serializer()) }.getOrNull()
+        if (_state.value.selected != option) return
         if (snap != null) {
             _state.update {
-                it.copy(
+                if (it.selected != option) it else it.copy(
                     grades = snap.value.grades,
                     stats = ZfGradeParser.stats(snap.value.grades),
                     updatedAtMillis = snap.updatedAtMillis,
                 )
             }
         } else {
-            _state.update { it.copy(grades = emptyList(), stats = GradeStats(), updatedAtMillis = 0L) }
+            _state.update { if (it.selected != option) it else it.copy(grades = emptyList(), stats = GradeStats(), updatedAtMillis = 0L) }
         }
     }
 
@@ -450,6 +579,7 @@ class GradeViewModel @Inject constructor(
         fallback: List<ZfSemesterOption>,
     ): List<ZfSemesterOption> {
         val concrete = (primary + fallback)
+            .map { ZfGradeSyncPolicy.canonicalSemester(it) }
             .filterNot { it.isAll }
             .distinctBy { it.key }
             .sortedWith(
@@ -462,13 +592,15 @@ class GradeViewModel @Inject constructor(
     private fun matchesSemester(grade: ZfGrade, option: ZfSemesterOption): Boolean {
         val gYear = grade.xnm.trim()
         val gTerm = ZfGradeParser.normalizeXqm(grade.xqm) ?: grade.xqm.trim()
-        return gYear == option.xnm && gTerm == option.xqm
+        val optYear = option.xnm.trim()
+        val optTerm = ZfGradeParser.normalizeXqm(option.xqm) ?: option.xqm.trim()
+        return gYear == optYear && gTerm == optTerm
     }
 
-    private fun cacheKey(opt: ZfSemesterOption): String = "grades_${opt.xnm}_${opt.xqm}"
+    private fun cacheKey(opt: ZfSemesterOption): String = ZfGradeSyncPolicy.cacheKey(opt)
 
     companion object {
-        const val KEY_LATEST = "grades_latest"
+        const val KEY_LATEST = ZfGradeSyncPolicy.KEY_LATEST
     }
 }
 
@@ -725,7 +857,7 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
                     shortLabel = ZfSemesterOption.shortOf(k.first, k.second),
                     gpa = gpa,
                     avg = st.weightedAvg ?: 0.0,
-                    count = list.size,
+                    count = st.count,
                 )
             }
     }
@@ -838,6 +970,7 @@ private fun GpaSimulatorSheet(
             val gp = ((h.score - 50.0) / 10.0).coerceIn(0.0, 5.0)
             ZfGrade(
                 name = h.name,
+                code = "__sim__${h.id}",
                 scoreText = h.score.toString(),
                 score = h.score,
                 credit = h.credit,
@@ -989,7 +1122,8 @@ private fun GradeSummaryHero(
         var mid = 0
         var pass = 0
         var fail = 0
-        grades.forEach { g ->
+        // 等级分布与统计口径一致：同一课程的正常/补考/重修记录只取一条有效成绩，避免重复计数。
+        ZfGradeParser.effectiveGrades(grades).forEach { g ->
             val est = g.score ?: GradeScale.estimatedScore(g.scoreText)
             when {
                 g.passed == false || (est != null && est < 60.0) -> fail++
@@ -1141,7 +1275,7 @@ private fun GradeItemCard(
                     grade.credit?.let { "学分 $it" },
                     grade.gradePoint?.let { "绩点 $it" },
                     grade.courseType.takeIf { it.isNotBlank() },
-                    grade.examType.takeIf { it.isNotBlank() && grade.isRetake },
+                    grade.attemptLabel.takeIf { grade.isRetake },
                 ).joinToString(" · ")
                 if (meta.isNotBlank()) {
                     Text(

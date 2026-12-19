@@ -5,7 +5,8 @@ val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
 }
-val releaseStoreFile = keystoreProps.getProperty("storeFile")?.let { file(it) }
+// storeFile 写在项目根目录的 keystore.properties 中，按根目录解析，避免误到 app/ 下找而判定为未配置签名。
+val releaseStoreFile = keystoreProps.getProperty("storeFile")?.let { rootProject.file(it) }
 val hasReleaseSigning = releaseStoreFile?.exists() == true
 
 plugins {
@@ -52,10 +53,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("japtpocket")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("japtpocket")
             }
         }
     }
@@ -85,6 +84,22 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+ksp {
+    // 导出 Room schema 供后续编写/校验显式 Migration，禁止再使用破坏性回退清空本地课表。
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// 发布包绝不能静默回退到 Android 默认 debug 证书；缺少正式签名材料时直接失败。
+tasks.configureEach {
+    if (name == "packageRelease" || name == "assembleRelease" || name == "bundleRelease") {
+        doFirst {
+            if (!hasReleaseSigning) {
+                throw GradleException("缺少发布签名材料：请在项目根目录配置 keystore.properties 与对应 .jks 文件")
+            }
+        }
     }
 }
 

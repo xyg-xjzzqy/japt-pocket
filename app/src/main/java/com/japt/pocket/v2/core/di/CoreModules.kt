@@ -111,10 +111,9 @@ object CoreProvidesModule {
 
     @Provides
     @Singleton
-    fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
-        Room.databaseBuilder(context, AppDatabase::class.java, "japt_pocket_v2.db")
-            .fallbackToDestructiveMigration()
-            .build()
+fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
+    Room.databaseBuilder(context, AppDatabase::class.java, "japt_pocket_v2.db")
+        .build()
 
     @Provides
     fun provideEncryptedCacheDao(db: AppDatabase): EncryptedCacheDao = db.encryptedCacheDao()

@@ -393,8 +393,11 @@ object LibParser {
 
     fun parseRenewResult(raw: String, httpCode: Int = 200): LibRenewResult {
         val text = stripTags(raw)
-        if (text.isEmpty() || httpCode == 404 || httpCode == 500) {
-            return LibRenewResult(null, "续借接口暂不可用（HTTP $httpCode）")
+        if (text.isEmpty() || httpCode !in 200..299) {
+            return LibRenewResult(
+                null,
+                if (httpCode !in 200..299) "续借接口返回 HTTP $httpCode，结果未知" else "未收到可识别的续借结果",
+            )
         }
         if (RENEW_FAIL_WORDS.any { text.contains(it) }) {
             return LibRenewResult(false, text.take(160))
@@ -542,7 +545,9 @@ object LibParser {
             if (href.isNotBlank() && !href.startsWith("javascript:", true) && !href.startsWith("#") &&
                 (text.contains("续借") || href.contains("renew", true))
             ) {
-                return if (href.startsWith("http")) href else baseUrl.trimEnd('/') + if (href.startsWith("/")) href else "/$href"
+                // 只记录与图书馆同源的续借动作；站外链接不进入模型，更不会作为写请求目标。
+                val resolved = RequestOriginPolicy.resolveRedirect(baseUrl.trimEnd('/') + "/", href)
+                if (resolved.canFollowSameOrigin) return resolved.nextUrl
             }
         }
         return null
@@ -582,6 +587,7 @@ object LibParser {
     private val SIGNED_IN_WORDS = listOf("欢迎您", "退出系统", "退出登录", "注销", "退出")
     private val READER_LOGIN_WORDS = listOf("读者登录", "读者证号", "读者证条码", "dologin", "readerlogin")
     private val PASSWORD_FIELD_RE = Regex("(?is)<input\\b[^>]*type\\s*=\\s*[\"']?\\s*password")
-    private val RENEW_FAIL_WORDS = listOf("不能续借", "不可续借", "无法续借", "续借失败", "已超期", "超期", "逾期", "被预约", "超过", "续借次数", "失败")
+    // “续借次数：2”也可能出现在成功回执里，不能单凭字段名判失败；只用明确的失败/超额表述。
+    private val RENEW_FAIL_WORDS = listOf("不能续借", "不可续借", "无法续借", "续借失败", "已超期", "超期", "逾期", "被预约", "超过", "续借次数不足", "续借次数已用完", "失败")
     private val RENEW_OK_WORDS = listOf("续借成功", "已续借", "操作成功", "成功")
 }

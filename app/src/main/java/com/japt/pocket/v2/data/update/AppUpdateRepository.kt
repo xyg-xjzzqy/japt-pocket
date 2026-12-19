@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -21,6 +22,8 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -92,8 +95,12 @@ class AppUpdateRepository @Inject constructor(
         val fileName = AppUpdateProtocol.sanitizeApkFileName(release.apkName, release.tagName)
         val file = File(updatesDir(), fileName)
         if (!file.exists() || !file.isFile || file.length() <= 0L) return null
-        if (release.apkSizeBytes > 0L && file.length() != release.apkSizeBytes) return null
-        return if (hasZipMagicHeader(file)) file else null
+        val error = validateDownloadedApk(file, release)
+        if (error != null) {
+            file.delete()
+            return null
+        }
+        return file
     }
 
     /**
@@ -183,9 +190,16 @@ class AppUpdateRepository @Inject constructor(
                 }
                 onProgress(downloaded, expectedTotal.takeIf { it > 0L } ?: downloaded)
 
-                if (downloaded <= 0L || !hasZipMagicHeader(partFile)) {
-                    partFile.delete()
-                    throw IOException("下载文件校验失败，正在尝试备用线路或请改用网盘下载")
+                if (downloaded <= 0L) {
+                    throw IOException("安装包下载为空，正在尝试备用线路或请改用网盘下载")
+                }
+                val expectedSize = release.apkSizeBytes.takeIf { it > 0L }
+                if (expectedSize != null && downloaded != expectedSize) {
+                    throw IOException("安装包大小校验失败（期望 $expectedSize 字节，实际 $downloaded 字节）")
+                }
+                val expectedSha = release.apkSha256
+                if (expectedSha != null && sha256Hex(partFile) != expectedSha) {
+                    throw IOException("安装包 SHA-256 校验失败，已拒绝使用该文件")
                 }
 
                 if (finalFile.exists()) finalFile.delete()
@@ -193,11 +207,17 @@ class AppUpdateRepository @Inject constructor(
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
+                val validationError = validateDownloadedApk(finalFile, release)
+                if (validationError != null) {
+                    finalFile.delete()
+                    throw IOException(validationError)
+                }
                 Result.success(finalFile)
             }
         } catch (t: Throwable) {
             call.cancel()
             partFile.delete()
+            finalFile.delete()
             if (t is CancellationException) throw t
             Result.failure(t)
         }
@@ -210,6 +230,10 @@ class AppUpdateRepository @Inject constructor(
     fun installApk(context: Context, apkFile: File): ApkInstallLaunchResult {
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return ApkInstallLaunchResult.Failed("安装包文件不存在或已被清理，请重新下载")
+        }
+        val validationError = validateDownloadedApk(apkFile, null)
+        if (validationError != null) {
+            return ApkInstallLaunchResult.Failed(validationError)
         }
         if (!context.packageManager.canRequestPackageInstalls()) {
             return ApkInstallLaunchResult.PermissionRequired
@@ -288,4 +312,65 @@ class AppUpdateRepository @Inject constructor(
             input.read(header) == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
         }
     }.getOrDefault(false)
+
+    /**
+     * APK 不可只看 ZIP 头或大小：还必须能解析为同包名、同签名证书、版本确实更高的安装包。
+     * 这样即使镜像或下载链路被替换，也无法诱导应用安装第三方 APK。
+     */
+    private fun validateDownloadedApk(file: File, release: GithubReleaseInfo?): String? {
+        if (!file.isFile || file.length() <= 0L) return "安装包文件不存在或为空"
+        if (!hasZipMagicHeader(file)) return "安装包格式校验失败，已拒绝使用该文件"
+        if (release != null) {
+            if (release.apkSizeBytes > 0L && file.length() != release.apkSizeBytes) {
+                return "安装包大小与发布信息不一致，已拒绝使用该文件"
+            }
+            val expectedSha = release.apkSha256
+            if (expectedSha != null && sha256Hex(file) != expectedSha) {
+                return "安装包 SHA-256 校验失败，已拒绝使用该文件"
+            }
+        }
+        return try {
+            val pm = appContext.packageManager
+            val archive = pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: return "无法解析安装包，已拒绝使用该文件"
+            if (archive.packageName != appContext.packageName) {
+                return "安装包包名与当前应用不一致，已拒绝安装"
+            }
+            @Suppress("DEPRECATION")
+            val installed = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val archiveSigners = archive.signingInfo?.apkContentsSigners
+                ?.map { sha256Hex(it.toByteArray()) }
+                ?.toSet()
+                .orEmpty()
+            val installedSigners = buildSet {
+                installed.signingInfo?.apkContentsSigners?.forEach { add(sha256Hex(it.toByteArray())) }
+                @Suppress("DEPRECATION")
+                installed.signingInfo?.signingCertificateHistory?.forEach { add(sha256Hex(it.toByteArray())) }
+            }
+            if (archiveSigners.isEmpty() || installedSigners.isEmpty() || archiveSigners.any { it !in installedSigners }) {
+                return "安装包签名证书与当前应用不一致，已拒绝安装"
+            }
+            if (archive.longVersionCode <= installed.longVersionCode) {
+                return "该安装包版本不高于当前已安装版本，无需安装"
+            }
+            null
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            "安装包完整性校验失败：${t.message ?: "无法读取安装包信息"}"
+        }
+    }
+
+    private fun sha256Hex(file: File): String = file.inputStream().use { input ->
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+        digest.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { String.format(Locale.ROOT, "%02x", it) }
 }

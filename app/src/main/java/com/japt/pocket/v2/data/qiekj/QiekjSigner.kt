@@ -9,11 +9,11 @@ import java.security.MessageDigest
 object QiekjSigner {
     const val BASE_URL = "https://userapi.qiekj.com"
     const val CHANNEL = "android_app"
-    const val VERSION = "1.148.0"
+    const val VERSION = "1.151.1"
     const val PHONE_BRAND = "Redmi"
     const val DEVICE_ID = "0000000000000000"
     const val USER_AGENT =
-        "QEUser/1.148.0 (com.qiekj.user; build:11480; Android 14; userChannel:android_app; version:1.148.0) OkHttp/4.12.0"
+        "QEUser/1.151.1 (com.qiekj.user; build:402; Android 14; userChannel:android_app; version:1.151.1) OkHttp/4.12.0"
     private const val APP_SECRET = "nFU9pbG8YQoAe1kFh+E7eyrdlSLglwEJeA0wwHB1j5o="
 
     fun sha256Hex(raw: String): String =
@@ -32,8 +32,9 @@ object QiekjSigner {
         return sha256Hex(raw)
     }
 
-    /** 控设备与下单接口的 `orderRiskSign` 请求头。 */
+    /** 控设备与下单接口的 `orderRiskSign` 请求头（含末尾 version 与归一化路径）。 */
     fun signOrderRisk(
+        encodedPath: String,
         categoryCode: String,
         imei: String,
         lat: String,
@@ -41,7 +42,9 @@ object QiekjSigner {
         timestamp: String,
         token: String,
     ): String {
-        val raw = "appSecret=$APP_SECRET&categoryCode=$categoryCode&channel=$CHANNEL&imei=$imei&lat=$lat&lng=$lng&timestamp=$timestamp&token=$token"
+        val normPath = if (encodedPath.startsWith("/")) encodedPath else "/$encodedPath"
+        val raw =
+            "appSecret=$APP_SECRET&categoryCode=$categoryCode&channel=$CHANNEL&imei=$imei&lat=$lat&lng=$lng&timestamp=$timestamp&token=$token&version=$VERSION&$normPath"
         return sha256Hex(raw)
     }
 

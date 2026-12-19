@@ -1,7 +1,5 @@
 package com.japt.pocket.v2.feature.qiekj
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,10 +78,13 @@ import com.japt.pocket.v2.data.qiekj.QiekjActiveRun
 import com.japt.pocket.v2.data.qiekj.QiekjCachedSnapshot
 import com.japt.pocket.v2.data.qiekj.QiekjCategory
 import com.japt.pocket.v2.data.qiekj.QiekjDevice
+import com.japt.pocket.v2.data.qiekj.QiekjInspectResult
 import com.japt.pocket.v2.data.qiekj.QiekjOrderItem
+import com.japt.pocket.v2.data.qiekj.QiekjPaymentStatus
 import com.japt.pocket.v2.data.qiekj.QiekjRepository
 import com.japt.pocket.v2.data.qiekj.QiekjSigner
 import com.japt.pocket.v2.data.qiekj.QiekjSkuOption
+import com.japt.pocket.v2.data.qiekj.QiekjStopStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -101,8 +102,12 @@ data class QiekjUiState(
     val snapshot: QiekjCachedSnapshot = QiekjCachedSnapshot(),
     val loading: Boolean = false,
     val busy: Boolean = false,
+    val busyLabel: String? = null,
     val activeRun: QiekjActiveRun? = null,
     val pendingPayOrderNo: String? = null,
+    val pendingPayStatus: QiekjPaymentStatus? = null,
+    val pendingPayMessage: String? = null,
+    val unpaidOrder: QiekjInspectResult.UnpaidOrder? = null,
     val inspectingDevice: QiekjDevice? = null,
     val inspectingSkus: List<QiekjSkuOption> = emptyList(),
     val error: String? = null,
@@ -112,8 +117,11 @@ data class QiekjUiState(
 private data class QiekjVolatile(
     val loading: Boolean = false,
     val busy: Boolean = false,
-    val activeRun: QiekjActiveRun? = null,
+    val busyLabel: String? = null,
     val pendingPayOrderNo: String? = null,
+    val pendingPayStatus: QiekjPaymentStatus? = null,
+    val pendingPayMessage: String? = null,
+    val unpaidOrder: QiekjInspectResult.UnpaidOrder? = null,
     val inspectingDevice: QiekjDevice? = null,
     val inspectingSkus: List<QiekjSkuOption> = emptyList(),
     val error: String? = null,
@@ -130,15 +138,20 @@ class QiekjLifeViewModel @Inject constructor(
     val state: StateFlow<QiekjUiState> = combine(
         repo.loggedIn,
         repo.observeSnapshot(),
+        repo.observeActiveRun(),
         volatile,
-    ) { loggedIn, snapshot, v ->
+    ) { loggedIn, snapshot, activeRun, v ->
         QiekjUiState(
             loggedIn = loggedIn,
             snapshot = snapshot,
             loading = v.loading,
             busy = v.busy,
-            activeRun = v.activeRun,
+            busyLabel = v.busyLabel,
+            activeRun = activeRun,
             pendingPayOrderNo = v.pendingPayOrderNo,
+            pendingPayStatus = v.pendingPayStatus,
+            pendingPayMessage = v.pendingPayMessage,
+            unpaidOrder = v.unpaidOrder,
             inspectingDevice = v.inspectingDevice,
             inspectingSkus = v.inspectingSkus,
             error = v.error,
@@ -158,9 +171,18 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun consumeMessage() = volatile.update { it.copy(message = null) }
-    fun clearPendingPayOrder() = volatile.update { it.copy(pendingPayOrderNo = null) }
+    fun clearPendingPayOrder() = volatile.update {
+        it.copy(pendingPayOrderNo = null, pendingPayStatus = null, pendingPayMessage = null, unpaidOrder = null)
+    }
     fun dismissSkuPicker() = volatile.update { it.copy(inspectingDevice = null, inspectingSkus = emptyList()) }
     fun currentToken(): String? = repo.currentToken()
+
+    fun clearLocalActiveRun() {
+        viewModelScope.launch {
+            repo.clearLocalActiveRun()
+            volatile.update { it.copy(message = "已清除本机运行状态") }
+        }
+    }
 
     fun notifyMessage(msg: String) = volatile.update { it.copy(message = msg) }
 
@@ -186,7 +208,7 @@ class QiekjLifeViewModel @Inject constructor(
             volatile.update { it.copy(busy = true, error = null) }
             try {
                 repo.loginWithSms(phone, code)
-                volatile.update { it.copy(busy = false, message = "已登录胖乖生活，正在同步账号与设备") }
+                volatile.value = QiekjVolatile(message = "已登录胖乖生活，正在同步账号与设备")
                 refresh()
             } catch (e: CancellationException) {
                 throw e
@@ -203,29 +225,39 @@ class QiekjLifeViewModel @Inject constructor(
             volatile.update { it.copy(error = "请输入有效的胖乖登录 Token 或扫描迁移二维码") }
             return
         }
-        repo.saveToken(clean)
-        volatile.update { it.copy(error = null, message = "已导入登录 Token，正在同步账号数据") }
-        refresh()
+        viewModelScope.launch {
+            try {
+                repo.saveToken(clean)
+                // 换号即丢弃上一账号的提示、待核对订单和待支付卡片。
+                volatile.value = QiekjVolatile(message = "已导入登录 Token，正在同步账号数据")
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                volatile.value = QiekjVolatile(error = e.toUserMessage())
+            }
+        }
     }
 
     fun logout() {
-        repo.logout()
-        volatile.update {
-            QiekjVolatile(message = "已退出胖乖生活账号")
+        viewModelScope.launch {
+            repo.logout()
+            volatile.value = QiekjVolatile(message = "已退出胖乖生活账号")
         }
     }
 
     fun refresh() {
         if (!repo.loggedIn.value) return
         viewModelScope.launch {
+            val epoch = repo.currentAccountEpoch()
             volatile.update { it.copy(loading = true, error = null) }
             try {
                 repo.refreshDashboard()
-                volatile.update { it.copy(loading = false) }
+                if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(loading = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
+                if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
     }
@@ -276,59 +308,217 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun openDeviceControl(device: QiekjDevice) {
+        if (volatile.value.busy) return
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
+            volatile.update {
+                it.copy(
+                    busy = true,
+                    busyLabel = "正在读取设备状态…",
+                    error = null,
+                    unpaidOrder = null,
+                )
+            }
             try {
-                val (enriched, skus) = repo.inspectDevice(device)
-                if (skus.isEmpty()) {
-                    volatile.update { it.copy(busy = false, error = "未获取到该设备可用套餐，请确认设备在线") }
-                } else {
-                    volatile.update {
-                        it.copy(
-                            busy = false,
-                            inspectingDevice = enriched,
-                            inspectingSkus = skus,
-                        )
+                when (
+                    val res = repo.inspectDevice(device) { step ->
+                        volatile.update { it.copy(busyLabel = step) }
+                    }
+                ) {
+                    is QiekjInspectResult.Ready -> {
+                        volatile.update {
+                            it.copy(
+                                busy = false,
+                                busyLabel = null,
+                                inspectingDevice = res.device,
+                                inspectingSkus = res.skus,
+                            )
+                        }
+                    }
+                    is QiekjInspectResult.UnpaidOrder -> {
+                        volatile.update {
+                            it.copy(
+                                busy = false,
+                                busyLabel = null,
+                                unpaidOrder = res,
+                                pendingPayOrderNo = res.orderNo.ifBlank { null },
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+            }
+        }
+    }
+
+    fun settleUnpaidOrderNow() {
+        if (volatile.value.busy) return
+        val unpaid = volatile.value.unpaidOrder ?: return
+        viewModelScope.launch {
+            val epoch = repo.currentAccountEpoch()
+            volatile.update { it.copy(busy = true, busyLabel = "正在尝试小票/余额自动结清订单…", error = null) }
+            try {
+                val result = repo.settleUnpaidOrder(unpaid.orderNo, unpaid.orderId)
+                if (repo.currentAccountEpoch() != epoch) return@launch
+                when (result.status) {
+                    QiekjPaymentStatus.CONFIRMED -> {
+                        volatile.update {
+                            it.copy(
+                                busy = false,
+                                busyLabel = null,
+                                unpaidOrder = null,
+                                pendingPayOrderNo = null,
+                                pendingPayStatus = null,
+                                pendingPayMessage = null,
+                                message = "未支付订单已结清，正在重新读取设备档位…",
+                            )
+                        }
+                        refresh()
+                        openDeviceControl(unpaid.device)
+                    }
+                    QiekjPaymentStatus.REJECTED -> {
+                        volatile.update {
+                            it.copy(
+                                busy = false,
+                                busyLabel = null,
+                                pendingPayStatus = QiekjPaymentStatus.REJECTED,
+                                pendingPayMessage = result.message,
+                                message = "${result.message.ifBlank { "小票/余额暂不足以自动结清" }}。订单尚未扣款，可点下方「支付宝直付该订单」完成付款",
+                            )
+                        }
+                    }
+                    QiekjPaymentStatus.UNCERTAIN -> {
+                        volatile.update {
+                            it.copy(
+                                busy = false,
+                                busyLabel = null,
+                                pendingPayStatus = QiekjPaymentStatus.UNCERTAIN,
+                                pendingPayMessage = result.message,
+                                message = "支付结果待核对：${result.message.ifBlank { "请勿重复支付" }}。请先核对订单，不要连续点击支付",
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (repo.currentAccountEpoch() == epoch) {
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                }
+            }
+        }
+    }
+
+    private fun applyPrepayOutcome(outcome: QiekjRepository.PrepayOutcome, deviceName: String? = null) {
+        if (outcome.paidAndStarted) {
+            volatile.update {
+                it.copy(
+                    busy = false,
+                    busyLabel = null,
+                    pendingPayOrderNo = null,
+                    pendingPayStatus = null,
+                    pendingPayMessage = null,
+                    error = null,
+                    message = "已扣款并启动${deviceName?.let { name -> " $name" }.orEmpty()}（订单 ${outcome.orderNo}）",
+                )
+            }
+            refresh()
+        } else {
+            volatile.update {
+                it.copy(
+                    busy = false,
+                    busyLabel = null,
+                    pendingPayOrderNo = outcome.orderNo.ifBlank { it.pendingPayOrderNo },
+                    pendingPayStatus = outcome.paymentStatus,
+                    pendingPayMessage = outcome.message,
+                    error = null,
+                    message = outcome.message.ifBlank {
+                        if (outcome.paymentStatus == QiekjPaymentStatus.CONFIRMED) "已扣款，但启动结果待核对，请勿重复支付" else "订单待支付，请核对后再处理"
+                    },
+                )
+            }
+        }
+    }
+
+    /** 仅用于上一轮“明确未扣款”的待支付订单；由用户手动点击触发一次。 */
+    fun retryPendingPayment(orderNo: String) {
+        if (volatile.value.busy || orderNo.isBlank()) return
+        val status = volatile.value.pendingPayStatus
+        if (status != QiekjPaymentStatus.REJECTED) {
+            volatile.update { it.copy(message = "当前订单支付结果待核对或已扣款，请勿重复支付，请先核对订单状态") }
+            return
+        }
+        viewModelScope.launch {
+            val epoch = repo.currentAccountEpoch()
+            volatile.update { it.copy(busy = true, busyLabel = "正在手动重试余额/小票支付…", error = null) }
+            try {
+                val outcome = repo.retryPendingPayment(orderNo)
+                if (repo.currentAccountEpoch() != epoch) return@launch
+                applyPrepayOutcome(outcome)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (repo.currentAccountEpoch() == epoch) {
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                }
+            }
+        }
+    }
+
+    /** 已扣款但启动未确认时，由用户手动核对设备并按需补发启动；此方法绝不调用支付接口。 */
+    fun retryPrepayStart(orderNo: String) {
+        if (volatile.value.busy || orderNo.isBlank()) return
+        if (volatile.value.pendingPayStatus != QiekjPaymentStatus.CONFIRMED) return
+        viewModelScope.launch {
+            val epoch = repo.currentAccountEpoch()
+            volatile.update { it.copy(busy = true, busyLabel = "正在核对设备启动状态…", error = null) }
+            try {
+                val outcome = repo.retryPrepayStart(orderNo)
+                if (repo.currentAccountEpoch() != epoch) return@launch
+                applyPrepayOutcome(outcome)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (repo.currentAccountEpoch() == epoch) {
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                }
             }
         }
     }
 
     fun startDevice(device: QiekjDevice, sku: QiekjSkuOption) {
+        if (!sku.available) {
+            volatile.update { it.copy(message = "该档位当前暂不可用，请选择其他可用档位") }
+            return
+        }
+        if (volatile.value.busy) return
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null, inspectingDevice = null, inspectingSkus = emptyList()) }
+            val epoch = repo.currentAccountEpoch()
+            volatile.update {
+                it.copy(
+                    busy = true,
+                    busyLabel = if (device.category.isPrepay) "正在创建订单并支付启动…" else "正在解锁设备…",
+                    error = null,
+                    inspectingDevice = null,
+                    inspectingSkus = emptyList(),
+                )
+            }
             try {
                 if (device.category.isPrepay) {
                     val outcome = repo.startPrepayDevice(device, sku)
-                    if (outcome.paidAndStarted) {
-                        volatile.update {
-                            it.copy(
-                                busy = false,
-                                pendingPayOrderNo = null,
-                                message = "已扣款并启动 ${device.goodsName}（订单 ${outcome.orderNo}）",
-                            )
-                        }
-                        refresh()
-                    } else {
-                        volatile.update {
-                            it.copy(
-                                busy = false,
-                                pendingPayOrderNo = outcome.orderNo,
-                                message = "余额不足以自动扣款，请点击下方按钮用支付宝直付该订单",
-                            )
-                        }
-                    }
+                    if (repo.currentAccountEpoch() != epoch) return@launch
+                    applyPrepayOutcome(outcome, device.goodsName)
                 } else {
-                    val run = repo.startWaterOrShower(device, sku)
+                    repo.startWaterOrShower(device, sku) { step ->
+                        if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(busyLabel = step) }
+                    }
+                    if (repo.currentAccountEpoch() != epoch) return@launch
                     volatile.update {
                         it.copy(
                             busy = false,
-                            activeRun = run,
+                            busyLabel = null,
                             message = "已解锁 ${device.goodsName}，用完后请及时点击结束出水",
                         )
                     }
@@ -336,30 +526,71 @@ class QiekjLifeViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                if (repo.currentAccountEpoch() == epoch) {
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                }
             }
         }
     }
 
     fun stopActiveWaterOrShower() {
         if (volatile.value.busy) return
-        val run = volatile.value.activeRun ?: return
+        val run = state.value.activeRun ?: return
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
+            val epoch = repo.currentAccountEpoch()
+            volatile.update { it.copy(busy = true, busyLabel = "正在结束出水…", error = null) }
             try {
-                repo.stopWaterOrShower(run)
+                val res = repo.stopWaterOrShower(run) { step ->
+                    if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(busyLabel = step) }
+                }
+                if (repo.currentAccountEpoch() != epoch) return@launch
+                val msg = when (res.status) {
+                    QiekjStopStatus.SETTLED ->
+                        if (!res.payPriceYuan.isNullOrBlank()) "已结束出水并结算，本次消费 ¥${res.payPriceYuan}" else "已结束出水并结算"
+                    QiekjStopStatus.UNPAID -> res.message.ifBlank {
+                        "已结束出水，订单 ${res.orderNo} 尚未自动扣款，可手动重试或使用支付宝直付"
+                    } + res.orderNo.takeIf { it.isNotBlank() }?.let { "（订单 $it）" }.orEmpty()
+                    QiekjStopStatus.ORDER_CLOSED -> res.message.ifBlank { "设备已停止，账单已关闭或退款，未扣款" }
+                    QiekjStopStatus.PAYMENT_UNCERTAIN, QiekjStopStatus.BILL_PENDING, QiekjStopStatus.STOP_UNCERTAIN ->
+                        res.message.ifBlank { "停止或结算结果待核对，已保留活跃订单，请勿重复停止或支付" }
+                }
+                val keepPendingPay = res.status == QiekjStopStatus.UNPAID || res.status == QiekjStopStatus.PAYMENT_UNCERTAIN
+                val clearPendingPay = res.status == QiekjStopStatus.SETTLED || res.status == QiekjStopStatus.ORDER_CLOSED
+                val pendingStatus = when (res.status) {
+                    QiekjStopStatus.UNPAID -> QiekjPaymentStatus.REJECTED
+                    QiekjStopStatus.PAYMENT_UNCERTAIN -> QiekjPaymentStatus.UNCERTAIN
+                    else -> null
+                }
                 volatile.update {
                     it.copy(
                         busy = false,
-                        activeRun = null,
-                        message = "已发送结束出水指令，账单即将同步",
+                        busyLabel = null,
+                        pendingPayOrderNo = when {
+                            keepPendingPay && res.orderNo.isNotBlank() -> res.orderNo
+                            clearPendingPay -> null
+                            else -> it.pendingPayOrderNo
+                        },
+                        pendingPayStatus = when {
+                            keepPendingPay -> pendingStatus
+                            clearPendingPay -> null
+                            else -> it.pendingPayStatus
+                        },
+                        pendingPayMessage = when {
+                            keepPendingPay -> msg
+                            clearPendingPay -> null
+                            else -> it.pendingPayMessage
+                        },
+                        error = null,
+                        message = msg,
                     )
                 }
-                refresh()
+                if (res.activeCleared) refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                if (repo.currentAccountEpoch() == epoch) {
+                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                }
             }
         }
     }
@@ -380,6 +611,7 @@ fun QiekjLifeScreen(
     var pendingRechargeRefresh by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showActiveExitDialog by remember { mutableStateOf(false) }
+    var showClearLocalRunDialog by remember { mutableStateOf(false) }
 
     fun attemptBack() {
         if (state.activeRun != null) showActiveExitDialog = true else onBack()
@@ -436,7 +668,7 @@ fun QiekjLifeScreen(
         AlertDialog(
             onDismissRequest = { showActiveExitDialog = false },
             title = { Text("当前设备正在运行中") },
-            text = { Text("直接离开页面可能会丢失当前设备的结束出水控制按钮，建议先结束设备再返回。") },
+            text = { Text("离开后进行中卡片仍会保存在本页，回来即可继续结束出水；建议用完后及时点「结束出水」。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -444,11 +676,32 @@ fun QiekjLifeScreen(
                         onBack()
                     },
                 ) {
-                    Text("仍要离开")
+                    Text("暂时离开")
                 }
             },
             dismissButton = {
                 Button(onClick = { showActiveExitDialog = false }) { Text("留在此页") }
+            },
+        )
+    }
+
+    if (showClearLocalRunDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLocalRunDialog = false },
+            title = { Text("仅清除本机运行状态？") },
+            text = { Text("此操作只会移除本页显示的计时卡片，不会向设备发送停水指令。仅在确认设备已自动或通过官方胖乖停止后使用。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLocalRunDialog = false
+                        viewModel.clearLocalActiveRun()
+                    },
+                ) {
+                    Text("确认清除")
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showClearLocalRunDialog = false }) { Text("取消") }
             },
         )
     }
@@ -489,6 +742,32 @@ fun QiekjLifeScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                state.busyLabel?.takeIf { state.busy && it.isNotBlank() }?.let { step ->
+                    item(key = "qiekj_progress") {
+                        BentoCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    text = step,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 state.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
                     item(key = "err") {
                         ErrorStateCard(
@@ -514,38 +793,131 @@ fun QiekjLifeScreen(
                             QiekjActiveRunCard(
                                 run = active,
                                 busy = state.busy,
+                                busyLabel = state.busyLabel,
                                 onStop = viewModel::stopActiveWaterOrShower,
+                                onClearLocal = { showClearLocalRunDialog = true },
                             )
                         }
                     }
 
-                    state.pendingPayOrderNo?.let { orderNo ->
+                    state.unpaidOrder?.let { unpaid ->
+                        item(key = "unpaid_order_card") {
+                            val paymentChecking = state.pendingPayStatus == QiekjPaymentStatus.UNCERTAIN
+                            BentoCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ) {
+                                Text(
+                                    if (paymentChecking) "支付结果待核对（请勿重复支付）" else "存在未支付订单（需先结清）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                val priceText = unpaid.payPriceYuan?.takeIf { it.isNotBlank() }?.let { "（待付 ¥$it）" }.orEmpty()
+                                val orderText = unpaid.orderNo.takeIf { it.isNotBlank() }?.let { "订单号 $it$priceText" } ?: "请先完成上一笔订单支付"
+                                Text(
+                                    text = "${if (paymentChecking) state.pendingPayMessage ?: unpaid.message else unpaid.message} · $orderText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (unpaid.orderNo.isNotBlank()) {
+                                        Button(
+                                            onClick = viewModel::settleUnpaidOrderNow,
+                                            enabled = !state.busy && !paymentChecking,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("余额/小票结清", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val res = CampusRechargeLauncher.launchQiekjRecharge(context, orderNo = unpaid.orderNo)
+                                                if (res.launched) pendingRechargeRefresh = true
+                                                viewModel.notifyMessage(res.message)
+                                            },
+                                            enabled = !state.busy && !paymentChecking,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("支付宝直付", maxLines = 1)
+                                        }
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(onClick = viewModel::clearPendingPayOrder, enabled = !state.busy) {
+                                        Text("关闭提示")
+                                    }
+                                }
+                            }
+                        }
+                    } ?: state.pendingPayOrderNo?.let { orderNo ->
                         item(key = "pending_order_pay") {
+                            val payState = state.pendingPayStatus ?: QiekjPaymentStatus.REJECTED
+                            val title = when (payState) {
+                                QiekjPaymentStatus.REJECTED -> "订单待支付"
+                                QiekjPaymentStatus.UNCERTAIN -> "支付结果待核对 · 请勿重复支付"
+                                QiekjPaymentStatus.CONFIRMED -> "已扣款 · 设备启动待确认"
+                            }
+                            val detail = state.pendingPayMessage?.takeIf { it.isNotBlank() } ?: when (payState) {
+                                QiekjPaymentStatus.REJECTED -> "订单 $orderNo 尚未扣款，可手动重试余额/小票支付，或直达胖乖支付宝小程序付款。"
+                                QiekjPaymentStatus.UNCERTAIN -> "订单 $orderNo 的支付结果尚未确认，请先核对订单，切勿重复支付。"
+                                QiekjPaymentStatus.CONFIRMED -> "订单 $orderNo 已扣款，但尚未确认设备启动；请勿再次支付，可核对设备后重试启动。"
+                            }
                             BentoCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             ) {
-                                Text("订单待支付", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "订单号 $orderNo 已创建，可一键直达胖乖支付宝小程序完成付款并启动设备。",
+                                    text = detail,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            val res = CampusRechargeLauncher.launchQiekjRecharge(context, orderNo = orderNo)
-                                            if (res.launched) pendingRechargeRefresh = true
-                                            viewModel.notifyMessage(res.message)
-                                        },
+                                when (payState) {
+                                    QiekjPaymentStatus.REJECTED -> Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("支付宝直付该订单")
+                                        OutlinedButton(
+                                            onClick = { viewModel.retryPendingPayment(orderNo) },
+                                            enabled = !state.busy,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("重试余额支付", maxLines = 1)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                val res = CampusRechargeLauncher.launchQiekjRecharge(context, orderNo = orderNo)
+                                                if (res.launched) pendingRechargeRefresh = true
+                                                viewModel.notifyMessage(res.message)
+                                            },
+                                            enabled = !state.busy,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("支付宝直付", maxLines = 1)
+                                        }
                                     }
-                                    TextButton(onClick = viewModel::clearPendingPayOrder) { Text("忽略") }
+                                    QiekjPaymentStatus.CONFIRMED -> Button(
+                                        onClick = { viewModel.retryPrepayStart(orderNo) },
+                                        enabled = !state.busy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("核对并重试启动（不重复扣款）")
+                                    }
+                                    QiekjPaymentStatus.UNCERTAIN -> Unit
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(onClick = viewModel::clearPendingPayOrder, enabled = !state.busy) {
+                                        Text(if (payState == QiekjPaymentStatus.UNCERTAIN) "我已核对，关闭提示" else "忽略")
+                                    }
                                 }
                             }
                         }
@@ -564,10 +936,16 @@ fun QiekjLifeScreen(
                             onCopyToken = {
                                 val tk = viewModel.currentToken()
                                 if (!tk.isNullOrBlank()) {
-                                    val cm = context.getSystemService(ClipboardManager::class.java)
-                                    cm?.setPrimaryClip(ClipData.newPlainText("qiekj_token", "qiekj-login:1|$tk"))
-                                    viewModel.notifyMessage("已复制胖乖登录迁移码，可在其他设备导入")
-                                }
+                                    val copied = QiekjClipboard.copyMigrationToken(context, tk)
+                                    viewModel.notifyMessage(
+                                        if (copied) {
+                                            "已复制敏感登录迁移码，约 30 秒后自动清除，请尽快在其他设备导入"
+                                        } else {
+                                            "写入剪贴板失败，请稍后重试"
+                                        },
+                                    )
+                                    copied
+                                } else false
                             },
                         )
                     }
@@ -674,16 +1052,28 @@ fun QiekjLifeScreen(
                                 }
                             }
                             Text(
-                                text = "¥${sku.priceYuan}",
+                                text = "¥${sku.priceYuan}${sku.billingUnit}",
                                 style = MaterialTheme.typography.titleMedium.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Spacer(Modifier.width(10.dp))
                             StatusPill(
-                                text = if (dev.category.isPrepay) "支付启动" else "立即解锁",
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                text = when {
+                                    !sku.available -> "暂不可用"
+                                    dev.category.isPrepay -> "支付启动"
+                                    else -> "立即解锁"
+                                },
+                                containerColor = if (sku.available) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                contentColor = if (sku.available) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
                     }
@@ -818,7 +1208,9 @@ private fun QiekjLoginCard(
 private fun QiekjActiveRunCard(
     run: QiekjActiveRun,
     busy: Boolean,
+    busyLabel: String?,
     onStop: () -> Unit,
+    onClearLocal: () -> Unit,
 ) {
     var elapsedSec by remember(run.startedAtMillis) {
         mutableLongStateOf(((System.currentTimeMillis() - run.startedAtMillis) / 1000L).coerceAtLeast(0L))
@@ -843,7 +1235,11 @@ private fun QiekjActiveRunCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(run.device.goodsName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${run.device.category.labelZh}已解锁 · 计费运行中",
+                    text = if (run.stopPendingConfirmation) {
+                        "停止或结算结果待核对 · 请勿重复停止或支付"
+                    } else {
+                        "${run.device.category.labelZh}已解锁 · 计费运行中（已保存进度）"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -856,7 +1252,7 @@ private fun QiekjActiveRunCard(
         Spacer(Modifier.height(14.dp))
         Button(
             onClick = onStop,
-            enabled = !busy,
+            enabled = !busy && !run.stopPendingConfirmation,
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.error,
                 contentColor = MaterialTheme.colorScheme.onError,
@@ -866,9 +1262,23 @@ private fun QiekjActiveRunCard(
             if (busy) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onError)
                 Spacer(Modifier.width(8.dp))
-                Text("正在结束…")
+                Text(busyLabel ?: "正在结束…")
+            } else if (run.stopPendingConfirmation) {
+                Text("结果待核对，暂不重复停止")
             } else {
                 Text("结束出水")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(
+                onClick = onClearLocal,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -880,7 +1290,7 @@ private fun QiekjAccountCard(
     busy: Boolean,
     onSignIn: () -> Unit,
     onRecharge: () -> Unit,
-    onCopyToken: () -> Unit,
+    onCopyToken: () -> Boolean,
 ) {
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -939,8 +1349,7 @@ private fun QiekjAccountCard(
         ) {
             val (tokenCopied, markTokenCopied) = rememberCopyMorphTrigger()
             TextButton(onClick = {
-                onCopyToken()
-                markTokenCopied()
+                if (onCopyToken()) markTokenCopied()
             }) {
                 MorphIcon(
                     icon = if (tokenCopied) AppIcons.Check else AppIcons.ContentCopy,
@@ -948,7 +1357,10 @@ private fun QiekjAccountCard(
                     size = 15.dp,
                 )
                 Spacer(Modifier.width(4.dp))
-                Text(if (tokenCopied) "已复制" else "复制迁移码", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (tokenCopied) "已复制 · 30秒后清除" else "复制迁移码（30秒后自动清除）",
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             Button(
                 onClick = onRecharge,

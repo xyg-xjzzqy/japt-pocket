@@ -8,6 +8,7 @@ import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.portal.PortalClient
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.swzx.SwzxAppClient
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
@@ -31,69 +32,65 @@ class ServiceHallRepository @Inject constructor(
     private val portalClient: PortalClient,
     private val swzxClient: SwzxAppClient,
     private val cacheStore: EncryptedCacheStore,
+    private val authSession: AuthSessionController,
 ) {
     fun observeSnapshot(): Flow<CachedSnapshot<ServiceHallSnapshot>?> =
         cacheStore.observe(CACHE_KEY, ServiceHallSnapshot.serializer())
 
-    suspend fun refreshAll(): ServiceHallSnapshot = coroutineScope {
+    /**
+     * 分源拉取并按结果合并：空列表是有效新结果；单源失败保留旧值并返回 Partial；
+     * 只有全部来源成功才写缓存并允许页面推进新鲜时间戳。
+     */
+    suspend fun refreshAllOutcome(): ServiceHallRefreshOutcome = coroutineScope {
+        val epoch = authSession.currentCasAccountEpoch()
         val prev = cacheStore.get(CACHE_KEY, ServiceHallSnapshot.serializer())?.value
             ?: ServiceHallSnapshot()
 
-        val flowCatTask = async {
-            runCatching {
-                val env = portalClient.get(
-                    "api/upp/appStore/v2/queryClassifyList",
-                    mapOf("labelType" to SchoolConfig.PORTAL_APP_LABEL_FLOW),
-                )
-                if (env.success && env.data != null) ServiceHallParser.parseCategories(env.data) else emptyList()
-            }.getOrElse { e ->
-                if (e is CancellationException) throw e
-                emptyList()
-            }
-        }
-
+        val flowCatTask = async { captureSource { fetchFlowCategories() } }
         val flowAppsTask = async {
-            fetchPortalApps(SchoolConfig.PORTAL_APP_LABEL_FLOW, isFlow = true)
+            captureSource { fetchPortalApps(SchoolConfig.PORTAL_APP_LABEL_FLOW, isFlow = true) }
         }
-
         val systemAppsTask = async {
-            fetchPortalApps(SchoolConfig.PORTAL_APP_LABEL_SYSTEM, isFlow = false)
+            captureSource { fetchPortalApps(SchoolConfig.PORTAL_APP_LABEL_SYSTEM, isFlow = false) }
         }
+        val holidayLcidTask = async { captureSource { fetchHolidayLcid() } }
+        val holidayBatchesTask = async { captureSource { fetchHolidayBatches() } }
 
-        val holidayTask = async {
-            runCatching { fetchHolidayInfo() }.getOrElse { e ->
-                if (e is CancellationException) throw e
-                prev.holidayProcessId.ifBlank { SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID } to prev.holidayBatches
-            }
-        }
-
-        val flowCats = flowCatTask.await()
-        val flowApps = flowAppsTask.await()
-        val systemApps = systemAppsTask.await()
-        val (holidayLcid, holidayBatches) = holidayTask.await()
-
-        val merged = ServiceHallSnapshot(
-            flowCategories = flowCats.ifEmpty { prev.flowCategories },
-            flowApps = flowApps.ifEmpty { prev.flowApps },
-            systemApps = systemApps.ifEmpty { prev.systemApps },
-            holidayBatches = holidayBatches.ifEmpty { prev.holidayBatches },
-            holidayProcessId = holidayLcid.ifBlank {
-                prev.holidayProcessId.ifBlank { SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID }
-            },
+        val outcome = ServiceHallRefreshPolicy.merge(
+            prev = prev,
+            categories = flowCatTask.await(),
+            flowApps = flowAppsTask.await(),
+            systemApps = systemAppsTask.await(),
+            holidayLcid = holidayLcidTask.await(),
+            holidayBatches = holidayBatchesTask.await(),
+            fallbackLcid = SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID,
         )
-        cacheStore.put(CACHE_KEY, AuthKind.CAS, merged, ServiceHallSnapshot.serializer())
-        merged
+        if (outcome is ServiceHallRefreshOutcome.Complete && epoch == authSession.currentCasAccountEpoch()) {
+            cacheStore.put(CACHE_KEY, AuthKind.CAS, outcome.snapshot, ServiceHallSnapshot.serializer())
+        }
+        outcome
+    }
+
+    /** 兼容旧调用：完整成功返回快照；普通部分失败/失败抛出明确异常，绝不把旧数据当成功返回。 */
+    suspend fun refreshAll(): ServiceHallSnapshot = when (val outcome = refreshAllOutcome()) {
+        is ServiceHallRefreshOutcome.Complete -> outcome.snapshot
+        is ServiceHallRefreshOutcome.Partial -> throw ServiceHallRefreshException(outcome.failedSources, outcome.firstError)
+        is ServiceHallRefreshOutcome.Failed -> throw outcome.error
     }
 
     /** 尝试拉取单条事务的详情与潜在 BPM `processId`。 */
     suspend fun resolveAppDetail(app: ServiceHallApp): ServiceHallApp {
         if (app.canRunNativeBpm && app.description.isNotBlank()) return app
-        val env = runCatching {
+        val env = try {
             portalClient.get(
                 "api/upp/appStore/getAffairsDetail",
                 mapOf("appId" to app.id, "id" to app.id),
             )
-        }.getOrNull() ?: return app
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return app
+        }
         if (!env.success || env.data == null) return app
         val obj = env.data as? JsonObject ?: return app
         val detailDesc = obj.textOf("appDesc", "description", "serviceGuide", "guide", "remark", "content")
@@ -125,6 +122,20 @@ class ServiceHallRepository @Inject constructor(
         return env.message.ifBlank { "已完成返校确认" }
     }
 
+    private suspend fun fetchFlowCategories(): List<ServiceHallCategory> {
+        val env = portalClient.get(
+            "api/upp/appStore/v2/queryClassifyList",
+            mapOf("labelType" to SchoolConfig.PORTAL_APP_LABEL_FLOW),
+        )
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        }
+        if (!env.success || env.data == null) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载办事流程分类失败" })
+        }
+        return ServiceHallParser.parseCategories(env.data)
+    }
+
     private suspend fun fetchPortalApps(labelType: String, isFlow: Boolean): List<ServiceHallApp> {
         val baseParams = mapOf(
             "pageNum" to "1",
@@ -138,7 +149,8 @@ class ServiceHallRepository @Inject constructor(
             "api/upp/appStore/queryApp",
             "api/upp/cardInterface/serviceCenter",
         )
-        var lastRelogin = false
+        var lastRelogin: AppError.ReLoginRequired? = null
+        var lastError: Throwable? = null
         for (ep in endpoints) {
             val env = try {
                 portalClient.get(ep, baseParams)
@@ -146,47 +158,60 @@ class ServiceHallRepository @Inject constructor(
                 throw e
             } catch (e: AppError.ReLoginRequired) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                lastError = e
                 continue
             }
             if (env.statusCode == PortalClient.RELOGIN_CODE) {
-                lastRelogin = true
+                lastRelogin = AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
                 continue
             }
             if (env.success && env.data != null) {
-                val parsed = ServiceHallParser.parseApps(env.data, isFlow = isFlow)
-                if (parsed.isNotEmpty()) return parsed
+                // 接口明确 success 时解析结果（包括空列表）即权威新结果，不再用旧缓存/其他接口兜底。
+                return ServiceHallParser.parseApps(env.data, isFlow = isFlow)
             }
+            lastError = AppError.Server(env.httpCode, env.message.ifBlank { "加载办事大厅目录失败" })
         }
-        if (lastRelogin) {
-            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
-        }
-        return emptyList()
+        lastRelogin?.let { throw it }
+        throw lastError ?: AppError.Parse("加载办事大厅目录失败")
     }
 
-    private suspend fun fetchHolidayInfo(): Pair<String, List<HolidayBatch>> = coroutineScope {
+    private suspend fun fetchHolidayLcid(): String {
+        val env = swzxClient.get(
+            YDXG_CTX,
+            "api/zhxg-xtgl/openapi/getCsszByCsbz",
+            mapOf("csbz" to "RCGL_JJRLFX_LCID"),
+        )
+        if (env.needsRelogin) {
+            throw AppError.ReLoginRequired("校园业务会话已失效，请重新连接统一身份认证")
+        }
+        if (!env.success) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载节假日流程配置失败" })
+        }
+        if (env.data == null) throw AppError.Parse("节假日流程配置返回为空")
+        return ServiceHallParser.parseHolidayLcid(env.data)
+    }
+
+    private suspend fun fetchHolidayBatches(): List<HolidayBatch> {
         val userId = swzxClient.currentUserId(YDXG_CTX)
-        val lcidTask = async {
-            runCatching {
-                val env = swzxClient.get(
-                    YDXG_CTX,
-                    "api/zhxg-xtgl/openapi/getCsszByCsbz",
-                    mapOf("csbz" to "RCGL_JJRLFX_LCID"),
-                )
-                ServiceHallParser.parseHolidayLcid(env.data)
-            }.getOrNull().orEmpty()
+        val params = if (userId.isNotBlank()) mapOf("loginUserId" to userId) else emptyMap()
+        val env = swzxClient.get(YDXG_CTX, "api/sm-daily-mgr/jjrfbxx/selectFbxxList", params)
+        if (env.needsRelogin) {
+            throw AppError.ReLoginRequired("校园业务会话已失效，请重新连接统一身份认证")
         }
-        val batchesTask = async {
-            val params = if (userId.isNotBlank()) mapOf("loginUserId" to userId) else emptyMap()
-            val env = swzxClient.get(YDXG_CTX, "api/sm-daily-mgr/jjrfbxx/selectFbxxList", params)
-            if (env.success && env.data != null) {
-                ServiceHallParser.parseHolidayBatches(env.data)
-            } else {
-                emptyList()
-            }
+        if (!env.success) {
+            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载节假日离校批次失败" })
         }
-        val lcid = lcidTask.await().ifBlank { SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID }
-        lcid to batchesTask.await()
+        if (env.data == null) throw AppError.Parse("节假日离校批次返回为空")
+        return ServiceHallParser.parseHolidayBatches(env.data)
+    }
+
+    private suspend fun <T> captureSource(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     companion object {

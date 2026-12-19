@@ -164,6 +164,13 @@ fun CourseEditSheet(
                     FilterChip(selected = parity == p, onClick = { parity = p }, label = { Text(lbl) })
                 }
             }
+            if (initSpec.exact != null) {
+                Text(
+                    "该课程周次为非连续周次；不改动起止周/单双周时将保留原始周次。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Text("课程色块", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -201,8 +208,15 @@ fun CourseEditSheet(
                     onClick = {
                         val s1 = (startSec.toIntOrNull() ?: 1).coerceIn(1, 14)
                         val s2 = (endSec.toIntOrNull() ?: s1).coerceIn(s1, 14)
-                        val w1 = (weekFrom.toIntOrNull() ?: 1).coerceIn(1, 30)
-                        val w2 = (weekTo.toIntOrNull() ?: totalWeeks).coerceIn(w1, 30)
+                        val w1 = (weekFrom.toIntOrNull() ?: 1).coerceIn(1, WeeksSpec.MAX_WEEK)
+                        val w2 = (weekTo.toIntOrNull() ?: totalWeeks).coerceIn(w1, WeeksSpec.MAX_WEEK)
+                        val weeksUnchanged = initSpec.from == w1 && initSpec.to == w2 && initSpec.parity == parity
+                        val weeks = if (initial != null && weeksUnchanged) {
+                            // 未改周次：保留原周次（包括无法用起止周+单双周表达的非连续集合），只做统一规范化。
+                            WeeksSpec.normalize(initial.weeks)
+                        } else {
+                            WeeksSpec.Spec(w1, w2, parity).weeks()
+                        }
                         val saved = (initial ?: Course()).copy(
                             name = name.trim(),
                             teacher = teacher.trim(),
@@ -210,7 +224,7 @@ fun CourseEditSheet(
                             note = note.trim(),
                             day = day,
                             sections = (s1..s2).toList(),
-                            weeks = WeeksSpec.Spec(w1, w2, parity).weeks(),
+                            weeks = weeks,
                             colorArgb = colorArgb,
                             source = initial?.source ?: Course.SOURCE_MANUAL,
                         )
