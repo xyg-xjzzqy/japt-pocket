@@ -30,8 +30,10 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
@@ -52,7 +54,6 @@ class BpmClient @Inject constructor(
     @BpmHttp private val http: OkHttpClient,
     @BpmProbeHttp private val probeHttp: OkHttpClient,
     private val auth: AuthSessionController,
-    private val swzxClient: SwzxAppClient,
     @BpmCookies private val cookieJar: MemoryCookieJar,
     private val uaHolder: AppUserAgent,
     private val cacheStore: EncryptedCacheStore,
@@ -210,19 +211,22 @@ class BpmClient @Inject constructor(
     }
 
     /**
-     * 移动学工（`swzx.japt.com.cn/ydxg`）动态表单加载链路：
-     * 1. `GET /ydxg/bpm/rest/processes/tasks/form/json` 获取当前节点与后继节点配置；
-     * 2. `GET /ydxg/api/sm-bpm-expansion/processdefine/getProcessFormParams` 获取表单 `bdid` 与业务主体 `sqdxid`/`stsqzjid`；
-     * 3. `GET /ydxg/api/sm-dynamic-form/dynamicShow/queryZdflInfo` 获取字段分组；
-     * 4. `GET /ydxg/api/sm-dynamic-form/dynamicShow/queryBdzdInfo` 获取带真实中文标签与控件类型的字段列表。
+     * 移动学工动态表单加载链路（复用事务中心 `/restfulBpm` 已认证会话）：
+     * 1. `GET /restfulBpm/bpm/rest/processes/tasks/form/json` 获取当前节点与后继节点配置；
+     * 2. `GET /restfulBpm/api/sm-bpm-expansion/processdefine/getProcessFormParams` 获取表单 `bdid` 等参数；
+     * 3. `GET /restfulBpm/api/sm-dynamic-form/dynamicShow/queryZdflInfo` 获取字段分组；
+     * 4. `GET /restfulBpm/api/sm-dynamic-form/dynamicShow/queryBdzdInfo` 获取字段列表。
+     *
+     * `/ydxg` 是另一套独立的子系统会话，不能拿事务中心 `/restfulBpm` 的登录态去调用；
+     * 否则服务端返回 401，用户会看到“会话已失效”，点重新连接还会清掉统一认证。
      */
     private suspend fun loadYdxgForm(processId: String): BpmLeaveForm {
         val generatedDocUnid = UUID.randomUUID().toString().replace("-", "")
-        val formEnv = swzxClient.get(
-            contextPath = YDXG_CTX,
-            relPath = "bpm/rest/processes/tasks/form/json",
+        val formResp = bpmGetWithRetry(
+            relPath = "processes/tasks/form/json",
             params = mapOf("processId" to processId, "docUnid" to generatedDocUnid),
         )
+        val formEnv = parseYdxgEnvelope(formResp)
         if (!formEnv.success || formEnv.data == null) {
             throw AppError.Server(
                 formEnv.httpCode,
@@ -235,8 +239,7 @@ class BpmClient @Inject constructor(
             fallbackDocUnid = generatedDocUnid,
         )
 
-        val paramsEnv = swzxClient.get(
-            contextPath = YDXG_CTX,
+        val paramsEnv = ydxgApiGet(
             relPath = "api/sm-bpm-expansion/processdefine/getProcessFormParams",
             params = buildMap {
                 put("lcid", ydxgMeta.processId)
@@ -263,11 +266,10 @@ class BpmClient @Inject constructor(
 
         val effectiveLcid = procParams.lcid.ifBlank { ydxgMeta.processId }
         val effectiveLcsqid = procParams.lcsqid.ifBlank { ydxgMeta.docUnid }
-        val effectiveObjId = procParams.objId.ifBlank { swzxClient.currentUserId(YDXG_CTX) }
+        val effectiveObjId = procParams.objId.ifBlank { userId.ifBlank { auth.prefilledAccount(com.japt.pocket.v2.domain.auth.AuthKind.CAS) } }
         val isEditable = ydxgMeta.isFirstNodeFlag == "true" || ydxgMeta.status != "ARC"
 
-        val zdflEnv = swzxClient.get(
-            contextPath = YDXG_CTX,
+        val zdflEnv = ydxgApiGet(
             relPath = "api/sm-dynamic-form/dynamicShow/queryZdflInfo",
             params = buildMap {
                 put("id", effectiveObjId)
@@ -312,7 +314,7 @@ class BpmClient @Inject constructor(
                 if (procParams.rwid.isNotBlank()) put("rwid", procParams.rwid)
             }
             val categoryName = cat.flmc.ifBlank { cat.flid }
-            val bdzdEnv = swzxClient.get(YDXG_CTX, "api/sm-dynamic-form/dynamicShow/queryBdzdInfo", bdzdParams)
+            val bdzdEnv = ydxgApiGet("api/sm-dynamic-form/dynamicShow/queryBdzdInfo", bdzdParams)
             if (!bdzdEnv.success || bdzdEnv.data == null) {
                 throw AppError.Server(
                     bdzdEnv.httpCode,
@@ -352,7 +354,7 @@ class BpmClient @Inject constructor(
                 // 远程预填接口（jkUrl）：仅当字段无值时拉取默认值
                 item.remotePrefill?.let { prefill ->
                     val preEnv = runCatching {
-                        swzxClient.get(YDXG_CTX, prefill.jkUrl.trimStart('/'), bdzdParams)
+                        ydxgApiGet(prefill.jkUrl.trimStart('/'), bdzdParams)
                     }.getOrNull()
                     val preObj = preEnv?.data as? JsonObject
                     if (preObj != null) {
@@ -376,7 +378,7 @@ class BpmClient @Inject constructor(
                         put("sign", optSpec.sign)
                         if (optSpec.isCascader) put("level", "1")
                     }
-                    val optEnv = swzxClient.get(YDXG_CTX, fullRel, query)
+                    val optEnv = ydxgApiGet(fullRel, query)
                     if (!optEnv.success || optEnv.data == null) {
                         throw AppError.Server(
                             optEnv.httpCode,
@@ -406,8 +408,7 @@ class BpmClient @Inject constructor(
         if (approvers.none { it.userId.isNotBlank() } && ydxgMeta.nextNodes.isNotEmpty()) {
             val firstNext = ydxgMeta.nextNodes.first()
             val nextEnv = runCatching {
-                swzxClient.get(
-                    contextPath = YDXG_CTX,
+                ydxgApiGet(
                     relPath = "api/sm-bpm-expansion/processdefine/getNextNodeInfo",
                     params = buildMap {
                         put("lcid", effectiveLcid)
@@ -443,7 +444,6 @@ class BpmClient @Inject constructor(
             nextNodes = ydxgMeta.nextNodes,
             extraBlockers = hiddenBlockers.toList(),
         )
-
         return BpmLeaveForm(
             processId = effectiveLcid,
             docUnid = effectiveLcsqid,
@@ -526,8 +526,7 @@ class BpmClient @Inject constructor(
         // 1. 首次提交先校验申请次数/时间限制
         if (session.isNewDocFlag == "true") {
             val checkBody = BpmFormParser.buildYdxgCheckLimitBody(session, selectedApprover)
-            val checkEnv = swzxClient.postJson(
-                contextPath = YDXG_CTX,
+            val checkEnv = ydxgApiPost(
                 relPath = "api/sm-bpm-expansion/processdefine/checkApplyLimit",
                 bodyJson = checkBody,
             )
@@ -554,8 +553,7 @@ class BpmClient @Inject constructor(
                 message = e.message ?: "表单包含暂不支持在线填写的内容，本次不会提交",
             )
         }
-        val saveEnv = swzxClient.postJson(
-            contextPath = YDXG_CTX,
+        val saveEnv = ydxgApiPost(
             relPath = "api/sm-dynamic-form/openapi/dynamic/save/all",
             bodyJson = saveAllBody,
         )
@@ -571,8 +569,7 @@ class BpmClient @Inject constructor(
         // 3. 若节点配置了分支条件表单接口，先获取分支数据
         var branchData: JsonElement? = null
         if (session.fzbdsjjk.isNotBlank()) {
-            val branchEnv = swzxClient.postJson(
-                contextPath = YDXG_CTX,
+            val branchEnv = ydxgApiPost(
                 relPath = session.fzbdsjjk.trimStart('/'),
                 bodyJson = session.processApplyInfoJson,
             )
@@ -604,8 +601,7 @@ class BpmClient @Inject constructor(
             remark = remark,
             branchFormData = branchData,
         )
-        val submitEnv = swzxClient.postJson(
-            contextPath = YDXG_CTX,
+        val submitEnv = ydxgApiPost(
             relPath = "api/sm-bpm-expansion/processdefine/saveProcessInfo",
             bodyJson = processBody,
         )
@@ -696,6 +692,102 @@ class BpmClient @Inject constructor(
     // ── Session & HTTP internals ─────────────────────────────────────────────
 
     private data class RawResp(val code: Int, val body: String, val finalUrl: String)
+    private data class YdxgEnvelope(
+        val success: Boolean,
+        val data: JsonElement?,
+        val message: String,
+        val httpCode: Int,
+    )
+
+    /**
+     * 事务中心 `/restfulBpm` 会话已被网关验证可用。移动学工的 JSON API 同样经该入口代理：
+     * 例如 `/restfulBpm/api/sm-bpm-expansion/...`。不得改用 `/ydxg/api/...`（另一套 Cookie 域/会话）。
+     */
+    private suspend fun ydxgApiGet(
+        relPath: String,
+        params: Map<String, String>,
+    ): YdxgEnvelope {
+        val path = relPath.trim().trimStart('/')
+        require(path.isNotEmpty() && !path.startsWith("http", ignoreCase = true) && !path.contains("://")) {
+            "无效的移动学工接口路径"
+        }
+        val raw = guardedRead(path) {
+            ensureSession(force = false)
+            val url = buildRestUrl("/restfulBpm/$path", params)
+            var resp = withContext(Dispatchers.IO) { executeGet(url) }
+            if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+                ensureSession(force = true)
+                resp = withContext(Dispatchers.IO) { executeGet(url) }
+                if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+                    throw AppError.ReLoginRequired("事务中心请假会话已失效，请重新连接统一身份认证")
+                }
+            }
+            resp
+        }
+        return parseYdxgEnvelope(raw)
+    }
+
+    /** 移动学工 JSON 写请求：仅明确未登录时重登补发一次；网络中断结果未知，绝不重放。 */
+    private suspend fun ydxgApiPost(relPath: String, bodyJson: String): YdxgEnvelope {
+        val path = relPath.trim().trimStart('/')
+        require(path.isNotEmpty() && !path.startsWith("http", ignoreCase = true) && !path.contains("://")) {
+            "无效的移动学工接口路径"
+        }
+        ensureSessionForWrite(path, force = false)
+        val url = buildRestUrl("/restfulBpm/$path", emptyMap(), addTimestamp = false)
+        var resp = executeWrite(path) { executeLegacyPostJson(url, bodyJson) }
+        if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+            ensureSessionForWrite(path, force = true)
+            resp = executeWrite(path) { executeLegacyPostJson(url, bodyJson) }
+            if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+                throw AppError.ReLoginRequired("事务中心请假会话已失效，请重新连接统一身份认证")
+            }
+        }
+        return parseYdxgEnvelope(resp)
+    }
+
+    private suspend fun executeLegacyPostJson(url: String, bodyJson: String): RawResp =
+        withContext(Dispatchers.IO) {
+            val headers = bpmHeaders(navigation = false, accept = ACCEPT_XHR, targetUrl = url)
+                .newBuilder()
+                .add("Content-Type", "application/json; charset=utf-8")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .headers(headers)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            noRedirectHttp.newCall(req).execute().use { resp ->
+                RawResp(resp.code, resp.body?.string().orEmpty(), resp.request.url.toString())
+            }
+        }
+
+    private fun parseYdxgEnvelope(resp: RawResp): YdxgEnvelope {
+        val root = runCatching { json.parseToJsonElement(resp.body) as? JsonObject }.getOrNull()
+        val meta = root?.get("meta") as? JsonObject
+        val data = root?.get("data")?.takeUnless { it is kotlinx.serialization.json.JsonNull }
+        val message = sequenceOf(
+            meta?.get("message"),
+            meta?.get("msg"),
+            root?.get("message"),
+            root?.get("msg"),
+        ).mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }.firstOrNull().orEmpty()
+        val explicitSuccess = sequenceOf(meta?.get("success"), root?.get("success"))
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() }
+            .firstOrNull()
+        val flagOk = when (explicitSuccess) {
+            "true", "1" -> true
+            "false", "0" -> false
+            null -> null
+            else -> false
+        }
+        val code = sequenceOf(meta?.get("statusCode"), meta?.get("code"), root?.get("statusCode"), root?.get("code"))
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull() }
+            .firstOrNull()
+        val codeOk = code == null || code == 0 || code in 200..299
+        val ok = resp.code in 200..299 && codeOk && (flagOk ?: (root != null && data != null))
+        return YdxgEnvelope(success = ok, data = data, message = message, httpCode = resp.code)
+    }
 
     private suspend fun bpmGetWithRetry(
         relPath: String,
@@ -1025,7 +1117,6 @@ class BpmClient @Inject constructor(
 
     companion object {
         const val KEY_LEAVE_FORM = "bpm_leave_form_v2"
-        private const val YDXG_CTX = "ydxg"
         private const val BPM_HOST = "swzx.japt.com.cn"
         private const val GATEWAY_APP_ID = "ly-bpm"
         private const val SYS_APP_ID = "bpm"

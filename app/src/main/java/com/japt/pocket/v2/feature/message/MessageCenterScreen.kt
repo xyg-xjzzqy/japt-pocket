@@ -66,6 +66,8 @@ import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.message.AffairCounts
+import com.japt.pocket.v2.data.message.MessageCenterErrorPolicy
 import com.japt.pocket.v2.data.message.MessageCenterRepository
 import com.japt.pocket.v2.data.message.MessageCenterRequestPolicy
 import com.japt.pocket.v2.data.message.MessageCenterSnapshot
@@ -100,7 +102,10 @@ data class MessageCenterUiState(
     val loadingFlowIds: Set<String> = emptySet(),
     val updatedAtMillis: Long = 0L,
     val loading: Boolean = false,
-    val error: String? = null,
+    val messageError: String? = null,
+    val todoError: String? = null,
+    val affairsError: String? = null,
+    val affairLoading: Boolean = false,
     val toastMessage: String? = null,
     val selectedMessage: PortalMessageItem? = null,
     val detailLoading: Boolean = false,
@@ -206,7 +211,12 @@ class MessageCenterViewModel @Inject constructor(
         refreshJob = viewModelScope.launch {
             if (!silent) {
                 _state.update { cur ->
-                    if (!isCurrentRefresh(seq, epoch)) cur else cur.copy(loading = true, error = null)
+                    if (!isCurrentRefresh(seq, epoch)) cur else cur.copy(
+                        loading = true,
+                        messageError = null,
+                        todoError = null,
+                        affairsError = null,
+                    )
                 }
             }
             try {
@@ -215,23 +225,35 @@ class MessageCenterViewModel @Inject constructor(
                     val affairResultTask = async { captureOutcome { affairRepo.refresh(tab) } }
                     val msgResult = msgResultTask.await()
                     val affairResult = affairResultTask.await()
-                    val msgError = msgResult.exceptionOrNull()
+                    val msgFailure = msgResult.exceptionOrNull()
                     val affairError = affairResult.exceptionOrNull()
-                    // 会话失效优先；消息本体失败则整体失败，保留旧快照并显示原因。
-                    (msgError as? AppError.ReLoginRequired)?.let { throw it }
+                    // 只有会话失效会中断整个页面；上游单分区失败由仓库分区返回，保留各自旧数据。
+                    (msgFailure as? AppError.ReLoginRequired)?.let { throw it }
                     (affairError as? AppError.ReLoginRequired)?.let { throw it }
-                    if (msgError != null) throw msgError
-                    val snap = msgResult.getOrThrow()
                     if (!isCurrentRefresh(seq, epoch)) return@coroutineScope
+                    val merged = msgResult.getOrNull()
+                    val snapshot = merged?.snapshot
                     _state.update { cur ->
                         val tabStillCurrent = affairToken == affairSeq && cur.affairTab == tab
+                        val messagesError = if (merged != null) merged.messagesError else msgFailure
+                        val todosError = if (merged != null) merged.todosError else msgFailure
+                        val countsError = if (merged != null) merged.countsError else msgFailure
+                        val todoText = listOfNotNull(
+                            todosError?.let { MessageCenterErrorPolicy.userMessage(it) },
+                            countsError?.let { "待办数量：${MessageCenterErrorPolicy.userMessage(it)}" },
+                        ).joinToString("；").ifBlank { null }
                         cur.copy(
-                            snapshot = snap,
+                            snapshot = snapshot ?: cur.snapshot,
                             affairs = if (affairError == null && tabStillCurrent) affairResult.getOrThrow() else cur.affairs,
-                            // 待办/审批刷新失败不把整页标成新鲜成功，明确给出部分失败错误。
-                            updatedAtMillis = if (affairError == null) System.currentTimeMillis() else cur.updatedAtMillis,
+                            updatedAtMillis = if (snapshot != null) System.currentTimeMillis() else cur.updatedAtMillis,
                             loading = false,
-                            error = affairError?.let { "待办与审批刷新失败：${it.toUserMessage()}" },
+                            messageError = messagesError?.let { MessageCenterErrorPolicy.userMessage(it) },
+                            todoError = todoText,
+                            affairsError = if (tabStillCurrent) {
+                                affairError?.let { "事务审批：${MessageCenterErrorPolicy.userMessage(it)}" }
+                            } else {
+                                cur.affairsError
+                            },
                             requiresLogin = false,
                         )
                     }
@@ -244,7 +266,9 @@ class MessageCenterViewModel @Inject constructor(
                         it.copy(
                             loading = false,
                             requiresLogin = e is AppError.ReLoginRequired || it.requiresLogin,
-                            error = e.toUserMessage(),
+                            messageError = MessageCenterErrorPolicy.userMessage(e),
+                            todoError = MessageCenterErrorPolicy.userMessage(e),
+                            affairsError = MessageCenterErrorPolicy.userMessage(e),
                         )
                     }
                 }
@@ -253,7 +277,14 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun selectAffairTab(tab: AffairTab) {
-        _state.update { it.copy(affairTab = tab) }
+        _state.update {
+            it.copy(
+                affairTab = tab,
+                affairs = if (it.affairTab == tab) it.affairs else emptyList(),
+                affairsError = null,
+                affairLoading = true,
+            )
+        }
         tabJob?.cancel()
         val epoch = authSession.currentCasAccountEpoch()
         val seq = ++affairSeq
@@ -262,7 +293,16 @@ class MessageCenterViewModel @Inject constructor(
                 val items = affairRepo.refresh(tab)
                 if (isCurrentAffair(seq, epoch, tab)) {
                     _state.update { cur ->
-                        if (cur.affairTab == tab) cur.copy(affairs = items) else cur
+                        if (cur.affairTab == tab) {
+                            cur.copy(
+                                affairs = items,
+                                affairsError = null,
+                                affairLoading = false,
+                                requiresLogin = false,
+                            )
+                        } else {
+                            cur
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -272,6 +312,8 @@ class MessageCenterViewModel @Inject constructor(
                     _state.update { cur ->
                         cur.copy(
                             affairs = cur.affairs,
+                            affairsError = "事务审批：${MessageCenterErrorPolicy.userMessage(e)}",
+                            affairLoading = false,
                             requiresLogin = e is AppError.ReLoginRequired || cur.requiresLogin,
                             toastMessage = e.toUserMessage(),
                         )
@@ -521,19 +563,22 @@ fun MessageCenterScreen(
                             unreadCount = state.snapshot.unreadCount,
                             updatedAtMillis = state.updatedAtMillis,
                             loading = state.loading,
-                            error = state.error,
+                            error = state.messageError,
                             onToggleUnreadOnly = { unreadOnly = it },
                             onOpenMessage = viewModel::openMessage,
                         )
                     } else {
                         TodosAndAffairsPane(
                             todos = state.snapshot.todos,
+                            affairCounts = state.snapshot.affairCounts,
                             affairTab = state.affairTab,
                             affairs = state.affairs,
                             flowStepsById = state.flowStepsById,
                             loadingFlowIds = state.loadingFlowIds,
                             loading = state.loading,
-                            error = state.error,
+                            todoError = state.todoError,
+                            affairsError = state.affairsError,
+                            affairLoading = state.affairLoading,
                             onSelectAffairTab = viewModel::selectAffairTab,
                             onTodoClick = { todo ->
                                 viewModel.markTodoRead(todo)
@@ -645,7 +690,13 @@ private fun MessagesListPane(
         }
 
         if (error != null && messages.isEmpty()) {
-            item(key = "msg_err") { ErrorStateCard(title = "加载失败", message = error) }
+            item(key = "msg_err") {
+                EmptyStateCard(
+                    icon = AppIcons.MarkEmailUnread,
+                    title = "校内消息暂未获取",
+                    message = error,
+                )
+            }
         } else if (loading && messages.isEmpty()) {
             item(key = "msg_skel") { SkeletonListItems(count = 4) }
         } else if (messages.isEmpty()) {
@@ -657,6 +708,11 @@ private fun MessagesListPane(
                 )
             }
         } else {
+            if (error != null) {
+                item(key = "msg_err_banner") {
+                    SectionErrorNotice(title = "消息暂时无法更新，以下为上次内容", message = error)
+                }
+            }
             items(messages, key = { it.id }) { item ->
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -715,12 +771,15 @@ private fun MessagesListPane(
 @Composable
 private fun TodosAndAffairsPane(
     todos: List<UnifiedTodoItem>,
+    affairCounts: AffairCounts,
     affairTab: AffairTab,
     affairs: List<PortalAffairItem>,
     flowStepsById: Map<String, List<PortalFlowStep>>,
     loadingFlowIds: Set<String>,
     loading: Boolean,
-    error: String?,
+    todoError: String?,
+    affairsError: String?,
+    affairLoading: Boolean,
     onSelectAffairTab: (AffairTab) -> Unit,
     onTodoClick: (UnifiedTodoItem) -> Unit,
     onExpandAffair: (PortalAffairItem) -> Unit,
@@ -730,6 +789,58 @@ private fun TodosAndAffairsPane(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (affairCounts.hasAny) {
+            item(key = "affair_counts") {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(
+                            "待办" to affairCounts.todo,
+                            "申请中" to affairCounts.apply,
+                            "已办结" to affairCounts.done,
+                        ).forEach { (label, count) ->
+                            if (count != null) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(text = label, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (todoError != null) {
+            item(key = "todo_err") {
+                if (todos.isEmpty()) {
+                    val knownCount = affairCounts.todo
+                    SectionErrorNotice(
+                        title = when {
+                            knownCount == 0 -> "当前没有待办，明细服务暂未更新"
+                            knownCount != null -> "待办共 $knownCount 条，明细暂未获取"
+                            else -> "待办明细暂未获取，请稍后重试"
+                        },
+                        message = todoError,
+                    )
+                } else {
+                    SectionErrorNotice(title = "统一待办暂未更新，以下为上次内容", message = todoError)
+                }
+            }
+        }
+
         if (todos.isNotEmpty()) {
             item(key = "unified_header") {
                 Text(
@@ -789,9 +900,9 @@ private fun TodosAndAffairsPane(
             }
         }
 
-        if (error != null && affairs.isEmpty() && todos.isEmpty()) {
-            item(key = "affair_err") { ErrorStateCard(title = "加载失败", message = error) }
-        } else if (loading && affairs.isEmpty() && todos.isEmpty()) {
+        if (affairsError != null && affairs.isEmpty()) {
+            item(key = "affair_err") { ErrorStateCard(title = "事务审批加载失败", message = affairsError) }
+        } else if ((loading || affairLoading) && affairs.isEmpty()) {
             item(key = "affair_skel") { SkeletonListItems(count = 4) }
         } else if (affairs.isEmpty()) {
             item(key = "affair_empty") {
@@ -802,6 +913,11 @@ private fun TodosAndAffairsPane(
                 )
             }
         } else {
+            if (affairsError != null) {
+                item(key = "affair_err_banner") {
+                    SectionErrorNotice(title = "事务审批暂时无法更新，以下为上次内容", message = affairsError)
+                }
+            }
             items(affairs, key = { "aff_${it.id}" }) { affair ->
                 val steps = flowStepsById[affair.id]
                 val isFlowLoading = affair.id in loadingFlowIds
@@ -872,6 +988,24 @@ private fun TodosAndAffairsPane(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SectionErrorNotice(title: String, message: String) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(text = message, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

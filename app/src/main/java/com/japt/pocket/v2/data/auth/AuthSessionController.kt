@@ -10,6 +10,7 @@ import com.japt.pocket.v2.core.network.PortalCookies
 import com.japt.pocket.v2.core.network.ZfCookies
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.auth.AuthIdentityPolicy
 import com.japt.pocket.v2.domain.auth.CasTokenPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -180,10 +181,13 @@ class AuthSessionController @Inject constructor(
             captchaCode = captchaCode?.trim(),
             otpCode = otpCode?.trim(),
         )
-        val committed = synchronized(casStateLock) {
+        val accountChanged: Boolean = synchronized<Boolean?>(casStateLock) {
             if (casEpoch != epoch) {
-                false
+                null
             } else {
+                // 同一账号重新认证只是换新 TGT，不是切换身份：不能推进账号代次，
+                // 否则完美校园、电费云账号等独立会话会被误判为换号而整体清除。
+                val changed = AuthIdentityPolicy.isAccountSwitch(tokenStore.casAccountHint, trimmedAccount)
                 tokenStore.casTgt = result.tgt
                 tokenStore.casTgtIssuedAt = System.currentTimeMillis()
                 // 显式登录成功是全新的会话起点，不能被此前的静默续签冷却窗口拦住。
@@ -199,19 +203,19 @@ class AuthSessionController @Inject constructor(
                 libCookieJar.clear()
                 bpmCookieJar.clear()
                 _casSessionVersion.update { it + 1L }
-                _casAccountEpoch.update { it + 1L }
-                true
+                if (changed) _casAccountEpoch.update { it + 1L }
+                changed
             }
-        }
-        if (!committed) {
+        } ?: run {
             throw AppError.Business("登录会话已被新的操作取代，请重试")
         }
-        // 新登录意味着新的账号身份：在发布新会话前清掉 CAS/ZF 归属的加密缓存，
-        // 避免成绩、门户、学工等页面在新账号首次同步完成前（或失败时）读到旧账号数据。
-        runCatching { cacheStore.clearOwner(AuthKind.CAS) }
-        runCatching { cacheStore.clearOwner(AuthKind.ZF) }
-        // 统一认证已切换账号：旧教务会话必然属于旧身份，立即解绑，等待统一登录第二步重新换取。
-        disconnectZfForAccountChange()
+        if (accountChanged) {
+            // 只有真正换号才清掉 CAS/ZF 归属的缓存并解绑旧教务会话；
+            // 同一账号的重新连接保留已有教务会话、完美校园会话和缓存。
+            runCatching { cacheStore.clearOwner(AuthKind.CAS) }
+            runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+            disconnectZfForAccountChange()
+        }
         publish()
     }
 
@@ -474,6 +478,7 @@ class AuthSessionController @Inject constructor(
         if (!isSameZfEpoch(expectedZfEpoch)) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
         val outcome = zfAuthClient.loginWithServiceTicket(ticket)
         if (outcome is ZfLoginOutcome.Success) {
+            var zfAccountChanged = false
             val committed = synchronized(zfStateLock) {
                 if (zfEpoch != expectedZfEpoch) {
                     false
@@ -481,13 +486,14 @@ class AuthSessionController @Inject constructor(
                     val hint = account?.trim()?.takeIf { it.isNotBlank() }
                         ?: tokenStore.casAccountHint?.takeIf { it.isNotBlank() }
                         ?: tokenStore.zfAccountHint
+                    zfAccountChanged = explicit && AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, hint)
                     tokenStore.zfLoggedIn = true
                     tokenStore.zfLoginAt = System.currentTimeMillis()
                     tokenStore.zfAccountHint = hint
                     // 票据模式不依赖教务本地密码；无感续签由 CAS 会话完成
                     tokenStore.zfSavedPassword = null
                     _zfSessionVersion.update { it + 1L }
-                    if (explicit) _zfAccountEpoch.update { it + 1L }
+                    if (zfAccountChanged) _zfAccountEpoch.update { it + 1L }
                     true
                 }
             }
@@ -496,8 +502,8 @@ class AuthSessionController @Inject constructor(
                 if (explicit) zfAuthClient.cancelPending()
                 return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
             }
-            if (explicit) {
-                // 独立的教务登录页可切换教务账号：清掉旧身份的成绩/教务缓存，界面由新会话重新同步。
+            if (zfAccountChanged) {
+                // 只有切换了教务账号才清旧身份的成绩/教务缓存；同一账号重连保留缓存。
                 runCatching { cacheStore.clearOwner(AuthKind.ZF) }
             }
             publish()
@@ -528,10 +534,12 @@ class AuthSessionController @Inject constructor(
         zfAuthClient.invalidateSession()
         val outcome = zfAuthClient.loginNative(trimmedAccount, password, captchaCode)
         if (outcome is ZfLoginOutcome.Success) {
+            var zfAccountChanged = false
             val committed = synchronized(zfStateLock) {
                 if (zfEpoch != opGen) {
                     false
                 } else {
+                    zfAccountChanged = AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, trimmedAccount)
                     tokenStore.zfLoggedIn = true
                     tokenStore.zfLoginAt = System.currentTimeMillis()
                     tokenStore.zfAccountHint = trimmedAccount
@@ -542,13 +550,15 @@ class AuthSessionController @Inject constructor(
                         tokenStore.clearSavedCredentials()
                     }
                     _zfSessionVersion.update { it + 1L }
-                    _zfAccountEpoch.update { it + 1L }
+                    if (zfAccountChanged) _zfAccountEpoch.update { it + 1L }
                     true
                 }
             }
             if (!committed) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
-            // 直接登录教务成功：旧账号的 ZF 缓存不再属于当前会话。
-            runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+            if (zfAccountChanged) {
+                // 直接登录其他教务账号：旧账号的 ZF 缓存不再属于当前会话。
+                runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+            }
         } else {
             synchronized(zfStateLock) {
                 if (zfEpoch == opGen && trimmedAccount.isNotBlank()) {

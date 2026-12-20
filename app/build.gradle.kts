@@ -26,8 +26,8 @@ android {
         applicationId = "com.japt.pocket.v2"
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 7
+        versionName = "2.3.2"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
     }
 

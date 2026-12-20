@@ -729,12 +729,17 @@ object BpmFormParser {
         val out = mutableListOf<String>()
         for (el in arr) {
             val item = el as? JsonObject ?: continue
-            val sfxs = item.str("sfxs")
-            if (sfxs == null || sfxs == "1") continue
-            if (item.str("sfbt") != "1" || item.str("sfbj") != "1") continue
-            val featureObj = item.str("bdkjcs")?.let(::parseObject)
+            if (isYdxgFieldVisible(item)) continue
+            val featureObj = ydxgFeatureObject(item)
+            if (!isYdxgFieldRequired(item, featureObj) || !isYdxgFieldEditable(item, featureObj)) continue
             val defaultVal = extractYdxgDefaultValue(featureObj)
-            val initValue = item.str("value") ?: item.str("initValue") ?: defaultVal
+            val isUnsupported = classifyUnsupported(item.str("bdkjlx")?.lowercase().orEmpty()) != null
+            val rawValue = if (isUnsupported) {
+                item.storedValue("value") ?: item.storedValue("initValue") ?: defaultVal
+            } else {
+                item.str("value") ?: item.str("initValue") ?: defaultVal
+            }
+            val initValue = canonicalUnsupportedValue(rawValue, isUnsupported = isUnsupported)
             if (initValue.isNotBlank()) continue
             val id = item.str("id") ?: item.str("blm") ?: item.str("stlm") ?: continue
             val rawTitle = item.str("title") ?: item.str("zdmc") ?: id
@@ -746,11 +751,95 @@ object BpmFormParser {
     private fun extractYdxgDefaultValue(featureObj: JsonObject?): String =
         featureObj?.get("defaultValue")?.let { dv ->
             when (dv) {
+                is JsonNull -> ""
                 is JsonPrimitive -> dv.contentOrNull.orEmpty()
-                is JsonArray -> dv.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(",")
+                is JsonArray -> if (dv.isEmpty()) "" else dv.joinToString(",") { it.toString() }
+                is JsonObject -> if (dv.isEmpty()) "" else dv.toString()
                 else -> ""
             }
         }.orEmpty()
+
+    /** 解析不同版本学工接口的布尔开关：true/1/yes/是 与 false/0/no/否 等。 */
+    private fun JsonObject.flagOn(key: String): Boolean? {
+        val primitive = this[key] as? JsonPrimitive ?: return null
+        if (primitive is JsonNull) return null
+        primitive.booleanOrNull?.let { return it }
+        return when (primitive.contentOrNull?.trim()?.lowercase()) {
+            "1", "true", "yes", "y", "on", "是", "必填", "必选", "可编辑", "显示" -> true
+            "0", "false", "no", "n", "off", "否", "非必填", "可选", "不可编辑", "隐藏" -> false
+            else -> null
+        }
+    }
+
+    private fun JsonObject.flagOnAny(vararg keys: String): Boolean? =
+        keys.firstNotNullOfOrNull { flagOn(it) }
+
+    /** 读取原始值并兼容字符串、布尔、数字、数组、对象，避免把非空附件数组误当成缺省值。 */
+    private fun JsonObject.storedValue(key: String): String? {
+        val element = this[key] ?: return null
+        if (element is JsonNull) return null
+        return when (element) {
+            is JsonPrimitive -> element.contentOrNull
+            is JsonArray -> element.toString()
+            is JsonObject -> element.toString()
+            else -> null
+        }
+    }
+
+    private fun isYdxgFieldVisible(item: JsonObject): Boolean {
+        val featureObj = ydxgFeatureObject(item)
+        val hasOfficialVisibility = item.containsKey("sfxs") && item["sfxs"] !is JsonNull
+        // 旧接口只认 sfxs=="1"；若该字段存在但值不可识别，也保持“非 1 即隐藏”的保守语义。
+        val officialVisible = if (hasOfficialVisibility) item.flagOn("sfxs") == true else null
+        val aliasVisible = item.flagOnAny("visible", "isVisible", "show", "isShow")
+            ?: featureObj?.flagOnAny("visible", "isVisible", "show", "isShow")
+        val explicitHidden = item.flagOnAny("hidden", "isHidden") == true ||
+            featureObj?.flagOnAny("hidden", "isHidden") == true
+        return (officialVisible ?: aliasVisible ?: true) && aliasVisible != false && !explicitHidden
+    }
+
+    private fun isYdxgFieldRequired(item: JsonObject, featureObj: JsonObject?): Boolean =
+        item.flagOnAny("sfbt", "required", "isRequired", "mustFill", "mustfill", "is_required", "must_fill")
+            ?: featureObj?.flagOnAny("sfbt", "required", "isRequired", "mustFill", "mustfill", "is_required", "must_fill")
+            ?: false
+
+    private fun isYdxgFieldEditable(item: JsonObject, featureObj: JsonObject?): Boolean {
+        val editable = item.flagOnAny("sfbj", "editable", "isEditable")
+            ?: featureObj?.flagOnAny("sfbj", "editable", "isEditable")
+            ?: false
+        val readOnly = item.flagOnAny("readonly", "readOnly", "isReadonly", "isReadOnly", "disabled") == true ||
+            featureObj?.flagOnAny("readonly", "readOnly", "isReadonly", "isReadOnly", "disabled") == true
+        return editable && !readOnly
+    }
+
+    /**
+     * 仅对不支持控件的存储值归一化“空”。普通文本里的 "null"、括号等可能真是用户内容，不能动。
+     * 支持空串/纯空白/JSON null/未定义、空数组、空对象及被再次 JSON 编码的上述空值；
+     * 非空附件对象、URL 或文本保持非空，确保“已有内容但提交会丢”仍被阻断。
+     */
+    private fun canonicalUnsupportedValue(raw: String, isUnsupported: Boolean): String {
+        if (!isUnsupported) return raw
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true) ||
+            trimmed.equals("undefined", ignoreCase = true)
+        ) {
+            return ""
+        }
+        val first = trimmed.first()
+        if (first == '[' || first == '{' || first == '"') {
+            val parsed = runCatching { parserJson.parseToJsonElement(trimmed) }.getOrNull()
+            when (parsed) {
+                is JsonNull -> return ""
+                is JsonArray -> if (parsed.isEmpty()) return "" else return parsed.toString()
+                is JsonObject -> if (parsed.isEmpty()) return "" else return parsed.toString()
+                is JsonPrimitive -> if (parsed.isString && parsed.content != trimmed) {
+                    return canonicalUnsupportedValue(parsed.content, isUnsupported = true)
+                }
+                else -> Unit
+            }
+        }
+        return raw
+    }
 
     fun parseYdxgFields(
         data: JsonElement?,
@@ -762,9 +851,8 @@ object BpmFormParser {
         val result = mutableListOf<YdxgParsedFieldItem>()
         for (el in arr) {
             val item = el as? JsonObject ?: continue
-            // 仅渲染前端标记可见（sfxs == "1"）的字段
-            val sfxs = item.str("sfxs")
-            if (sfxs != null && sfxs != "1") continue
+            // 仅渲染前端标记可见的字段：兼容数字/布尔/字符串，并识别显式隐藏标记。
+            if (!isYdxgFieldVisible(item)) continue
 
             val id = item.str("id") ?: item.str("blm") ?: item.str("stlm") ?: continue
             val rawTitle = item.str("title")
@@ -774,14 +862,22 @@ object BpmFormParser {
                 ?: id
             val label = cleanLabel(rawTitle).ifBlank { humanizeFallbackKey(id) }
             val bdkjlx = item.str("bdkjlx")?.lowercase().orEmpty()
-            val featureObj = item.str("bdkjcs")?.let(::parseObject)
-            val editable = isEditForm && (item.str("sfbj") == "1")
+            val featureObj = ydxgFeatureObject(item)
+            val unsupportedKind = classifyUnsupported(bdkjlx)
+            val editable = isEditForm && isYdxgFieldEditable(item, featureObj)
             // 保留服务端必填标记，即便字段不可编辑或控件暂不支持，也交由提交前审计明确阻断。
-            val required = item.str("sfbt") == "1"
+            val required = isYdxgFieldRequired(item, featureObj)
 
             val rawOptions = featureObj?.get("options")?.let(::parseOptionsElement).orEmpty()
             val defaultVal = extractYdxgDefaultValue(featureObj)
-            val initValue = item.str("value") ?: item.str("initValue") ?: defaultVal
+            val rawValue = if (unsupportedKind != null) {
+                item.storedValue("value") ?: item.storedValue("initValue") ?: defaultVal
+            } else {
+                item.str("value") ?: item.str("initValue") ?: defaultVal
+            }
+            // 上传组件的“空”在不同版本里可能是 ""、null、[]、{} 或带引号的序列化空值。
+            // 只有语义为空才允许跳过可选附件；非空文件对象/URL 仍算已有内容并阻断。
+            val initValue = canonicalUnsupportedValue(rawValue, isUnsupported = unsupportedKind != null)
             val initText = item.str("text") ?: item.str("initText") ?: ""
             val dateFormat = featureObj?.str("format")
                 ?: when (bdkjlx) {
@@ -796,7 +892,7 @@ object BpmFormParser {
                 ?: ""
 
             val rawKind = when {
-                classifyUnsupported(bdkjlx) != null -> BpmFieldKind.UNSUPPORTED
+                unsupportedKind != null -> BpmFieldKind.UNSUPPORTED
                 !editable -> BpmFieldKind.READONLY
                 bdkjlx == "textarea" -> BpmFieldKind.MULTILINE
                 bdkjlx == "number" || bdkjlx == "inputnumber" -> BpmFieldKind.NUMBER
@@ -925,11 +1021,9 @@ object BpmFormParser {
         require(oneToMany.isEmpty()) {
             "表单包含一对多子表（${oneToMany.joinToString("、") { it.flmc.ifBlank { it.flid } }}），当前版本无法构造完整 manydto，已拒绝保存不完整数据"
         }
-        val unsupported = fields.filter {
-            it.kind == BpmFieldKind.UNSUPPORTED && it.required && (values[it.key] ?: it.value).isBlank()
-        }
-        require(unsupported.isEmpty()) {
-            "表单包含必填且暂不支持在线填写的项目（${unsupported.joinToString("、") { it.label.ifBlank { it.key } }}），已拒绝保存不完整数据"
+        val unsupportedReasons = unsupportedSubmissionReasons(fields, values)
+        require(unsupportedReasons.isEmpty()) {
+            "${unsupportedReasons.joinToString(" ")}已拒绝保存不完整数据。"
         }
         val fieldByKey = fields.associateBy { it.key }
         val metasByCategory = session.fieldMetas.groupBy { it.flid }
@@ -1204,7 +1298,13 @@ object BpmFormParser {
         form: BpmLeaveForm,
         values: Map<String, String>,
     ): BpmSubmissionAudit {
-        val blockers = form.capabilityBlockers.toMutableList()
+        // capabilityBlockers 只看到表单预填值；这里必须结合当前 values 重新判断。
+        // 否则外部/旧状态把值塞进可选未支持控件时，审计会放行，而保存载荷又会跳过它。
+        val staticUnsupportedReasons = unsupportedSubmissionReasons(form.fields)
+        val blockers = form.capabilityBlockers
+            .filterNot { it in staticUnsupportedReasons }
+            .toMutableList()
+        blockers.addAll(0, unsupportedSubmissionReasons(form.fields, values))
         if (form.ydxgSession != null && form.fields.none { it.kind != BpmFieldKind.SECTION }) {
             blockers += "未获取到可填写的表单字段，请重新加载后再试；若仍失败请前往学校网页端办理。"
         }
@@ -1461,7 +1561,7 @@ object BpmFormParser {
             compLower == "taskdispatchtable" ||
             compLower == "luckyexcel" ||
             compLower == "univerdataexcel" -> "明细子表"
-        compLower.contains("upload") || compLower.contains("attachment") || compLower.contains("file") -> "附件上传"
+        isAttachmentComponentType(compLower) -> "附件上传"
         compLower.contains("signature") || compLower.contains("handsign") || compLower.contains("stamp") -> "手写签名"
         compLower.contains("geolocation") || compLower == "location" || compLower.contains("map") -> "定位签到"
         compLower.contains("scancode") || compLower.contains("qrcode") -> "扫码组件"
@@ -1738,6 +1838,13 @@ object BpmFormParser {
         val trimmed = raw.trim()
         if (!trimmed.startsWith("{")) return null
         return runCatching { parserJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+    }
+
+    /** bdkjcs 在不同版本中可能是 JSON 字符串，也可能已经解码为对象；两者都需参与元数据判断。 */
+    private fun ydxgFeatureObject(item: JsonObject): JsonObject? = when (val raw = item["bdkjcs"]) {
+        is JsonObject -> raw
+        is JsonPrimitive -> raw.contentOrNull?.let(::parseObject)
+        else -> null
     }
 
     private fun JsonObject.str(key: String): String? =

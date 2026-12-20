@@ -147,12 +147,13 @@ data class BpmLeaveForm(
         get() = fields.filter { it.kind == BpmFieldKind.UNSUPPORTED }
 
     /**
-     * 只有“必填且没有预填值”的不支持字段才真正阻断提交。
-     * 可选附件等留空项由用户和服务端共同视为未选择，跳过不上传即可；
-     * 不能因为表单里存在一个可选附件就把整张假单拦下。
+     * 不支持字段不会进入任何写接口载荷，因此以下两类都必须阻断：
+     * 1. 真正必填的字段（无论留空还是已有预填值，当前版本都无法可靠提交）；
+     * 2. 当前已有内容（预填值或调用方传入值）的可选字段，静默跳过会丢失已有数据。
+     * 只有“可选且当前确实为空”的不支持字段才可以不阻断、直接跳过。
      */
     val blockingUnsupportedFields: List<BpmField>
-        get() = unsupportedFields.filter { it.required && it.value.isBlank() }
+        get() = unsupportedFields.filter { it.required || it.value.isNotBlank() }
 
     val oneToManyCategories: List<YdxgCategoryMeta>
         get() = ydxgSession?.categories?.filter { it.isOneToMany }.orEmpty()
@@ -163,16 +164,7 @@ data class BpmLeaveForm(
      */
     val capabilityBlockers: List<String>
         get() = buildList {
-            if (blockingUnsupportedFields.isNotEmpty()) {
-                val names = blockingUnsupportedFields.joinToString("、") { f ->
-                    val type = unsupportedKindLabel(f.componentType)
-                    val label = f.label.trim()
-                    if (label.isNotBlank() && label != type) "$label（$type）" else type
-                }
-                add(
-                    "该表单包含当前版本暂不支持在线填写的项目：$names。为避免提交缺失数据，本次不会提交，请前往学校网页端完成办理。",
-                )
-            }
+            addAll(unsupportedSubmissionReasons(fields))
             if (oneToManyCategories.isNotEmpty()) {
                 val names = oneToManyCategories.joinToString("、") { it.flmc.ifBlank { it.flid } }
                 add(
@@ -197,10 +189,47 @@ data class BpmLeaveForm(
         get() = capabilityBlockers.isNotEmpty()
 }
 
+/**
+ * 生成“无法在线提交的控件”阻断原因。`values` 是提交前表单里的当前输入；
+ * 不支持控件没有可编辑 UI，但预填值或外部传入的非空值同样不能静默丢弃。
+ * 只要字段原本已有值，即使覆盖值为空白也不视为可安全放行。
+ */
+internal fun unsupportedSubmissionReasons(
+    fields: List<BpmField>,
+    values: Map<String, String> = emptyMap(),
+): List<String> {
+    val unsupported = fields.filter { it.kind == BpmFieldKind.UNSUPPORTED }
+    if (unsupported.isEmpty()) return emptyList()
+    val filled = unsupported.filter { it.value.isNotBlank() || !values[it.key].isNullOrBlank() }
+    val missingRequired = unsupported.filter {
+        it.required && it.value.isBlank() && values[it.key].isNullOrBlank()
+    }
+    return buildList {
+        if (filled.isNotEmpty()) {
+            val names = filled.joinToString("、") { it.unsupportedDisplayName() }
+            add(
+                "「$names」已有填写或预填内容，但当前版本暂不支持在线提交此类控件。为避免提交后丢失已有数据，本次不会提交，请前往学校网页端完成办理。",
+            )
+        }
+        if (missingRequired.isNotEmpty()) {
+            val names = missingRequired.joinToString("、") { it.unsupportedDisplayName() }
+            add(
+                "必填项「$names」当前版本暂不支持在线填写且尚未填写。为避免提交缺失数据，本次不会提交，请前往学校网页端完成办理。",
+            )
+        }
+    }
+}
+
+private fun BpmField.unsupportedDisplayName(): String {
+    val type = unsupportedKindLabel(componentType)
+    val text = label.trim()
+    return if (text.isNotBlank() && text != type) "$text（$type）" else type
+}
+
 private fun unsupportedKindLabel(componentType: String): String {
     val lower = componentType.trim().lowercase()
     return when {
-        lower.contains("upload") || lower.contains("attachment") || lower.contains("file") -> "附件上传"
+        isAttachmentComponentType(lower) -> "附件上传"
         lower.contains("signature") || lower.contains("handsign") || lower.contains("stamp") -> "手写签名"
         lower.contains("dynamictable") || lower.contains("subtable") || lower.contains("subform") ||
             lower.contains("taskdispatchtable") || lower.contains("excel") -> "明细子表"
@@ -209,6 +238,29 @@ private fun unsupportedKindLabel(componentType: String): String {
         lower == "selwenhao" -> "文号选择"
         else -> "暂不支持的项目"
     }
+}
+
+internal fun isAttachmentComponentType(componentType: String): Boolean {
+    val lower = componentType.trim().lowercase()
+    if (lower.isEmpty()) return false
+    // 只认控件类型里的附件语义，同时兼容各版本的英文驼峰/下划线代码与少量拼音代码。
+    if (lower.contains("upload") ||
+        lower.contains("attachment") ||
+        lower.contains("attach") ||
+        lower.contains("annex") ||
+        lower.contains("enclosure") ||
+        lower.contains("accessory")
+    ) {
+        return true
+    }
+    // 不能再对 "file" 做裸 contains：profile / userProfile 是普通资料控件，不是附件。
+    val compact = lower.filter { it.isLetterOrDigit() }
+    if (compact == "file" || compact == "files" || compact == "fj" || compact == "fujian") return true
+    val filePrefixes = setOf("input", "picker", "field", "box", "list", "choose", "chooser", "select", "selector")
+    if (compact.startsWith("file") && compact.removePrefix("file") in filePrefixes) return true
+    val fileSuffixes = setOf("multi", "image", "picture", "pic", "doc", "document", "pdf", "excel", "word", "photo", "video", "audio")
+    if (compact.endsWith("file") && compact.removeSuffix("file") in fileSuffixes) return true
+    return false
 }
 
 data class BpmSubmitResult(

@@ -11,6 +11,7 @@ import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.portal.PortalOverviewSnapshot
 import com.japt.pocket.v2.data.portal.PortalRepository
+import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardSnapshot
@@ -70,6 +71,10 @@ data class HomeUiState(
     val courseFocus: HomeCourseFocus = HomeCourseFocus(),
     val nextCountdown: CampusCountdown? = null,
     val upcomingCountdownsCount: Int = 0,
+    /** 本地偏好是否已完成首次读取；未读完前不闪现已隐藏的空状态卡。 */
+    val courseEmptyCardPrefsLoaded: Boolean = false,
+    /** “今日无课”空状态卡最近一次被滑掉的本地日期（ISO yyyy-MM-dd）；仅当天隐藏，次日自动恢复。 */
+    val courseEmptyCardDismissedDate: String? = null,
     val electricity: ElectricitySnapshot? = null,
     val wanxiaoCard: WanxiaoCardSnapshot? = null,
     val wanxiaoCardUpdatedAt: Long = 0L,
@@ -96,6 +101,12 @@ private data class HomeExtraData(
     val wanxiaoCardConnected: Boolean,
 )
 
+private data class HomeCourseUiData(
+    val focus: HomeCourseFocus,
+    val clockTickMillis: Long,
+    val dismissedDate: String?,
+)
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val authSession: AuthSessionController,
@@ -105,10 +116,13 @@ class HomeViewModel @Inject constructor(
     private val wanxiaoCardRepository: WanxiaoCardRepository,
     countdownRepository: CountdownRepository,
     private val electricityRepository: ElectricityRepository,
+    private val uiPrefsStore: UiPrefsStore,
 ) : ViewModel() {
 
     private val refreshStatus = MutableStateFlow(HomeRefreshStatus())
     private val clockTick = MutableStateFlow(System.currentTimeMillis())
+    /** 滑动后的即时隐藏值；持久化写入是异步的，先覆盖旧偏好避免卡片回弹。 */
+    private val dismissedCourseEmptyDateOverride = MutableStateFlow<String?>(null)
     private var refreshJob: Job? = null
     private var healingJob: Job? = null
     /** 每次重开刷新或退出/换号都会递增；旧协程的迟到结果/异常/finally 一律不得再写状态。 */
@@ -177,13 +191,26 @@ class HomeViewModel @Inject constructor(
         )
     }
 
+    private val courseUiFlow = combine(
+        courseFocusFlow,
+        clockTick,
+        uiPrefsStore.flow,
+        dismissedCourseEmptyDateOverride,
+    ) { focus, tick, prefs, dismissedOverride ->
+        HomeCourseUiData(
+            focus = focus,
+            clockTickMillis = tick,
+            dismissedDate = dismissedOverride ?: prefs.homeCourseEmptyDismissedDate,
+        )
+    }
+
     val state: StateFlow<HomeUiState> = combine(
         authSession.accountInfo,
         portalRepository.observeOverview(),
         zfAndCountdownFlow,
-        combine(courseFocusFlow, clockTick) { f, t -> f to t },
+        courseUiFlow,
         refreshStatus,
-    ) { account, cachedOverview, extra, (focus, tick), status ->
+    ) { account, cachedOverview, extra, courseUi, status ->
         HomeUiState(
             authReady = account.initialized,
             connectedKinds = account.connectedKinds,
@@ -198,14 +225,16 @@ class HomeViewModel @Inject constructor(
             overviewFailures = status.overviewFailures,
             zfProfile = extra.zfProfile,
             zfCalendar = extra.zfCalendar,
-            courseFocus = focus,
+            courseFocus = courseUi.focus,
             nextCountdown = extra.nextCountdown,
             upcomingCountdownsCount = extra.upcomingCountdownsCount,
+            courseEmptyCardPrefsLoaded = true,
+            courseEmptyCardDismissedDate = courseUi.dismissedDate,
             electricity = extra.electricity,
             wanxiaoCard = extra.wanxiaoCard,
             wanxiaoCardUpdatedAt = extra.wanxiaoCardUpdatedAt,
             wanxiaoCardConnected = extra.wanxiaoCardConnected,
-            clockTickMillis = tick,
+            clockTickMillis = courseUi.clockTickMillis,
             refreshing = status.refreshing,
             requiresCasLogin = status.requiresCasLogin,
             globalError = status.globalError,
@@ -281,6 +310,21 @@ class HomeViewModel @Inject constructor(
 
     fun consumeGlobalError() {
         refreshStatus.update { it.copy(globalError = null) }
+    }
+
+    /** 用户把“今日无课”空状态卡滑出屏幕后调用；仅记住当天，次日自动重新展示。 */
+    fun dismissEmptyCourseCard() {
+        val today = LocalDate.now().toString()
+        dismissedCourseEmptyDateOverride.value = today
+        viewModelScope.launch {
+            try {
+                uiPrefsStore.setHomeCourseEmptyDismissedDate(today)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 持久化失败仍保留本次进程内的即时隐藏，不影响首页其他功能。
+            }
+        }
     }
 
     fun ensureLoaded(maxAgeMs: Long = 5 * 60_000L) {

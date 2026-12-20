@@ -24,11 +24,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,11 +42,26 @@ data class OfficialSearchPage(
     val hasMore: Boolean,
 )
 
+/**
+ * 公告专用客户端：不共享校园服务的 keep-alive 连接池，避免偶发选中已被官网关闭的连接。
+ * 其余 DNS、超时、重试、限速与拦截器策略从共享客户端继承。
+ */
+internal fun newNoticeHttpClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
+    .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+    .build()
+
 @Singleton
 class NoticeRepository @Inject constructor(
     @WebHttp private val http: OkHttpClient,
     private val cacheStore: EncryptedCacheStore,
 ) {
+    /**
+     * 官网前端服务器的 keep-alive 连接经常在服务端静默失效。共享 OkHttp 连接池会反复选中
+     * 这些已被对端关闭的连接，表现为列表偶发超时、正文刷新报 "unexpected end of stream"。
+     * 公告请求量很小，禁用连接复用、按需新建连接更稳定；保留外层 IPv4 优先与瞬时故障重试。
+     */
+    private val client: OkHttpClient = newNoticeHttpClient(http)
+
     fun observeList(channelId: String): Flow<CachedSnapshot<NoticeListSnapshot>?> =
         cacheStore.observe(listKey(channelId), NoticeListSnapshot.serializer())
 
@@ -124,7 +141,10 @@ class NoticeRepository @Inject constructor(
         Result.failure(e)
     }
 
-    /** 原生下载公告内嵌图片字节（上限 4MB），供 Compose 直接渲染，无需跳转外部浏览器。 */
+    /**
+     * 原生下载公告内嵌图片字节（上限 16MB），供 Compose 直接渲染，无需跳转外部浏览器。
+     * 学校官网新闻配图经常是未压缩的 1–6MB 原图，旧上限 4MB 会把正常配图直接判成加载失败。
+     */
     suspend fun fetchImageBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
@@ -132,11 +152,11 @@ class NoticeRepository @Inject constructor(
                 .header("Referer", SchoolConfig.NOTICE_SITE)
                 .get()
                 .build()
-            http.newCall(req).execute().use { r ->
+            client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return@use null
                 val len = r.body?.contentLength() ?: -1L
-                if (len > 4 * 1024 * 1024L) return@use null
-                r.body?.bytes()?.takeIf { it.isNotEmpty() && it.size <= 4 * 1024 * 1024 }
+                if (len > MAX_NOTICE_IMAGE_BYTES) return@use null
+                r.body?.bytes()?.takeIf { it.isNotEmpty() && it.size <= MAX_NOTICE_IMAGE_BYTES }
             }
         }.getOrNull()
     }
@@ -193,7 +213,7 @@ class NoticeRepository @Inject constructor(
             .build()
 
         val raw = try {
-            http.newCall(req).execute().use { r ->
+            client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) throw AppError.Server(r.code, "官网全站搜索暂不可用（HTTP ${r.code}）")
                 r.body?.string().orEmpty()
             }
@@ -213,7 +233,7 @@ class NoticeRepository @Inject constructor(
 
     private suspend fun getHtml(url: String): String = withContext(Dispatchers.IO) {
         val resp = try {
-            http.newCall(Request.Builder().url(url).get().build()).execute()
+            client.newCall(Request.Builder().url(url).get().build()).execute()
         } catch (e: IOException) {
             throw AppError.Network("连接学校官网失败：${TransportFailure.userReason(e)}", e)
         }
@@ -229,6 +249,7 @@ class NoticeRepository @Inject constructor(
 
     companion object {
         private const val KEY_READ_IDS = "notice_read_ids"
+        internal const val MAX_NOTICE_IMAGE_BYTES = 16L * 1024 * 1024
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val searchJson = Json { ignoreUnknownKeys = true; isLenient = true }
 

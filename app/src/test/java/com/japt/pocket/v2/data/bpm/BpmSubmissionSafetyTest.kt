@@ -217,7 +217,7 @@ class BpmSubmissionSafetyTest {
     }
 
     @Test
-    fun ydxgRequiredUploadWithPrefilledValueIsKeptInsteadOfTreatedAsMissing() {
+    fun ydxgRequiredUploadWithPrefilledValueIsBlockedBecauseSaveCannotCarryIt() {
         val rawFields = Json.parseToJsonElement(
             "[${ydxgField("f_file", "已有材料", "upload", sfbt = "1", value = "file_123")},${
                 ydxgField("f_memo", "备注", "input", sfbt = "1", value = "ok")
@@ -241,15 +241,349 @@ class BpmSubmissionSafetyTest {
             fields = parsed.map { it.field },
             ydxgSession = session,
         )
-        assertTrue(form.blockingUnsupportedFields.isEmpty())
+        assertEquals(listOf("f_file"), form.blockingUnsupportedFields.map { it.key })
         val audit = BpmFormParser.auditSubmission(form, mapOf("f_memo" to "ok"))
-        assertTrue("已有附件值不应被误判成缺失：${audit.blockers}", audit.canSubmit)
-        val body = BpmFormParser.buildYdxgSaveAllBody(
-            session = session,
-            fields = parsed.map { it.field },
-            values = mapOf("f_memo" to "ok"),
+        assertFalse("已有必填附件但无法随保存提交时必须阻断：${audit.blockers}", audit.canSubmit)
+        assertTrue(audit.blockers.any { it.contains("已有材料") && it.contains("附件上传") && it.contains("已有") })
+        assertTrue(audit.missingRequired.isEmpty())
+        val saveError = runCatching {
+            BpmFormParser.buildYdxgSaveAllBody(
+                session = session,
+                fields = parsed.map { it.field },
+                values = mapOf("f_memo" to "ok"),
+            )
+        }.exceptionOrNull()
+        assertTrue("不能生成一个悄悄漏掉已有附件的 onedto", saveError is IllegalArgumentException)
+        assertTrue(saveError?.message.orEmpty().contains("已有材料"))
+    }
+
+    @Test
+    fun ydxgOptionalUploadWithPrefilledValueIsBlockedAndCannotBeSaved() {
+        val rawFields = Json.parseToJsonElement(
+            "[${ydxgField("f_file", "补充材料", "upload", sfbt = "0", value = "file_123")},${
+                ydxgField("f_memo", "备注", "input", sfbt = "1", value = "")
+            }]",
         )
-        assertFalse(body.contains("f_file"))
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        val upload = parsed.first { it.field.key == "f_file" }
+        assertFalse(upload.field.required)
+        assertEquals("file_123", upload.field.value)
+        val session = YdxgFormSession(
+            lcid = "proc_1",
+            lcsqid = "doc_1",
+            objId = "stu_1",
+            categories = listOf(cat),
+            fieldMetas = parsed.map { it.meta },
+        )
+        val form = BpmLeaveForm(
+            processId = "proc_1",
+            docUnid = "doc_1",
+            fields = parsed.map { it.field },
+            ydxgSession = session,
+        )
+        assertEquals(listOf("f_file"), form.blockingUnsupportedFields.map { it.key })
+        val audit = BpmFormParser.auditSubmission(form, mapOf("f_memo" to "家中有事"))
+        assertFalse("可选但已有附件时仍不能悄悄丢掉：${audit.blockers}", audit.canSubmit)
+        assertTrue(audit.blockers.any { it.contains("补充材料") && it.contains("附件上传") && it.contains("已有填写") })
+        assertFalse("这是已有内容无法携带，不是必填项缺失：${audit.blockers}", audit.blockers.any { it.contains("必填项") })
+        assertTrue(audit.missingRequired.isEmpty())
+        val saveError = runCatching {
+            BpmFormParser.buildYdxgSaveAllBody(
+                session = session,
+                fields = parsed.map { it.field },
+                values = mapOf("f_memo" to "家中有事"),
+            )
+        }.exceptionOrNull()
+        assertTrue("可选附件已有服务端值时，save-all 也必须拒绝漏报", saveError is IllegalArgumentException)
+        assertTrue(saveError?.message.orEmpty().contains("补充材料"))
+    }
+
+    @Test
+    fun ydxgEmptyOptionalAttachmentsAcrossMetadataVersionsDoNotBlock() {
+        val attachmentVariants = listOf(
+            // bool 与数值标志，以及同一语义的不同大小写/下划线名称
+            """{"id":"f_file","title":"附件","bdkjlx":"upload","sfxs":true,"sfbj":true,"sfbt":false,"value":""}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"fileUpload","sfxs":1,"sfbj":1,"sfbt":0,"value":"[]"}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"attachment","sfxs":"true","sfbj":"true","sfbt":"false","value":"  "}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"upload_image","sfxs":"1","sfbj":"0","sfbt":"0","value":"{}"}""",
+            // 可选只读附件仍无可提交能力，但未填写时不应阻断；required 可能是 sfbt 的别名
+            """{"id":"f_file","title":"附件","bdkjlx":"annex","sfxs":"1","sfbj":"1","required":false,"value":"{}"}""",
+            // 服务端可能把空附件序列化为带引号的字符串、JSON null、undefined 或真实空容器
+            """{"id":"f_file","title":"附件","bdkjlx":"pic_upload","sfxs":"1","sfbj":"1","sfbt":"0","value":"\"[]\""}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"fujian_upload","sfxs":"1","sfbj":"1","sfbt":"0","value":"null"}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"file_upload","sfxs":"1","sfbj":"1","sfbt":"0","value":"undefined"}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"fileInput","sfxs":"1","sfbj":"1","sfbt":"否","value":[]}""",
+            """{"id":"f_file","title":"附件","bdkjlx":"upload","sfxs":"1","sfbj":"1","sfbt":"否","value":{}}""",
+            // 扩展元数据可能是已解码对象而不是 JSON 字符串，且 sfbt/sfbj 可能只在对象内。
+            """{"id":"f_file","title":"附件","bdkjlx":"upload","sfxs":"1","value":"","bdkjcs":{"sfbt":false,"sfbj":false,"defaultValue":"[]"}}""",
+        )
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        for ((index, rawAttachment) in attachmentVariants.withIndex()) {
+            val rawFields = Json.parseToJsonElement(
+                "[$rawAttachment,${ydxgField("f_memo", "备注", "input", sfbt = "1", value = "ok")}]",
+            )
+            val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+            val upload = parsed.first { it.field.key == "f_file" }
+            assertEquals(BpmFieldKind.UNSUPPORTED, upload.field.kind)
+            assertFalse("变体 $index 应为可选: ${upload.field}", upload.field.required)
+            assertTrue("空附件序列化形式不应被当成已有值，变体 $index: '${upload.field.value}'", upload.field.value.isBlank())
+            val session = YdxgFormSession(
+                lcid = "proc_1",
+                lcsqid = "doc_1",
+                objId = "stu_1",
+                categories = listOf(cat),
+                fieldMetas = parsed.map { it.meta },
+            )
+            val form = BpmLeaveForm(
+                processId = "proc_1",
+                docUnid = "doc_1",
+                fields = parsed.map { it.field },
+                ydxgSession = session,
+            )
+            assertTrue("可选空控件不应进入阻断列表，变体 $index", form.blockingUnsupportedFields.isEmpty())
+            val audit = BpmFormParser.auditSubmission(form, mapOf("f_memo" to "ok", "f_file" to ""))
+            assertTrue("空且可选附件必须放行，变体 $index：${audit.blockers}", audit.canSubmit)
+            assertTrue(audit.blockers.isEmpty())
+        }
+    }
+
+    @Test
+    fun ydxgHiddenAttachmentMetadataStillHonorsRequiredAndEmptyValue() {
+        val rawFields = Json.parseToJsonElement(
+            """[
+                {"id":"f_hidden_optional","title":"隐藏可选附件","bdkjlx":"upload","sfxs":false,"sfbj":true,"sfbt":false,"value":[]},
+                {"id":"f_hidden_required","title":"隐藏必填附件","bdkjlx":"upload","sfxs":"0","sfbj":true,"sfbt":true,"value":"{}"},
+                {
+                    "id":"f_hidden_obj_optional","title":"对象元数据隐藏可选附件","bdkjlx":"upload","value":"",
+                    "bdkjcs":{"visible":false,"required":false,"editable":true}
+                },
+                {
+                    "id":"f_hidden_obj_required","title":"对象元数据隐藏必填附件","bdkjlx":"upload","sfxs":0,"value":"",
+                    "bdkjcs":{"sfbt":true,"sfbj":true,"defaultValue":[]}
+                }
+            ]""",
+        )
+        val hidden = BpmFormParser.collectYdxgHiddenBlockers(rawFields)
+        assertEquals(listOf("隐藏必填附件", "对象元数据隐藏必填附件"), hidden)
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        assertTrue("隐藏控件不属于可见表单，但其中必填项已由隐藏审计拦截", parsed.isEmpty())
+    }
+
+    @Test
+    fun ydxgRequiredEmptyUploadWithBooleanMetadataBlocksAsMissingUnsupported() {
+        val rawFields = Json.parseToJsonElement(
+            """[
+                {"id":"f_file","title":"必交附件","bdkjlx":"upload","sfxs":true,"sfbj":true,"sfbt":true,"value":[]},
+                {"id":"f_memo","title":"备注","bdkjlx":"input","sfxs":true,"sfbt":true,"value":"ok"}
+            ]""",
+        )
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        val upload = parsed.first { it.field.key == "f_file" }.field
+        assertTrue(upload.required)
+        assertTrue(upload.value.isBlank())
+        val session = YdxgFormSession(
+            lcid = "proc_1",
+            lcsqid = "doc_1",
+            objId = "stu_1",
+            categories = listOf(cat),
+            fieldMetas = parsed.map { it.meta },
+        )
+        val fields = parsed.map { it.field }
+        val form = BpmLeaveForm(
+            processId = "proc_1",
+            docUnid = "doc_1",
+            fields = fields,
+            ydxgSession = session,
+        )
+        val audit = BpmFormParser.auditSubmission(form, mapOf("f_memo" to "ok"))
+        assertFalse("真正必填的附件为空仍须阻断", audit.canSubmit)
+        assertTrue(audit.blockers.any { it.contains("必填项") && it.contains("必交附件") && it.contains("附件上传") })
+        assertTrue("不支持项的缺失由 blockers 表达，不能混成可填写字段缺失", audit.missingRequired.isEmpty())
+        val saveError = runCatching {
+            BpmFormParser.buildYdxgSaveAllBody(session = session, fields = fields, values = mapOf("f_memo" to "ok"))
+        }.exceptionOrNull()
+        assertTrue(saveError is IllegalArgumentException)
+        assertTrue(saveError?.message.orEmpty().contains("必交附件"))
+    }
+
+    @Test
+    fun ydxgOptionalUploadWithExistingStructuredValueBlocksEvenWhenFlagIsNotRequired() {
+        val rawFields = Json.parseToJsonElement(
+            """[
+                {
+                    "id":"f_file","title":"佐证材料","bdkjlx":"upload","sfxs":"1","sfbj":"1","sfbt":false,
+                    "value":[{"fileId":"f_1","fileName":"proof.pdf"}]
+                },
+                {"id":"f_memo","title":"备注","bdkjlx":"input","sfxs":"1","sfbt":"1","value":"ok"}
+            ]""",
+        )
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        val upload = parsed.first { it.field.key == "f_file" }.field
+        assertFalse(upload.required)
+        assertTrue(upload.value.contains("proof.pdf"))
+        val session = YdxgFormSession(
+            lcid = "proc_1",
+            lcsqid = "doc_1",
+            objId = "stu_1",
+            categories = listOf(cat),
+            fieldMetas = parsed.map { it.meta },
+        )
+        val fields = parsed.map { it.field }
+        val form = BpmLeaveForm(
+            processId = "proc_1",
+            docUnid = "doc_1",
+            fields = fields,
+            ydxgSession = session,
+        )
+        assertEquals(listOf("f_file"), form.blockingUnsupportedFields.map { it.key })
+        val audit = BpmFormParser.auditSubmission(form, mapOf("f_memo" to "ok"))
+        assertFalse(audit.canSubmit)
+        assertTrue(audit.blockers.any { it.contains("佐证材料") && it.contains("附件上传") && it.contains("已有填写") })
+        assertFalse(audit.blockers.any { it.contains("必填项") })
+        val saveError = runCatching {
+            BpmFormParser.buildYdxgSaveAllBody(session = session, fields = fields, values = mapOf("f_memo" to "ok"))
+        }.exceptionOrNull()
+        assertTrue("真实非空附件数组不能被当作空容器漏报", saveError is IllegalArgumentException)
+    }
+
+    @Test
+    fun ydxgRuntimeValuesCannotBypassUnsupportedValueSafety() {
+        val rawFields = Json.parseToJsonElement(
+            "[${ydxgField("f_file", "补充材料", "upload", sfbt = "0", value = "")},${
+                ydxgField("f_memo", "备注", "input", sfbt = "1", value = "")
+            }]",
+        )
+        val cat = YdxgCategoryMeta(flid = "cat_1", flmc = "材料", pxh = 1)
+        val parsed = BpmFormParser.parseYdxgFields(rawFields, cat, isEditForm = true)
+        val session = YdxgFormSession(
+            lcid = "proc_1",
+            lcsqid = "doc_1",
+            objId = "stu_1",
+            categories = listOf(cat),
+            fieldMetas = parsed.map { it.meta },
+        )
+        val fields = parsed.map { it.field }
+        val form = BpmLeaveForm(
+            processId = "proc_1",
+            docUnid = "doc_1",
+            fields = fields,
+            ydxgSession = session,
+        )
+        for (emptyText in listOf("", "   ")) {
+            val allowed = BpmFormParser.auditSubmission(
+                form,
+                mapOf("f_memo" to "家中有事", "f_file" to emptyText),
+            )
+            assertTrue("空值覆盖仍应放行可选附件：'$emptyText'", allowed.canSubmit)
+            assertTrue(allowed.blockers.isEmpty())
+        }
+        val blocked = BpmFormParser.auditSubmission(
+            form,
+            mapOf("f_memo" to "家中有事", "f_file" to "uploaded_but_not_submittable.pdf"),
+        )
+        assertFalse("即使实时值来自调用方，非空不可提交值也不能被漏掉", blocked.canSubmit)
+        assertTrue(blocked.blockers.any { it.contains("补充材料") && it.contains("附件上传") && it.contains("已有填写") })
+        val saveError = runCatching {
+            BpmFormParser.buildYdxgSaveAllBody(
+                session = session,
+                fields = fields,
+                values = mapOf("f_memo" to "家中有事", "f_file" to "uploaded_but_not_submittable.pdf"),
+            )
+        }.exceptionOrNull()
+        assertTrue(saveError is IllegalArgumentException)
+
+        // 服务端预填了值，即使调用方误传空覆盖，也不能掩盖已有数据。
+        val prefilledParsed = BpmFormParser.parseYdxgFields(
+            Json.parseToJsonElement(
+                "[${ydxgField("f_file", "补充材料", "upload", sfbt = "0", value = "server_file")},${
+                    ydxgField("f_memo", "备注", "input", sfbt = "1", value = "")
+                }]",
+            ),
+            cat,
+            isEditForm = true,
+        )
+        val prefilledForm = BpmLeaveForm(
+            processId = "proc_1",
+            docUnid = "doc_1",
+            fields = prefilledParsed.map { it.field },
+            ydxgSession = session.copy(fieldMetas = prefilledParsed.map { it.meta }),
+        )
+        val stillBlocked = BpmFormParser.auditSubmission(
+            prefilledForm,
+            mapOf("f_memo" to "家中有事", "f_file" to ""),
+        )
+        assertFalse("空覆盖不能把服务端已有附件抹掉后放行", stillBlocked.canSubmit)
+        assertTrue(stillBlocked.blockers.any { it.contains("补充材料") && it.contains("已有填写") })
+    }
+
+    @Test
+    fun standardOptionalUploadWithPrefilledValueBlocksInsteadOfSilentlyDropping() {
+        val rawDesigner = """
+            [
+              {
+                "name": "TableLayout",
+                "children": [
+                  {
+                    "name": "tr",
+                    "children": [
+                      { "name": "td", "children": [{ "name": "Label", "props": { "text": "补充材料" } }] },
+                      { "name": "td", "children": [{ "name": "Upload", "props": { "name": "fj_optional", "required": false } }] }
+                    ]
+                  },
+                  {
+                    "name": "tr",
+                    "children": [
+                      { "name": "td", "children": [{ "name": "Label", "props": { "text": "请假事由" } }] },
+                      { "name": "td", "children": [{ "name": "Textarea", "props": { "name": "qjyy", "required": true } }] }
+                    ]
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val fields = BpmFormParser.parseDesignerConfig(
+            raw = rawDesigner,
+            prefilledValues = mapOf("fj_optional" to "server_file_1"),
+        )
+        val upload = fields.first { it.key == "fj_optional" }
+        assertEquals(BpmFieldKind.UNSUPPORTED, upload.kind)
+        assertFalse(upload.required)
+        assertEquals("server_file_1", upload.value)
+        val form = BpmLeaveForm(processId = "proc_std", docUnid = "doc_std", fields = fields)
+        assertEquals(listOf("fj_optional"), form.blockingUnsupportedFields.map { it.key })
+        val audit = BpmFormParser.auditSubmission(form, mapOf("qjyy" to "家中急事"))
+        assertFalse("普通流程的可选附件已有值时也不能静默丢弃", audit.canSubmit)
+        assertTrue(audit.blockers.any { it.contains("附件上传") && it.contains("已有填写") && it.contains("补充材料") })
+        assertTrue(audit.missingRequired.isEmpty())
+    }
+
+    @Test
+    fun unknownRequiredUnsupportedWidgetStillBlocksWhileUnknownOptionalBlankDoesNot() {
+        val requiredUnknown = BpmField(
+            key = "custom_score",
+            label = "自定义评分",
+            kind = BpmFieldKind.UNSUPPORTED,
+            required = true,
+            componentType = "customWidget",
+            value = "",
+        )
+        val requiredForm = BpmLeaveForm(processId = "proc_std", docUnid = "doc_std", fields = listOf(requiredUnknown))
+        assertEquals(listOf("custom_score"), requiredForm.blockingUnsupportedFields.map { it.key })
+        val requiredAudit = BpmFormParser.auditSubmission(requiredForm, emptyMap())
+        assertFalse("未知控件不能因为不是附件就被放行", requiredAudit.canSubmit)
+        assertTrue(requiredAudit.blockers.any { it.contains("必填项") && it.contains("自定义评分") && it.contains("暂不支持的项目") })
+        assertTrue(requiredAudit.missingRequired.isEmpty())
+
+        val optionalUnknown = requiredUnknown.copy(key = "custom_optional", label = "自定义备注", required = false)
+        val optionalForm = BpmLeaveForm(processId = "proc_std", docUnid = "doc_std", fields = listOf(optionalUnknown))
+        val optionalAudit = BpmFormParser.auditSubmission(optionalForm, emptyMap())
+        assertTrue("空且可选的未知控件不应阻断，不论控件是否为附件", optionalAudit.canSubmit)
+        assertTrue(optionalForm.blockingUnsupportedFields.isEmpty())
+        assertTrue(optionalAudit.blockers.isEmpty())
     }
 
     @Test

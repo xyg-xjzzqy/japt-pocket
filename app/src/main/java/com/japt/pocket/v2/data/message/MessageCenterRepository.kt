@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,21 +39,31 @@ class MessageCenterRepository @Inject constructor(
     fun observeSnapshot(): Flow<CachedSnapshot<MessageCenterSnapshot>?> =
         cacheStore.observe(CACHE_KEY, MessageCenterSnapshot.serializer())
 
-    suspend fun refresh(): MessageCenterSnapshot = coroutineScope {
+    suspend fun refresh(): MessageCenterRefreshResult = coroutineScope {
         val epoch = authSession.currentCasAccountEpoch()
         val msgTask = async { captureOutcome { fetchMessages() } }
         val todoTask = async { captureOutcome { fetchUnifiedTodos() } }
-        when (val merged = MessageCenterRefreshPolicy.merge(msgTask.await(), todoTask.await())) {
-            is MessageRefreshMerge.Success -> {
-                // 只有消息与待办都成功才整体替换缓存；失败/部分失败绝不写旧值混充新鲜数据。
-                cacheMutex.withLock {
-                    if (epoch == authSession.currentCasAccountEpoch()) {
-                        cacheStore.put(CACHE_KEY, AuthKind.CAS, merged.snapshot, MessageCenterSnapshot.serializer())
-                    }
-                }
-                merged.snapshot
+        val countTask = async { captureOutcome { fetchAffairCounts() } }
+        val messages = msgTask.await()
+        val todos = todoTask.await()
+        val counts = countTask.await()
+
+        cacheMutex.withLock {
+            // get 会切换到 IO 调度器挂起；读缓存前后都核对账号代次，旧账号结果不得写入新账号缓存。
+            if (epoch != authSession.currentCasAccountEpoch()) {
+                return@withLock MessageCenterRefreshPolicy.merge(null, messages, todos, counts)
+                    .copy(snapshot = null)
             }
-            is MessageRefreshMerge.Failure -> throw merged.error
+            val previous = cacheStore.get(CACHE_KEY, MessageCenterSnapshot.serializer())?.value
+            if (epoch != authSession.currentCasAccountEpoch()) {
+                return@withLock MessageCenterRefreshPolicy.merge(null, messages, todos, counts)
+                    .copy(snapshot = null)
+            }
+            val merged = MessageCenterRefreshPolicy.merge(previous, messages, todos, counts)
+            if (merged.snapshot != null) {
+                cacheStore.put(CACHE_KEY, AuthKind.CAS, merged.snapshot, MessageCenterSnapshot.serializer())
+            }
+            merged
         }
     }
 
@@ -110,33 +122,69 @@ class MessageCenterRepository @Inject constructor(
     }
 
     private suspend fun fetchMessages(): List<PortalMessageItem> {
-        val env = portalClient.get(
-            "api/uppmessage/message/queryUserMessagePage",
-            messagePageParams(pageNum = 1, pageSize = 30),
+        var last: PortalClient.Envelope? = null
+        for ((_, params) in MESSAGE_QUERY_VARIANTS) {
+            val env = portalClient.get("api/uppmessage/message/queryUserMessagePage", params)
+            if (env.statusCode == PortalClient.RELOGIN_CODE) {
+                throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+            }
+            if (env.success && env.data != null) {
+                return MessageCenterParser.parseMessages(env.data)
+            }
+            last = env
+        }
+        val env = last
+        throw AppError.Server(
+            env?.httpCode ?: 200,
+            MessageCenterErrorPolicy.serviceUnavailableMessage(
+                "校内消息服务暂时不可用，请稍后重试；不影响待办与事务审批",
+                env,
+            ),
         )
-        if (env.statusCode == PortalClient.RELOGIN_CODE) {
-            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
-        }
-        if (!env.success || env.data == null) {
-            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载校内消息失败" })
-        }
-        return MessageCenterParser.parseMessages(env.data)
     }
 
     private suspend fun fetchUnifiedTodos(): List<UnifiedTodoItem> {
-        val body = buildJsonObject {
-            put("pageNum", 1)
-            put("pageSize", 30)
-            put("status", "0")
-        }.toString()
+        val body = TODO_PAGE_BODY
         val env = portalClient.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", body)
         if (env.statusCode == PortalClient.RELOGIN_CODE) {
             throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
         }
         if (!env.success || env.data == null) {
-            throw AppError.Server(env.httpCode, env.message.ifBlank { "加载统一待办失败" })
+            throw AppError.Server(
+                env.httpCode,
+                MessageCenterErrorPolicy.serviceUnavailableMessage(
+                    "服务暂时不可用，请稍后重试",
+                    env,
+                ),
+            )
+        }
+        // 有些网关把业务失败包装成 meta.success=true + data.success=false；
+        // 这种响应不是“零条待办”，必须保留失败语义，避免把旧待办清空。
+        if (MessageCenterParser.isExplicitBusinessFailure(env.data)) {
+            throw AppError.Server(env.httpCode, "统一待办服务暂时不可用，请稍后重试")
         }
         return MessageCenterParser.parseTodos(env.data)
+    }
+
+    private suspend fun fetchAffairCounts(): AffairCounts {
+        val env = portalClient.get(
+            "api/uppcard/affairCenter/queryTabItems",
+            mapOf("isCount" to "1"),
+        )
+        if (env.statusCode == PortalClient.RELOGIN_CODE) {
+            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        }
+        if (!env.success || env.data == null) {
+            throw AppError.Server(
+                env.httpCode,
+                MessageCenterErrorPolicy.serviceUnavailableMessage(
+                    "服务暂时不可用，请稍后重试",
+                    env,
+                ),
+            )
+        }
+        return MessageCenterParser.parseAffairCounts(env.data)
+            ?: throw AppError.Parse("事务中心计数返回格式异常")
     }
 
     private suspend fun updateCache(
@@ -164,22 +212,37 @@ class MessageCenterRepository @Inject constructor(
     companion object {
         const val CACHE_KEY = "portal_message_center_v1"
 
+        internal val MESSAGE_QUERY_VARIANTS: List<Pair<String, Map<String, String>>> = listOf(
+            "official" to mapOf(
+                "sorter" to "",
+                "unreadOnly" to "false",
+                "readStoreOnly" to "false",
+                "readTodayOnly" to "false",
+                "pageNum" to "1",
+                "pageSize" to "20",
+                "messageTypeId" to "",
+            ),
+            "full" to messagePageParams(pageNum = 1, pageSize = 30),
+            "minimal" to mapOf("pageNum" to "1", "pageSize" to "30", "unreadOnly" to "false"),
+            "brief-page" to mapOf("pageNum" to "1", "pageSize" to "30"),
+        )
+
         /**
-         * 门户消息中心实际发送的分页条件。服务端要求把筛选/排序开关一并带上，
-         * 只传 pageNum/pageSize 会被判为参数不完整而返回业务失败。
+         * 门户消息中心实际发送的分页条件。keyword 即使没有搜索词也必须发送空串，
+         * 这与门户消息页的初始请求保持一致。
          */
         internal fun messagePageParams(
             pageNum: Int,
             pageSize: Int,
             messageTypeId: String = "",
-            keyword: String? = null,
+            keyword: String = "",
             sorter: String = "",
             unreadOnly: Boolean = false,
             readStoreOnly: Boolean = false,
             readTodayOnly: Boolean = false,
         ): Map<String, String> = buildMap {
             put("sorter", sorter)
-            if (keyword != null) put("keyword", keyword)
+            put("keyword", keyword)
             put("unreadOnly", unreadOnly.toString())
             put("readStoreOnly", readStoreOnly.toString())
             put("readTodayOnly", readTodayOnly.toString())
@@ -189,10 +252,85 @@ class MessageCenterRepository @Inject constructor(
         }
 
         internal const val MARK_ALL_READ_BODY = "{\"messageTypeId\":\"\"}"
+
+        /**
+         * 门户统一待办页分页条件。保留原有字段与默认值，确保旧服务端仍可解析。
+         */
+        internal val TODO_PAGE_BODY: String = buildJsonObject {
+            put("pageNum", 1)
+            put("pageSize", 30)
+            put("status", "0")
+        }.toString()
+
+        /**
+         * 门户统一待办页首次加载时由 getSelItems 的默认筛选项生成：
+         * 类型=我的待办(myTodo)、状态=待办(todo)、来源=办事大厅(swzx)。
+         * 后端要求 condition 为这种单引号 JSON 文本，而不是空串。
+         */
+        internal const val DEFAULT_TODO_CONDITION =
+            "{'type':'mytodo','status':'todo','origin':'swzx'}"
     }
 }
 
 object MessageCenterParser {
+
+    /** 识别包在 HTTP/meta 成功外层的业务失败；成功空列表不受影响。 */
+    fun isExplicitBusinessFailure(data: JsonElement?): Boolean {
+        val obj = data as? JsonObject ?: return false
+        fun badFlag(value: JsonElement?): Boolean {
+            val text = (value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?.trim()?.lowercase() ?: return false
+            return text == "false" || text == "0"
+        }
+        if (obj.containsKey("success") && badFlag(obj["success"])) return true
+        val meta = obj["meta"] as? JsonObject
+        if (meta != null && meta.containsKey("success") && badFlag(meta["success"])) return true
+        val code = (obj["code"] ?: obj["statusCode"] ?: meta?.get("code") ?: meta?.get("statusCode"))
+            as? kotlinx.serialization.json.JsonPrimitive
+        if (code != null) {
+            val n = code.contentOrNull?.trim()?.toIntOrNull()
+                ?: return true
+            if (n != 0 && n != 200) return true
+        }
+        return false
+    }
+
+    /**
+     * 解析 `queryTabItems?isCount=1` 的官方数组：
+     * `[{ "tabId": "todo", "count": 0 }, ...]`。
+     * 只采用服务端真实返回且非负的计数，缺失项保持 null，不把未知写成 0。
+     */
+    fun parseAffairCounts(data: JsonElement?): AffairCounts? {
+        val rows = when (data) {
+            is List<*> -> data
+            is JsonArray -> data
+            is JsonObject -> {
+                val inner = data["data"] ?: data["list"] ?: data["records"]
+                when (inner) {
+                    is JsonArray -> inner
+                    else -> null
+                }
+            }
+            else -> null
+        } ?: return null
+        var todo: Int? = null
+        var apply: Int? = null
+        var done: Int? = null
+        rows.forEach { element ->
+            val obj = element as? JsonObject ?: return@forEach
+            val tab = obj.textOf("tabId", "tab", "type", "code", "name")?.trim()?.lowercase()
+                ?: return@forEach
+            val raw = (obj["count"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?.trim() ?: return@forEach
+            val n = raw.toIntOrNull()?.takeIf { it >= 0 } ?: return@forEach
+            when (tab) {
+                "todo" -> todo = n
+                "apply" -> apply = n
+                "done" -> done = n
+            }
+        }
+        return AffairCounts(todo = todo, apply = apply, done = done).takeIf { it.hasAny }
+    }
 
     fun parseMessages(data: JsonElement?): List<PortalMessageItem> {
         if (data == null) return emptyList()
@@ -251,10 +389,10 @@ object MessageCenterParser {
         return rows.mapNotNull { obj ->
             val title = obj.textOf("itemTitle", "title", "subject", "taskName", "workName", "affairName")?.trim().orEmpty()
             if (title.isBlank()) return@mapNotNull null
-            val id = obj.textOf("itemId", "id", "taskId", "orunId", "docUnid").orEmpty()
+            val id = obj.textOf("itemId", "id", "taskId", "orunId", "docUnId", "docunId").orEmpty()
                 .ifBlank { title.hashCode().toString() }
             if (!seen.add("$id|$title")) return@mapNotNull null
-            val url = obj.textOf("mobileUrl", "pcUrl", "itemUrl", "url", "linkUrl").orEmpty()
+            val url = obj.textOf("mobileUrl", "pcUrl", "itemUrl", "url", "linkUrl", "link").orEmpty()
             val processId = obj.textOf("processId", "wfProcessId", "flowId").orEmpty()
                 .ifBlank { ServiceHallParser.extractProcessId(url) }
             val readRaw = obj.textOf("isRead", "readFlag", "readStatus").orEmpty().lowercase()
@@ -262,9 +400,9 @@ object MessageCenterParser {
                 id = id,
                 title = title,
                 sourceApp = obj.textOf("appName", "sourceName", "sysName", "typeName").orEmpty(),
-                sender = obj.textOf("senderName", "creatorName", "applyUserName", "handlerName").orEmpty(),
+                sender = obj.textOf("senderName", "creatorName", "applyUserName", "applyUser", "handlerName").orEmpty(),
                 status = obj.textOf("statusName", "stateName", "status").orEmpty().ifBlank { "待办理" },
-                timeText = obj.textOf("createTime", "receiveTime", "applyTime", "updateTime").orEmpty().take(19),
+                timeText = obj.textOf("createTime", "receiveTime", "arriveTime", "applyTime", "updateTime").orEmpty().take(19),
                 isRead = readRaw in setOf("1", "true", "已读"),
                 url = url,
                 processId = processId,

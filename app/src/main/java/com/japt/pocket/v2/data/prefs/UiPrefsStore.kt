@@ -92,6 +92,8 @@ data class UiPrefs(
     val gridSpacing: Int = 4,
     val blockAlpha: Float = 1f,
     val firstDayOfWeek: Int = 1,
+    /** ISO 日期（yyyy-MM-dd）：首页“今日无课”空状态卡被滑掉后，当天不再显示。 */
+    val homeCourseEmptyDismissedDate: String? = null,
 ) {
     val dayCount: Int get() = if (showWeekend) 7 else 5
 
@@ -154,6 +156,7 @@ class UiPrefsStore @Inject constructor(
             gridSpacing = p[KEY_GRID_SPACING] ?: 4,
             blockAlpha = p[KEY_BLOCK_ALPHA] ?: 1f,
             firstDayOfWeek = p[KEY_FIRST_DAY] ?: 1,
+            homeCourseEmptyDismissedDate = p[KEY_HOME_COURSE_EMPTY_DISMISSED_DATE],
         )
     }
 
@@ -173,6 +176,9 @@ class UiPrefsStore @Inject constructor(
     suspend fun setGridSpacing(v: Int) = store.edit { it[KEY_GRID_SPACING] = v.coerceIn(0, 12) }
     suspend fun setBlockAlpha(v: Float) = store.edit { it[KEY_BLOCK_ALPHA] = v.coerceIn(0.35f, 1f) }
     suspend fun setFirstDayOfWeek(v: Int) = store.edit { it[KEY_FIRST_DAY] = v.coerceIn(1, 7) }
+    suspend fun setHomeCourseEmptyDismissedDate(date: String) = store.edit {
+        it[KEY_HOME_COURSE_EMPTY_DISMISSED_DATE] = date
+    }
 
     suspend fun setBackground(path: String) = store.edit { p ->
         p[KEY_BG_PATH] = path
@@ -216,5 +222,6 @@ class UiPrefsStore @Inject constructor(
         val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
         val KEY_BLOCK_ALPHA = floatPreferencesKey("block_alpha")
         val KEY_FIRST_DAY = intPreferencesKey("first_day_of_week")
+        val KEY_HOME_COURSE_EMPTY_DISMISSED_DATE = stringPreferencesKey("home_course_empty_dismissed_date")
     }
 }

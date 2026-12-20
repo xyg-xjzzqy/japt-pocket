@@ -12,6 +12,8 @@ internal data class SmsPendingCode(
     val sessionId: String,
     val appKey: String,
     val createdAtMillis: Long,
+    /** 成功受理本次发码的登录域名；短信登录优先回到同一域名，避免跨网关会话不一致。 */
+    val endpointHost: String = WanxiaoSmsProtocol.AUTH_PRIMARY_HOST,
 )
 
 internal data class SmsRequestTicket(
@@ -36,7 +38,13 @@ internal class SmsPendingStore(
 
     /** 返回值 false 表示票据已过期（登出/换号）或被更新的请求取代；两种情况下都不得覆盖 pending。 */
     @Synchronized
-    fun commit(ticket: SmsRequestTicket, phone: String, sessionId: String, appKey: String): Boolean {
+    fun commit(
+        ticket: SmsRequestTicket,
+        phone: String,
+        sessionId: String,
+        appKey: String,
+        endpointHost: String = WanxiaoSmsProtocol.AUTH_PRIMARY_HOST,
+    ): Boolean {
         if (ticket.generation != generation || ticket.seq < committedSeq) return false
         committedSeq = ticket.seq
         pending = SmsPendingCode(
@@ -44,6 +52,7 @@ internal class SmsPendingStore(
             sessionId = sessionId,
             appKey = appKey,
             createdAtMillis = clock(),
+            endpointHost = endpointHost,
         )
         return true
     }

@@ -52,6 +52,9 @@ class PortalClient @Inject constructor(
     )
 
     private val bootstrapMutex = Mutex()
+    // 门户使用服务端轮换的 customsid：每个响应都会下发新值并使旧值失效。
+    // 并发请求会用同一个旧 Cookie 发出，先返回者轮换后其余请求便随机 401/500，因此同一门户会话串行执行。
+    private val requestMutex = Mutex()
 
     @Volatile private var bootstrapped = false
     @Volatile private var syncedCasVersion = -1L
@@ -69,13 +72,13 @@ class PortalClient @Inject constructor(
     }
 
     suspend fun get(path: String, params: Map<String, String> = emptyMap()): Envelope =
-        guarded(path, PortalRequestKind.Read) {
+        requestMutex.withLock { guarded(path, PortalRequestKind.Read) {
             ensureBootstrap(force = false)
             val first = getOnce(path, params)
             if (first.statusCode != RELOGIN_CODE) return@guarded first
             ensureBootstrap(force = true)
             getOnce(path, params)
-        }
+        } }
 
     /**
      * JSON POST 默认按“可能产生副作用的写”处理：传输异常不重发，收到重登码也不自动重建会话重放请求体。
@@ -89,14 +92,14 @@ class PortalClient @Inject constructor(
         executePost(path, bodyJson, PortalRequestKind.IdempotentQueryPost)
 
     private suspend fun executePost(path: String, bodyJson: String, kind: PortalRequestKind): Envelope =
-        guarded(path, kind) {
+        requestMutex.withLock { guarded(path, kind) {
             ensureBootstrap(force = false)
             val first = postJsonOnce(path, bodyJson)
             if (first.statusCode != RELOGIN_CODE) return@guarded first
             if (!PortalReplayPolicy.canReplayAfterRelogin(kind)) return@guarded first
             ensureBootstrap(force = true)
             postJsonOnce(path, bodyJson)
-        }
+        } }
 
     private suspend fun <T> guarded(path: String, kind: PortalRequestKind, block: suspend () -> T): T {
         // 记录发起请求时的 CAS 账号代次：退出/换号后在途请求不得把旧账号结果交给调用方，
@@ -243,7 +246,8 @@ class PortalClient @Inject constructor(
             .get()
             .build()
         http.newCall(request).execute().use { resp ->
-            parseEnvelope(resp.body?.string().orEmpty()).copy(httpCode = resp.code)
+            val raw = resp.body?.string().orEmpty()
+            parseEnvelope(raw).copy(httpCode = resp.code)
         }
     }
 

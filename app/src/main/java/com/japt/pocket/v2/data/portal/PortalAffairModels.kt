@@ -11,7 +11,11 @@ import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -59,18 +63,27 @@ object PortalAffairParser {
     private val TITLE_KEYS = arrayOf(
         "title", "subject", "affairName", "processName", "flowName", "taskName", "workName", "name",
     )
-    private val ID_KEYS = arrayOf("orunId", "docUnid", "instanceId", "taskId", "id", "runId", "processInstanceId")
+    private val ID_KEYS = arrayOf("orunId", "docUnid", "docunId", "instanceId", "taskId", "id", "runId", "processInstanceId")
     private val STATUS_KEYS = arrayOf("statusName", "stateName", "status", "flowStatus", "wfStatus", "state")
     private val NODE_KEYS = arrayOf("currentNodeName", "nodeName", "stepName", "taskNodeName", "activityName")
-    private val HANDLER_KEYS = arrayOf("currentUserName", "handlerName", "assigneeName", "nextUserName", "dealer", "creatorName", "applyUserName")
-    private val TIME_KEYS = arrayOf("applyTime", "createTime", "startTime", "updateTime", "finishTime", "submitTime", "time", "date")
-    private val CAT_KEYS = arrayOf("affairTypeName", "typeName", "appName", "categoryName", "deptName", "sourceName")
+    private val HANDLER_KEYS = arrayOf("currentUserName", "handlerName", "assigneeName", "nextUserName", "dealer", "creatorName", "applyUserName", "applyUser")
+    private val TIME_KEYS = arrayOf("arriveTime", "applyTime", "createTime", "startTime", "updateTime", "finishTime", "submitTime", "time", "date")
+    private val CAT_KEYS = arrayOf("affairTypeName", "typeName", "appName", "categoryName", "deptName", "sourceName", "processName")
 
     fun parseItems(data: JsonElement?, tab: AffairTab): List<PortalAffairItem> {
-        if (data == null) return emptyList()
+        return parseItemsStrict(data, tab).orEmpty()
+    }
+
+    /**
+     * 严格解析：非空行里没有任何可识别审批项时返回 null，而不是伪装成“0 条”。
+     * 只有明确的空数组或带分页信息的零条结果才返回空列表。
+     */
+    fun parseItemsStrict(data: JsonElement?, tab: AffairTab): List<PortalAffairItem>? {
+        if (data == null) return null
         val rows = JsonTree.pickRows(data) { obj -> obj.hasAny(*TITLE_KEYS) }
+        val hasAnyRows = JsonTree.pickRows(data) { true }.isNotEmpty()
         val seen = linkedSetOf<String>()
-        return rows.mapNotNull { obj ->
+        val parsed = rows.mapNotNull { obj ->
             val title = obj.textOf(*TITLE_KEYS)?.trim().orEmpty()
             if (title.isBlank()) return@mapNotNull null
             val orunId = obj.textOf("orunId", "docUnid", "instanceId", "runId").orEmpty()
@@ -89,14 +102,22 @@ object PortalAffairParser {
                 tab = tab,
             )
         }
+        if (parsed.isNotEmpty()) return parsed
+        if (hasAnyRows) return null
+        return if (isEmptyCollection(data)) emptyList() else null
     }
 
     fun parseFlowRecord(data: JsonElement?): List<PortalFlowStep> {
-        if (data == null) return emptyList()
+        return parseFlowRecordStrict(data).orEmpty()
+    }
+
+    fun parseFlowRecordStrict(data: JsonElement?): List<PortalFlowStep>? {
+        if (data == null) return null
         val rows = JsonTree.pickRows(data) { obj ->
             obj.hasAny("nodeName", "stepName", "taskName", "activityName", "currentNodeName", "operatorName", "userName", "handlerName")
         }
-        return rows.mapNotNull { obj ->
+        val hasAnyRows = JsonTree.pickRows(data) { true }.isNotEmpty()
+        val parsed = rows.mapNotNull { obj ->
             val node = obj.textOf("nodeName", "stepName", "taskName", "activityName", "currentNodeName").orEmpty()
             val operator = obj.textOf("operatorName", "userName", "handlerName", "assigneeName", "approver", "dealUserName").orEmpty()
             if (node.isBlank() && operator.isBlank()) return@mapNotNull null
@@ -108,6 +129,42 @@ object PortalAffairParser {
                 comment = obj.textOf("remark", "opinion", "comment", "approveOpinion", "dealOpinion").orEmpty(),
             )
         }
+        if (parsed.isNotEmpty()) return parsed
+        if (hasAnyRows) return null
+        return if (isEmptyCollection(data)) emptyList() else null
+    }
+
+    /** 识别网关把业务失败包在 HTTP/meta 成功外层的情况。 */
+    fun isBusinessFailure(data: JsonElement?): Boolean {
+        val obj = data as? JsonObject ?: return false
+        fun badFlag(v: JsonElement?): Boolean {
+            val t = (v as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return false
+            return t == "false" || t == "0"
+        }
+        if (obj.containsKey("success") && badFlag(obj["success"])) return true
+        val meta = obj["meta"] as? JsonObject
+        if (meta != null && meta.containsKey("success") && badFlag(meta["success"])) return true
+        val code = (obj["code"] ?: obj["statusCode"] ?: meta?.get("code") ?: meta?.get("statusCode")) as? JsonPrimitive
+        if (code != null) {
+            val text = code.contentOrNull?.trim().orEmpty()
+            val n = text.toIntOrNull()
+            if (n == null && text.isNotEmpty()) return true
+            if (n != null && n != 0 && n != 200) return true
+        }
+        return false
+    }
+
+    private fun isEmptyCollection(node: JsonElement): Boolean = when (node) {
+        is JsonArray -> node.isEmpty() || node.any { isEmptyCollection(it) }
+        is JsonObject -> node.values.any { isEmptyCollection(it) } || declaresZeroTotal(node)
+        else -> false
+    }
+
+    private fun declaresZeroTotal(obj: JsonObject): Boolean {
+        val totalKeys = listOf("total", "realTotal", "count")
+        val present = totalKeys.mapNotNull { k -> obj[k] as? JsonPrimitive }
+        if (present.isEmpty()) return false
+        return present.all { it.contentOrNull?.trim()?.toIntOrNull() == 0 }
     }
 
     private fun normalizeStatus(raw: String, tab: AffairTab): String {
@@ -155,54 +212,64 @@ class PortalAffairRepository @Inject constructor(
                 "api/uppcard/affairCenter/queryReadedItems",
             )
         }
-        val params = mapOf("pageNum" to "1", "pageSize" to "30")
-        var lastRelogin = false
-        var best = emptyList<PortalAffairItem>()
-
+        var lastError: Throwable? = null
         for (ep in endpoints) {
-            val env = try {
-                val g = portalClient.get(ep, params)
-                if (g.httpCode == 405 || (!g.success && g.data == null)) {
-                    runCatching { portalClient.post(ep, """{"pageNum":1,"pageSize":30}""") }.getOrDefault(g)
-                } else {
-                    g
+            for (params in paramVariants(tab)) {
+                val env = try {
+                    portalClient.get(ep, params)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AppError.ReLoginRequired) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    continue
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AppError.ReLoginRequired) {
-                throw e
-            } catch (_: Throwable) {
-                continue
-            }
-            if (env.statusCode == PortalClient.RELOGIN_CODE) {
-                lastRelogin = true
-                continue
-            }
-            if (env.success && env.data != null) {
-                val parsed = PortalAffairParser.parseItems(env.data, tab)
-                if (parsed.isNotEmpty()) {
-                    best = parsed
-                    break
+                if (env.statusCode == PortalClient.RELOGIN_CODE) {
+                    throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
                 }
+                if (!env.success || env.data == null) {
+                    lastError = AppError.Server(env.httpCode, env.message.ifBlank { "加载事务审批失败" })
+                    continue
+                }
+                if (PortalAffairParser.isBusinessFailure(env.data)) {
+                    lastError = AppError.Server(env.httpCode, env.message.ifBlank { "事务审批服务暂时不可用，请稍后重试" })
+                    continue
+                }
+                val parsed = PortalAffairParser.parseItemsStrict(env.data, tab)
+                if (parsed != null) {
+                    cacheStore.put(cacheKey(tab), AuthKind.CAS, PortalAffairSnapshot(parsed), PortalAffairSnapshot.serializer())
+                    return parsed
+                }
+                lastError = AppError.Parse("事务审批返回格式异常")
             }
         }
-        // 双源兜底：若智慧门户事务中心未返回列表，自动探测事务中心 BPM 原生任务接口
-        if (best.isEmpty()) {
-            val bpmData = runCatching { bpmClient.fetchTasksJson(tab.name) }.getOrNull()
-            if (bpmData != null) {
-                best = PortalAffairParser.parseItems(bpmData, tab)
+
+        // 仅在门户全部失败（不是明确的真实空列表）时，尝试独立的 BPM 原生任务作为只读兜底。
+        val bpmData = try {
+            bpmClient.fetchTasksJson(tab.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppError.ReLoginRequired) {
+            throw e
+        } catch (e: Throwable) {
+            lastError = lastError ?: e
+            null
+        }
+        if (bpmData != null && !PortalAffairParser.isBusinessFailure(bpmData)) {
+            val parsed = PortalAffairParser.parseItemsStrict(bpmData, tab)
+            if (!parsed.isNullOrEmpty()) {
+                cacheStore.put(cacheKey(tab), AuthKind.CAS, PortalAffairSnapshot(parsed), PortalAffairSnapshot.serializer())
+                return parsed
             }
         }
-        if (best.isEmpty() && lastRelogin) {
-            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
-        }
-        cacheStore.put(cacheKey(tab), AuthKind.CAS, PortalAffairSnapshot(best), PortalAffairSnapshot.serializer())
-        return best
+        // 全部来源失败：保留旧缓存并向上抛错，不再写入空快照冒充“没有待办”。
+        throw lastError ?: AppError.Server(200, "事务审批服务暂时不可用，请稍后重试")
     }
 
     suspend fun fetchFlowRecord(item: PortalAffairItem): List<PortalFlowStep> {
         val id = item.orunId.ifBlank { item.id }
-        if (id.isBlank()) return emptyList()
+        if (id.isBlank()) throw AppError.Parse("审批记录标识缺失")
         val params = buildMap {
             put("orunId", id)
             put("docUnid", id)
@@ -212,19 +279,71 @@ class PortalAffairRepository @Inject constructor(
             "api/uppcard/affairCenter/queryFlowRecord",
             "api/uppflow/process/queryFlowRecord",
         )
+        var lastError: Throwable? = null
         for (ep in endpoints) {
-            val env = runCatching { portalClient.get(ep, params) }.getOrNull() ?: continue
-            if (env.success && env.data != null) {
-                val steps = PortalAffairParser.parseFlowRecord(env.data)
-                if (steps.isNotEmpty()) return steps
+            val env = try {
+                portalClient.get(ep, params)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AppError.ReLoginRequired) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                continue
             }
+            if (env.statusCode == PortalClient.RELOGIN_CODE) {
+                throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+            }
+            if (!env.success || env.data == null) {
+                lastError = AppError.Server(env.httpCode, env.message.ifBlank { "加载审批进度失败" })
+                continue
+            }
+            if (PortalAffairParser.isBusinessFailure(env.data)) {
+                lastError = AppError.Server(env.httpCode, env.message.ifBlank { "审批进度服务暂时不可用，请稍后重试" })
+                continue
+            }
+            val steps = PortalAffairParser.parseFlowRecordStrict(env.data)
+            if (steps != null) return steps
+            lastError = AppError.Parse("审批进度返回格式异常")
         }
-        val bpmHist = runCatching { bpmClient.fetchFlowHistoryJson(id, item.processId) }.getOrNull()
-        if (bpmHist != null) {
-            val steps = PortalAffairParser.parseFlowRecord(bpmHist)
-            if (steps.isNotEmpty()) return steps
+        val bpmHist = try {
+            bpmClient.fetchFlowHistoryJson(id, item.processId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppError.ReLoginRequired) {
+            throw e
+        } catch (e: Throwable) {
+            lastError = lastError ?: e
+            null
         }
-        return emptyList()
+        if (bpmHist != null && !PortalAffairParser.isBusinessFailure(bpmHist)) {
+            val strict = PortalAffairParser.parseFlowRecordStrict(bpmHist)
+            if (strict != null) return strict
+        }
+        throw lastError ?: AppError.Server(200, "审批进度暂时无法获取，请稍后重试")
+    }
+
+    private fun paramVariants(tab: AffairTab): List<Map<String, String>> {
+        val official = linkedMapOf(
+            "groupType" to when (tab) {
+                AffairTab.APPLY -> "applyTime"
+                AffairTab.TODO -> "arriveTime"
+                AffairTab.DONE -> "endTime"
+            },
+            "emergency" to "",
+            "isRead" to "",
+            "isUrge" to "",
+            "applyStartime" to "",
+            "applyEndtime" to "",
+            "arriveStartime" to "",
+            "arriveEndtime" to "",
+            "foldList" to "",
+        )
+        if (tab != AffairTab.TODO) official["isDone"] = ""
+        official["pageSize"] = "30"
+        official["pageNum"] = "1"
+        val legacy = mapOf("pageNum" to "1", "pageSize" to "30")
+        return listOf(official, legacy)
     }
 
     private fun cacheKey(tab: AffairTab) = "portal_affairs_${tab.name.lowercase()}"

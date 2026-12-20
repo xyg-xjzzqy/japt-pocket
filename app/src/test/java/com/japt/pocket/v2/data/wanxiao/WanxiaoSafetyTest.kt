@@ -274,24 +274,37 @@ class WanxiaoSafetyTest {
 
     @Test
     fun smsAndLoginUseCurrentWanxiaoEndpoints() {
-        val authHost = "https://app.59wanmei.com/campus/cam_iface46/"
+        val authHost = "https://app.17wanxiao.com/campus/cam_iface46/"
+        val fallbackHost = "https://app.59wanmei.com/campus/cam_iface46/"
         assertEquals("https://server.17wanxiao.com/campus/cam_iface46/exchangeSecretkey.action", WanxiaoCardRepository.URL_EXCHANGE_KEY)
-        assertEquals("${authHost}loginnew.action", WanxiaoCardRepository.URL_LOGIN)
+        assertEquals("${fallbackHost}loginnew.action", WanxiaoCardRepository.URL_LOGIN)
         assertEquals("${authHost}gainMatrixCaptcha543.action", WanxiaoCardRepository.URL_SEND_SMS)
         assertEquals("${authHost}registerUsersByTelAndLoginNew.action", WanxiaoCardRepository.URL_SMS_LOGIN)
-        // 旧 17wanxiao 网关对未注册手机号也返回 result_=true，却不会真正下发短信。
-        assertFalse(WanxiaoCardRepository.URL_SEND_SMS.contains("17wanxiao.com"))
-        assertFalse(WanxiaoCardRepository.URL_SMS_LOGIN.contains("17wanxiao.com"))
-        assertFalse(WanxiaoCardRepository.URL_LOGIN.contains("17wanxiao.com"))
+        // 发码与短信登录主端点统一到 2026-12 仍可用的 app.17wanxiao.com；旧 59wanmei 只作兜底。
+        assertEquals(
+            listOf(
+                WanxiaoSmsEndpoint("https://app.17wanxiao.com", "https://app.17wanxiao.com/campus/cam_iface46/gainMatrixCaptcha543.action"),
+                WanxiaoSmsEndpoint("https://app.59wanmei.com", "https://app.59wanmei.com/campus/cam_iface46/gainMatrixCaptcha543.action"),
+            ),
+            WanxiaoSmsProtocol.sendEndpoints(),
+        )
+        assertEquals(
+            listOf(
+                WanxiaoSmsEndpoint("https://app.17wanxiao.com", "https://app.17wanxiao.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"),
+                WanxiaoSmsEndpoint("https://app.59wanmei.com", "https://app.59wanmei.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"),
+            ),
+            WanxiaoSmsProtocol.loginEndpoints(null),
+        )
         assertFalse(WanxiaoCardRepository.URL_SEND_SMS.endsWith("/gainMatrixCaptcha.action"))
+        assertFalse(WanxiaoCardRepository.URL_SMS_LOGIN.endsWith("/gainMatrixCaptcha.action"))
     }
 
     @Test
     fun smsSendPayloadMatchesCurrentCaptcha543Request() {
-        val obj = parseObj(WanxiaoCardRepository.buildSmsSendPayload("device0000000001", "10000000000"))
+        val obj = parseObj(WanxiaoCardRepository.buildSmsSendPayload("123e4567-e89b-12d3-a456-426614174000", "10000000000"))
         assertEquals("registAndLogin", (obj["action"] as JsonPrimitive).content)
         assertEquals("false", (obj["confirm"] as JsonPrimitive).toString())
-        assertEquals("device0000000001", (obj["deviceId"] as JsonPrimitive).content)
+        assertEquals("123e4567-e89b-12d3-a456-426614174000", (obj["deviceId"] as JsonPrimitive).content)
         assertEquals("10000000000", (obj["mobile"] as JsonPrimitive).content)
         assertEquals("cam_iface46/gainMatrixCaptcha543.action", (obj["requestMethod"] as JsonPrimitive).content)
         assertEquals("sms", (obj["type"] as JsonPrimitive).content)
@@ -300,29 +313,49 @@ class WanxiaoSafetyTest {
 
     @Test
     fun smsLoginPayloadMatchesCurrentClientMetadataAndOmitsPasswordLoginType() {
-        val obj = parseObj(WanxiaoCardRepository.buildSmsLoginPayload("device0000000001", "10000000000", "123456"))
+        val profile = WanxiaoSmsProtocol.deviceProfile("Pixel 8 Pro", "14", "AP2A.240805.005")
+        val obj = parseObj(
+            WanxiaoCardRepository.buildSmsLoginPayload(
+                "123e4567-e89b-12d3-a456-426614174000",
+                "10000000000",
+                "123456",
+                profile,
+            ),
+        )
         assertEquals("M002", (obj["appCode"] as JsonPrimitive).content)
-        assertEquals("device0000000001", (obj["deviceId"] as JsonPrimitive).content)
+        assertEquals("123e4567-e89b-12d3-a456-426614174000", (obj["deviceId"] as JsonPrimitive).content)
         assertEquals("10000000000", (obj["mobile"] as JsonPrimitive).content)
         assertEquals("123456", (obj["sms"] as JsonPrimitive).content)
         assertEquals("wifi", (obj["netWork"] as JsonPrimitive).content)
         assertEquals("tencent", (obj["qudao"] as JsonPrimitive).content)
         assertEquals("android", (obj["systemType"] as JsonPrimitive).content)
-        assertEquals("LGE-AN10", (obj["shebeixinghao"] as JsonPrimitive).content)
-        assertEquals("LGE-AN10", (obj["telephoneModel"] as JsonPrimitive).content)
+        assertEquals("Pixel_8_Pro", (obj["shebeixinghao"] as JsonPrimitive).content)
+        assertEquals("Pixel_8_Pro", (obj["telephoneModel"] as JsonPrimitive).content)
         assertEquals("12", (obj["telephoneInfo"] as JsonPrimitive).content)
         assertEquals("cam_iface46/registerUsersByTelAndLoginNew.action", (obj["requestMethod"] as JsonPrimitive).content)
+        assertEquals("Dalvik/2.1.0 (Linux; U; Android 14; Pixel_8_Pro Build/AP2A.240805.005)", profile.userAgent)
+        assertTrue(profile.userAgent.contains(" ${(obj["shebeixinghao"] as JsonPrimitive).content} Build/"))
         assertFalse("短信登录不能携带密码登录专用的 type 字段", obj.containsKey("type"))
     }
 
     @Test
     fun passwordLoginPayloadCarriesCurrentChannelAndCarrier() {
         val encrypted = listOf("cipher-a", "cipher-b")
-        val obj = parseObj(WanxiaoCardRepository.buildPasswordLoginPayload("device0000000001", "10000000000", encrypted))
+        val profile = WanxiaoSmsProtocol.deviceProfile("Pixel 8 Pro", "14", "AP2A.240805.005")
+        val obj = parseObj(
+            WanxiaoCardRepository.buildPasswordLoginPayload(
+                "123e4567-e89b-12d3-a456-426614174000",
+                "10000000000",
+                encrypted,
+                profile,
+            ),
+        )
         assertEquals("tencent", (obj["qudao"] as JsonPrimitive).content)
         assertEquals("07", (obj["yunyingshang"] as JsonPrimitive).content)
         assertEquals("1", (obj["type"] as JsonPrimitive).content)
         assertEquals("10000000000", (obj["userName"] as JsonPrimitive).content)
+        assertEquals("Pixel_8_Pro", (obj["shebeixinghao"] as JsonPrimitive).content)
+        assertEquals("Pixel_8_Pro", (obj["telephoneModel"] as JsonPrimitive).content)
         assertEquals("[\"cipher-a\",\"cipher-b\"]", obj["password"].toString())
         assertEquals("cam_iface46/loginnew.action", (obj["requestMethod"] as JsonPrimitive).content)
         assertFalse(obj.containsKey("sms"))

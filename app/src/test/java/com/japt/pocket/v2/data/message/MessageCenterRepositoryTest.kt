@@ -144,7 +144,7 @@ class MessageCenterRepositoryTest {
         assertEquals("2", params["pageNum"])
         assertEquals("30", params["pageSize"])
         assertEquals("", params["messageTypeId"])
-        assertFalse(params.containsKey("keyword"))
+        assertEquals("", params["keyword"])
 
         val filtered = MessageCenterRepository.messagePageParams(
             pageNum = 1,
@@ -208,6 +208,20 @@ class MessageCenterRepositoryTest {
             },
         )
         coEvery {
+            portal.get("api/uppcard/affairCenter/queryTabItems", mapOf("isCount" to "1"))
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = kotlinx.serialization.json.buildJsonArray {
+                add(buildJsonObject { put("tabId", "todo"); put("count", 4) })
+                add(buildJsonObject { put("tabId", "done"); put("count", 2) })
+            },
+        )
+        coEvery {
+            cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
+        } returns null
+        coEvery {
             cache.put(
                 MessageCenterRepository.CACHE_KEY,
                 AuthKind.CAS,
@@ -217,15 +231,191 @@ class MessageCenterRepositoryTest {
             )
         } just Runs
 
-        val snapshot = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh()
+        val snapshot = result.snapshot!!
 
         assertEquals("校内通知", snapshot.messages.single().title)
         assertEquals("待办", snapshot.todos.single().title)
+        assertEquals(AffairCounts(todo = 4, apply = null, done = 2), snapshot.affairCounts)
+        assertEquals(null, result.messagesError)
+        assertEquals(null, result.todosError)
+        assertEquals(null, result.countsError)
         assertEquals("false", capturedParams.captured["unreadOnly"])
         assertEquals("false", capturedParams.captured["readTodayOnly"])
         assertEquals("", capturedParams.captured["messageTypeId"])
-        assertEquals("30", capturedParams.captured["pageSize"])
+        assertEquals("20", capturedParams.captured["pageSize"])
         assertTrue(todoBody.captured.contains("\"pageNum\":1"))
         assertTrue(todoBody.captured.contains("\"status\":\"0\""))
+    }
+
+    @Test
+    fun refreshDegradesMessageFailureWithoutDiscardingTodoOrCounts() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery {
+            portal.get("api/uppmessage/message/queryUserMessagePage", any())
+        } returns PortalClient.Envelope(
+            success = false,
+            message = "请求异常,请联系管理员",
+            statusCode = 500,
+            data = null,
+            httpCode = 200,
+        )
+        coEvery {
+            portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", any())
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject {
+                put("list", kotlinx.serialization.json.buildJsonArray {
+                    add(buildJsonObject {
+                        put("itemId", "t1")
+                        put("itemTitle", "待办")
+                    })
+                })
+            },
+        )
+        coEvery {
+            portal.get("api/uppcard/affairCenter/queryTabItems", mapOf("isCount" to "1"))
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = kotlinx.serialization.json.buildJsonArray {
+                add(buildJsonObject { put("tabId", "todo"); put("count", 4) })
+            },
+        )
+        val old = MessageCenterSnapshot(
+            messages = listOf(PortalMessageItem(id = "old-msg", title = "旧消息")),
+        )
+        coEvery {
+            cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
+        } returns CachedSnapshot(old, 10L)
+        val written = slot<MessageCenterSnapshot>()
+        coEvery {
+            cache.put(
+                MessageCenterRepository.CACHE_KEY,
+                AuthKind.CAS,
+                capture(written),
+                any(),
+                any<Long>(),
+            )
+        } just Runs
+
+        val result = repo(portal, cache, auth).refresh()
+
+        assertTrue(result.messagesError is AppError.Server)
+        assertTrue(result.messagesError!!.message!!.contains("校内消息服务暂时不可用"))
+        assertFalse(result.messagesError!!.message!!.contains("请求异常"))
+        assertEquals(null, result.todosError)
+        assertEquals(null, result.countsError)
+        val snapshot = result.snapshot!!
+        assertEquals(listOf("old-msg"), snapshot.messages.map { it.id })
+        assertEquals(listOf("t1"), snapshot.todos.map { it.id })
+        assertEquals(4, snapshot.affairCounts.todo)
+        assertEquals(snapshot, written.captured)
+    }
+
+    @Test
+    fun refreshAllFailuresDoesNotOverwriteCachedSnapshot() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery { portal.get("api/uppmessage/message/queryUserMessagePage", any()) } returns PortalClient.Envelope(
+            success = false, message = "消息失败", statusCode = 500, data = null, httpCode = 200,
+        )
+        coEvery { portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", any()) } returns PortalClient.Envelope(
+            success = false, message = "待办失败", statusCode = 500, data = null, httpCode = 200,
+        )
+        coEvery { portal.get("api/uppcard/affairCenter/queryTabItems", mapOf("isCount" to "1")) } returns PortalClient.Envelope(
+            success = false, message = "计数失败", statusCode = 500, data = null, httpCode = 200,
+        )
+        val old = MessageCenterSnapshot(messages = listOf(PortalMessageItem(id = "old", title = "旧缓存")))
+        coEvery {
+            cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
+        } returns CachedSnapshot(old, 10L)
+
+        val result = repo(portal, cache, auth).refresh()
+
+        assertEquals(null, result.snapshot)
+        assertTrue(result.messagesError is AppError.Server)
+        assertTrue(result.todosError is AppError.Server)
+        assertTrue(result.countsError is AppError.Server)
+        coVerify(exactly = 0) {
+            cache.put(any<String>(), any(), any<MessageCenterSnapshot>(), any(), any<Long>())
+        }
+    }
+
+    @Test
+    fun upstreamMessageAuthAndTodoBusinessFailuresDegradeWithoutClaimingPortalLogout() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery {
+            portal.get("api/uppmessage/message/queryUserMessagePage", any())
+        } returns PortalClient.Envelope(
+            success = false,
+            message = "您正在尝试访问未授权的功能!",
+            statusCode = 401,
+            data = null,
+            httpCode = 401,
+        )
+        coEvery {
+            portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", any())
+        } returns PortalClient.Envelope(
+            success = false,
+            message = "false",
+            statusCode = 500,
+            data = null,
+            httpCode = 200,
+        )
+        coEvery {
+            portal.get("api/uppcard/affairCenter/queryTabItems", mapOf("isCount" to "1"))
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = kotlinx.serialization.json.buildJsonArray {
+                add(buildJsonObject { put("tabId", "todo"); put("count", 0) })
+                add(buildJsonObject { put("tabId", "apply"); put("count", 5) })
+                add(buildJsonObject { put("tabId", "done"); put("count", 0) })
+            },
+        )
+        coEvery {
+            cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
+        } returns null
+        val written = slot<MessageCenterSnapshot>()
+        coEvery {
+            cache.put(
+                MessageCenterRepository.CACHE_KEY,
+                AuthKind.CAS,
+                capture(written),
+                any(),
+                any<Long>(),
+            )
+        } just Runs
+
+        val result = repo(portal, cache, auth).refresh()
+
+        assertTrue(result.messagesError is AppError.Server)
+        assertFalse(result.messagesError is AppError.ReLoginRequired)
+        assertTrue(result.messagesError!!.message!!.contains("校内消息服务暂时不可用"))
+        assertFalse(result.messagesError!!.message!!.contains("未授权"))
+        assertTrue(result.todosError is AppError.Server)
+        assertEquals("服务暂时不可用，请稍后重试", result.todosError!!.message)
+        assertEquals(null, result.countsError)
+        val snapshot = result.snapshot!!
+        assertTrue(snapshot.messages.isEmpty())
+        assertTrue(snapshot.todos.isEmpty())
+        assertEquals(AffairCounts(todo = 0, apply = 5, done = 0), snapshot.affairCounts)
+        assertEquals(snapshot, written.captured)
+        coVerify(exactly = MessageCenterRepository.MESSAGE_QUERY_VARIANTS.size) {
+            portal.get("api/uppmessage/message/queryUserMessagePage", any())
+        }
     }
 }

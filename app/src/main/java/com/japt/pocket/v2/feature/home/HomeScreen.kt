@@ -1,8 +1,15 @@
 package com.japt.pocket.v2.feature.home
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,12 +47,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
@@ -75,11 +84,13 @@ import com.japt.pocket.v2.domain.schedule.CourseSession
 import com.japt.pocket.v2.domain.schedule.NextCourseResolver
 import com.japt.pocket.v2.feature.navigation.AppDestination
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun HomeScreen(
@@ -95,6 +106,13 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
     var inspectingWeather by remember { mutableStateOf<PortalWeather?>(null) }
+    val todayKey = remember(state.clockTickMillis / 60_000L) { LocalDate.now().toString() }
+    val showClassFocusCard = HomeCourseEmptyCardPolicy.shouldShowCard(
+        focus = state.courseFocus,
+        prefsLoaded = state.courseEmptyCardPrefsLoaded,
+        dismissedDate = state.courseEmptyCardDismissedDate,
+        todayKey = todayKey,
+    )
 
     LifecycleResumeEffect(state.casConnected, state.wanxiaoCardConnected, state.electricity?.config?.isConfigured) {
         viewModel.syncClock()
@@ -161,18 +179,32 @@ fun HomeScreen(
                     }
                 }
 
-                // 3. 清爽白底左强调条课程焦点卡（不与顶部状态卡抢主色调）
-                item(key = "class_focus") {
-                    LiveClassHeroCard(
-                        focus = state.courseFocus,
-                        zfConnected = state.zfConnected,
-                        onOpenSchedule = onOpenSchedule,
-                        onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
-                        onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
+                // 3. 四个高频快捷入口紧随 Hero 状态卡，进入首页即可直接触达
+                item(key = "quick_row") {
+                    MinimalQuickRow(
+                        onSelect = { dest ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenDestination(dest)
+                        },
                     )
                 }
 
-                // 4. 临近考试 / DDL 提醒条（有倒计时时自动置顶提醒）
+                // 4. 清爽白底左强调条课程焦点卡（无当前/下一节课的空状态可左右滑动隐藏）
+                if (showClassFocusCard) {
+                    item(key = "class_focus") {
+                        LiveClassHeroCard(
+                            focus = state.courseFocus,
+                            zfConnected = state.zfConnected,
+                            emptyCardDismissedForToday = state.courseEmptyCardDismissedDate == todayKey,
+                            onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
+                            onOpenSchedule = onOpenSchedule,
+                            onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
+                            onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
+                        )
+                    }
+                }
+
+                // 5. 临近考试 / DDL 提醒条（有倒计时时自动置顶提醒）
                 state.nextCountdown?.let { nextCd ->
                     item(key = "countdown_strip") {
                         CountdownHighlightStrip(
@@ -183,7 +215,7 @@ fun HomeScreen(
                     }
                 }
 
-                // 5. 校园概览三栏统计卡片（带卡片标题栏与每项顶部图标标签）
+                // 6. 校园概览三栏统计卡片（带卡片标题栏与每项顶部图标标签）
                 item(key = "metrics_strip") {
                     CampusMetricsStrip(
                         balance = state.effectiveCardBalance,
@@ -198,7 +230,7 @@ fun HomeScreen(
                     )
                 }
 
-                // 5.1 门户数据可能不是最新（部分/全部来源失败，展示的是上次已确认的数据）
+                // 6.1 门户数据可能不是最新（部分/全部来源失败，展示的是上次已确认的数据）
                 if (
                     state.overviewStale &&
                     !state.requiresCasLogin &&
@@ -237,7 +269,7 @@ fun HomeScreen(
                     }
                 }
 
-                // 5.5 宿舍剩余电量迷你条（仅在用户已绑定宿舍并有读数时低压展示，未绑定完全隐藏）
+                // 6.5 宿舍剩余电量迷你条（仅在用户已绑定宿舍并有读数时低压展示，未绑定完全隐藏）
                 state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
                     item(key = "electricity_strip") {
                         DormElectricityHomeStrip(
@@ -245,16 +277,6 @@ fun HomeScreen(
                             onClick = { onOpenDestination(AppDestination.Electricity) },
                         )
                     }
-                }
-
-                // 6. 极简 4 快捷图标行（与上方指标带完全零重复）
-                item(key = "quick_row") {
-                    MinimalQuickRow(
-                        onSelect = { dest ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenDestination(dest)
-                        },
-                    )
                 }
 
                 // 7. 今日课程简洁时间轴（有课时才展示，避免无用空卡片）
@@ -693,6 +715,8 @@ private fun HeroServiceChip(
 private fun LiveClassHeroCard(
     focus: HomeCourseFocus,
     zfConnected: Boolean,
+    emptyCardDismissedForToday: Boolean,
+    onDismissEmptyCard: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenFreeRoom: () -> Unit,
     onOpenLogin: () -> Unit,
@@ -845,69 +869,144 @@ private fun LiveClassHeroCard(
                 }
             }
         }
-    } else {
-        // 今日无剩余课或未同步课表：澎湃无描边纯白卡片
-        val emptyInteraction = remember { MutableInteractionSource() }
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+    } else if (!emptyCardDismissedForToday) {
+        // 今日无剩余课或未同步课表：可左右滑动收起，当天不再常驻首页。
+        DismissibleEmptyCourseCard(
+            focus = focus,
+            zfConnected = zfConnected,
+            onDismiss = onDismissEmptyCard,
+            onOpenSchedule = onOpenSchedule,
+            onOpenFreeRoom = onOpenFreeRoom,
+            onOpenLogin = onOpenLogin,
+        )
+    }
+}
+
+@Composable
+private fun DismissibleEmptyCourseCard(
+    focus: HomeCourseFocus,
+    zfConnected: Boolean,
+    onDismiss: () -> Unit,
+    onOpenSchedule: () -> Unit,
+    onOpenFreeRoom: () -> Unit,
+    onOpenLogin: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val maxTravelPx = with(density) { 420.dp.toPx() }
+    val dragOffset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var dismissedLocally by remember { mutableStateOf(false) }
+    if (dismissedLocally) return
+
+    val emptyInteraction = remember { MutableInteractionSource() }
+    val dragState = rememberDraggableState { delta ->
+        scope.launch {
+            val next = (dragOffset.value + delta).coerceIn(-maxTravelPx, maxTravelPx)
+            dragOffset.snapTo(next)
+        }
+    }
+    val dragModifier = Modifier
+        .graphicsLayer {
+            translationX = dragOffset.value
+            val progress = (abs(dragOffset.value) / maxTravelPx).coerceIn(0f, 1f)
+            alpha = 1f - progress * 0.85f
+        }
+        .draggable(
+            state = dragState,
+            orientation = Orientation.Horizontal,
+            onDragStopped = { velocity ->
+                val distanceThreshold = maxTravelPx * 0.24f
+                val velocityThreshold = 900f
+                val target = when {
+                    dragOffset.value >= distanceThreshold ||
+                        (velocity > velocityThreshold && dragOffset.value > 0f) -> maxTravelPx
+                    dragOffset.value <= -distanceThreshold ||
+                        (velocity < -velocityThreshold && dragOffset.value < 0f) -> -maxTravelPx
+                    else -> 0f
+                }
+                if (target != 0f) {
+                    dragOffset.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
+                    )
+                    dismissedLocally = true
+                    onDismiss()
+                } else {
+                    dragOffset.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 520f),
+                    )
+                }
+            },
+        )
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(dragModifier)
+            .hyperSpringPress(emptyInteraction)
+            .clip(MaterialTheme.shapes.large)
+            .clickable(
+                interactionSource = emptyInteraction,
+                indication = null,
+                onClick = if (focus.hasAnyCourseInSemester) onOpenSchedule else onOpenLogin,
+            ),
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .hyperSpringPress(emptyInteraction)
-                .clip(MaterialTheme.shapes.large)
-                .clickable(
-                    interactionSource = emptyInteraction,
-                    indication = null,
-                    onClick = if (focus.hasAnyCourseInSemester) onOpenSchedule else onOpenLogin,
-                ),
+                .padding(AppSpacing.CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when {
+                        !focus.hasAnyCourseInSemester -> if (zfConnected) "同步你的本学期课表" else "连接教务查看今日课程"
+                        focus.totalTodayCount > 0 -> "今日课程已全部结束"
+                        else -> "今天没有安排课程"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                val sub = when {
+                    !focus.hasAnyCourseInSemester -> "登录教务后自动同步课表"
+                    focus.tomorrowFirst != null ->
+                        "明日首节：${focus.tomorrowFirst.course.name}（${focus.tomorrowFirst.timeRangeText().ifBlank { "第${focus.tomorrowFirst.sectionRangeLabel()}节" }}）"
+                    else -> "明天也没有课程"
+                }
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "左滑可隐藏",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(AppSpacing.CardPadding),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = if (focus.hasAnyCourseInSemester) onOpenFreeRoom else onOpenLogin),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            !focus.hasAnyCourseInSemester -> if (zfConnected) "同步你的本学期课表" else "连接教务查看今日课程"
-                            focus.totalTodayCount > 0 -> "今日课程已全部结束"
-                            else -> "今天没有安排课程"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    val sub = when {
-                        !focus.hasAnyCourseInSemester -> "登录教务后自动同步课表"
-                        focus.tomorrowFirst != null ->
-                            "明日首节：${focus.tomorrowFirst.course.name}（${focus.tomorrowFirst.timeRangeText().ifBlank { "第${focus.tomorrowFirst.sectionRangeLabel()}节" }}）"
-                        else -> "明天也没有课程"
-                    }
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = if (focus.hasAnyCourseInSemester) onOpenFreeRoom else onOpenLogin),
-                ) {
-                    Text(
-                        text = if (focus.hasAnyCourseInSemester) "找自习室" else "去同步",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
+                Text(
+                    text = if (focus.hasAnyCourseInSemester) "找自习室" else "去同步",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
     }

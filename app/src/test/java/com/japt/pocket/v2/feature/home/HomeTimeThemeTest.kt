@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.home
 
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalTime
@@ -52,6 +53,51 @@ class HomeTimeThemeTest {
         assertEquals(0f, twilight.dayWeight, 0.0001f)
         assertEquals(0.5f, twilight.duskWeight, 0.0001f)
         assertEquals(0.5f, twilight.nightWeight, 0.0001f)
+    }
+
+    @Test
+    fun daylightAndDuskDrawNoOrbAndMoonWaitsForNight() {
+        val noon = HomeTimeTheme.resolve(LocalTime.of(12, 0))
+        assertNull("白昼不显示月亮", noon.moonPlacement())
+        assertNull("黄金时段不显示月亮", HomeTimeTheme.resolve(LocalTime.of(16, 45)).moonPlacement())
+        assertNull("纯黄昏只保留晚霞与云层", HomeTimeTheme.resolve(LocalTime.of(17, 30)).moonPlacement())
+
+        // 没有太阳后，月亮可以随夜晚权重直接柔和淡入，不必等待额外交接点。
+        val twilight = HomeTimeTheme.resolve(LocalTime.of(18, 55))
+        val risingMoon = requireNotNull(twilight.moonPlacement())
+        assertEquals(0.5f, twilight.nightWeight, 0.0001f)
+        assertEquals(twilight.nightWeight, risingMoon.alpha, 0.0001f)
+        assertEquals(0.845f, risingMoon.xFraction, 0.0001f)
+        assertEquals(0.275f, risingMoon.yFraction, 0.0001f)
+
+        val night = HomeTimeTheme.resolve(LocalTime.of(22, 0))
+        assertEquals(1f, requireNotNull(night.moonPlacement()).alpha, 0.0001f)
+    }
+
+    @Test
+    fun moonFadesSmoothlyWithNightWeightAndNeverAppearsInFullDay() {
+        var previous = HomeTimeTheme.resolve(LocalTime.of(0, 0)).moonPlacement()
+        assertEquals("midnight moon should be fully visible", 1f, requireNotNull(previous).alpha, 0.0001f)
+        for (minute in 1..1_439) {
+            val visual = HomeTimeTheme.resolve(LocalTime.of(minute / 60, minute % 60, 17))
+            val moon = visual.moonPlacement()
+            if (visual.nightWeight <= 0.002f) {
+                assertNull("minute $minute is not night and should show no moon", moon)
+            } else {
+                val placement = requireNotNull(moon)
+                assertEquals("moon visibility must equal night weight at minute $minute", visual.nightWeight, placement.alpha, 0.0001f)
+                assertEquals(0.845f, placement.xFraction, 0.0001f)
+                assertEquals(0.275f, placement.yFraction, 0.0001f)
+                if (previous != null) {
+                    assertTrue("moon alpha jumped at minute $minute", abs(placement.alpha - previous.alpha) < 0.035f)
+                }
+            }
+            previous = moon
+        }
+        // 正午前后是纯天空、暖色空气与云层，没有月亮；整段白昼与黄金时段都不应出现夜间月亮。
+        for (minute in 6 * 60 + 20..18 * 60 + 20) {
+            assertNull("daylight minute $minute should not show a moon", HomeTimeTheme.resolve(LocalTime.of(minute / 60, minute % 60)).moonPlacement())
+        }
     }
 
     @Test

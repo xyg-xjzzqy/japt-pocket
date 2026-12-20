@@ -4,13 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
@@ -18,8 +14,9 @@ import kotlin.random.Random
 /**
  * 首页顶部状态横幅的动态天空背景。
  *
- * 背景渐变与各时段元素按 [HomeBannerVisual] 的权重交叉淡入淡出：
- * 白昼是明亮太阳与淡云，黄昏是橙粉晚霞与层叠暖云，夜晚是柔和月光、星点与夜幕。
+ * 画面由三层构成：随时段混合的天空渐变与大气辉光、夜间的一轮月亮、以及用多层径向
+ * 柔光绘制的体积云。白昼和黄昏只保留天空、暖色余晖与云层，不绘制太阳圆盘或放射线；
+ * 云和星体全部是柔边填色，没有勾线。
  * 所有装饰都画在内容之下，不拦截点击，也不参与无障碍语义。
  */
 @Composable
@@ -33,6 +30,7 @@ internal fun HomeTimeBannerBackground(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
+        // 天空底色：对角线渐变让上方更深邃、右下更通透。
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(palette.skyTop, palette.skyMid, palette.skyBottom),
@@ -42,161 +40,116 @@ internal fun HomeTimeBannerBackground(
             size = size,
         )
 
-        // 三个场景各自按权重叠加，因此过渡区间会同时保留两种天空元素并渐变透明度。
-        drawDayScene(palette, w, h, visual.dayWeight)
-        drawDuskScene(palette, w, h, visual.duskWeight)
-        drawNightScene(palette, w, h, visual.nightWeight, visual.minuteOfDay)
+        // 先用大范围、低透明度的渐变叠出空气感，再放星体，最后让云层浮在前面。
+        drawDayAtmosphere(palette, w, h, visual.dayWeight)
+        drawDuskAtmosphere(palette, w, h, visual.duskWeight)
+        drawNightAtmosphere(palette, w, h, visual.nightWeight, visual.minuteOfDay)
+
+        visual.moonPlacement()?.let { moon ->
+            drawMoon(
+                center = Offset(moon.xFraction * w, moon.yFraction * h),
+                radius = moon.radiusFraction * h,
+                palette = palette,
+                weight = moon.alpha,
+            )
+        }
+
+        drawDayClouds(palette, w, h, visual.dayWeight)
+        drawDuskClouds(palette, w, h, visual.duskWeight)
+        drawNightClouds(palette, w, h, visual.nightWeight)
     }
 }
 
-private fun DrawScope.drawDayScene(
+// ── 大气层 ────────────────────────────────────────────────────────────────
+
+private fun DrawScope.drawDayAtmosphere(
     palette: HomeBannerPalette,
     w: Float,
     h: Float,
     weight: Float,
 ) {
     if (weight <= 0.002f) return
-    val unit = h / 150f
-    val centerX = w * 0.86f
-    val centerY = h * 0.27f
-    val radius = h * 0.155f
 
-    // 清晨/午后斜照在云层上的暖光。
-    val washCenter = Offset(w * 0.10f, h * 1.06f)
-    val washRadius = max(w, h) * 0.82f
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(palette.horizonGlow.copy(alpha = 0.34f * weight), Color.Transparent),
-            center = washCenter,
-            radius = washRadius,
-        ),
-        radius = washRadius,
-        center = washCenter,
-    )
-
-    // 太阳外晕：由暖金向外自然消散。
-    val haloRadius = radius * 3.6f
+    // 左下角被日光烘暖的空气，与右上角的太阳形成冷暖对比。
+    val warmCenter = Offset(w * 0.06f, h * 1.08f)
+    val warmRadius = max(w, h) * 0.88f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                palette.orbGlow.copy(alpha = 0.55f * weight),
-                palette.orbGlow.copy(alpha = 0.20f * weight),
+                palette.horizonGlow.copy(alpha = 0.32f * weight),
+                palette.horizonGlow.copy(alpha = 0.10f * weight),
                 Color.Transparent,
             ),
-            center = Offset(centerX, centerY),
-            radius = haloRadius,
+            center = warmCenter,
+            radius = warmRadius,
         ),
-        radius = haloRadius,
-        center = Offset(centerX, centerY),
+        radius = warmRadius,
+        center = warmCenter,
     )
 
-    // 太阳光芒：长短交错的圆头细线，保持轻盈明亮。
-    repeat(12) { index ->
-        val angle = Math.toRadians((index * 30 + 12).toDouble())
-        val dx = cos(angle).toFloat()
-        val dy = sin(angle).toFloat()
-        val inner = radius * 1.30f
-        val outer = radius * if (index % 2 == 0) 1.72f else 1.54f
-        drawLine(
-            color = palette.orbGlow.copy(alpha = 0.68f * weight),
-            start = Offset(centerX + dx * inner, centerY + dy * inner),
-            end = Offset(centerX + dx * outer, centerY + dy * outer),
-            strokeWidth = unit * 1.9f,
-            cap = StrokeCap.Round,
-        )
-    }
-
-    // 明亮而柔和的太阳本体，左上略偏的径向高光让圆盘更有体积感。
+    // 左上方一层极淡的冷白光，让晴空看起来更通透而不是一块纯色。
+    val airCenter = Offset(w * 0.20f, h * 0.02f)
+    val airRadius = w * 0.62f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                Color(0xFFFFFDE8).copy(alpha = weight),
-                palette.orbCore.copy(alpha = weight),
-                palette.orbGlow.copy(alpha = weight),
+                Color.White.copy(alpha = 0.14f * weight),
+                Color.White.copy(alpha = 0.04f * weight),
+                Color.Transparent,
             ),
-            center = Offset(centerX - radius * 0.28f, centerY - radius * 0.28f),
-            radius = radius * 1.55f,
+            center = airCenter,
+            radius = airRadius,
         ),
-        radius = radius,
-        center = Offset(centerX, centerY),
-    )
-
-    // 淡白云朵贴着底边，让画面更有晴空层次，同时避开主要文字区域。
-    drawCloud(
-        center = Offset(w * 0.11f, h * 0.80f),
-        scale = unit * 1.08f,
-        color = palette.cloud.copy(alpha = 0.82f * weight),
-    )
-    drawCloud(
-        center = Offset(w * 0.57f, h * 0.92f),
-        scale = unit * 0.76f,
-        color = palette.cloud.copy(alpha = 0.58f * weight),
+        radius = airRadius,
+        center = airCenter,
     )
 }
 
-private fun DrawScope.drawDuskScene(
+private fun DrawScope.drawDuskAtmosphere(
     palette: HomeBannerPalette,
     w: Float,
     h: Float,
     weight: Float,
 ) {
     if (weight <= 0.002f) return
-    val unit = h / 150f
 
-    // 低垂的落日与晚霞光晕：橙粉从右侧地平线漫开。
-    val sunX = w * 0.80f
-    val sunY = h * 0.56f
-    val sunRadius = h * 0.165f
-    val glowRadius = h * 1.08f
+    // 暮色里的暖色余晖：中心珊瑚橙，向外渐变成蜜桃粉，再融进紫色天空，不勾勒太阳轮廓。
+    val glowCenter = Offset(w * 0.78f, h * 0.57f)
+    val glowRadius = max(w, h) * 0.98f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                palette.orbGlow.copy(alpha = 0.52f * weight),
-                palette.orbGlow.copy(alpha = 0.20f * weight),
+                palette.orbGlow.copy(alpha = 0.44f * weight),
+                palette.horizonGlow.copy(alpha = 0.26f * weight),
+                palette.orbGlow.copy(alpha = 0.09f * weight),
                 Color.Transparent,
             ),
-            center = Offset(sunX, sunY),
+            center = glowCenter,
             radius = glowRadius,
         ),
         radius = glowRadius,
-        center = Offset(sunX, sunY),
+        center = glowCenter,
     )
+
+    // 左上角一点偏紫的暮色，增加晚霞的冷暖层次。
+    val violetCenter = Offset(w * 0.02f, 0f)
+    val violetRadius = w * 0.72f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                Color(0xFFFFF3D6).copy(alpha = weight),
-                palette.orbCore.copy(alpha = weight),
-                palette.orbGlow.copy(alpha = 0.95f * weight),
+                Color(0xFF8062D8).copy(alpha = 0.18f * weight),
+                Color(0xFF8062D8).copy(alpha = 0.05f * weight),
+                Color.Transparent,
             ),
-            center = Offset(sunX - sunRadius * 0.25f, sunY - sunRadius * 0.25f),
-            radius = sunRadius * 1.5f,
+            center = violetCenter,
+            radius = violetRadius,
         ),
-        radius = sunRadius,
-        center = Offset(sunX, sunY),
-    )
-
-    // 晚霞云带：宽而柔的橙粉色云朵被落日染亮。
-    drawCloud(
-        center = Offset(w * 0.23f, h * 0.54f),
-        scale = unit * 1.28f,
-        color = palette.cloud.copy(alpha = 0.48f * weight),
-        spread = 1.65f,
-    )
-    drawCloud(
-        center = Offset(w * 0.76f, h * 0.73f),
-        scale = unit * 1.22f,
-        color = palette.cloudSecondary.copy(alpha = 0.56f * weight),
-        spread = 1.55f,
-    )
-    drawCloud(
-        center = Offset(w * 0.47f, h * 0.91f),
-        scale = unit * 0.82f,
-        color = palette.cloud.copy(alpha = 0.32f * weight),
-        spread = 1.4f,
+        radius = violetRadius,
+        center = violetCenter,
     )
 }
 
-private fun DrawScope.drawNightScene(
+private fun DrawScope.drawNightAtmosphere(
     palette: HomeBannerPalette,
     w: Float,
     h: Float,
@@ -211,7 +164,11 @@ private fun DrawScope.drawNightScene(
     val veilRadius = max(w, h) * 0.84f
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(palette.horizonGlow.copy(alpha = 0.22f * weight), Color.Transparent),
+            colors = listOf(
+                palette.horizonGlow.copy(alpha = 0.22f * weight),
+                palette.horizonGlow.copy(alpha = 0.06f * weight),
+                Color.Transparent,
+            ),
             center = veilCenter,
             radius = veilRadius,
         ),
@@ -219,114 +176,361 @@ private fun DrawScope.drawNightScene(
         center = veilCenter,
     )
 
-    // 星点先画，随后月亮覆盖其上的星点，形成自然遮挡。
+    // 星星：柔边圆点与光晕，不用十字线。位置由固定种子决定，每分钟仅亮度轻微呼吸。
     val random = Random(0x5A17C0DE)
     repeat(46) { index ->
         val x = (0.035f + random.nextFloat() * 0.93f) * w
-        val y = (0.06f + random.nextFloat() * 0.86f) * h
-        val radius = unit * (0.55f + random.nextFloat() * 1.15f)
-        val baseAlpha = 0.18f + random.nextFloat() * 0.48f
-        // 亮度随本地分钟轻微呼吸，同一颗星的位置始终稳定。
+        val y = (0.045f + random.nextFloat() * 0.82f) * h
+        val radius = unit * (0.42f + random.nextFloat() * 1.08f)
+        val baseAlpha = 0.20f + random.nextFloat() * 0.52f
         val breath = 0.84f + 0.16f * sin(minuteOfDay * 0.55f + index * 1.37f)
         val alpha = (baseAlpha * breath * weight).coerceIn(0f, 1f)
         val center = Offset(x, y)
-        drawCircle(color = palette.star.copy(alpha = alpha), radius = radius, center = center)
 
-        // 少数稍亮的星带一圈很淡的十字星芒，保持“柔和”而不刺眼。
-        if (index % 11 == 0) {
-            val ray = radius * 2.8f
-            val rayColor = palette.star.copy(alpha = alpha * 0.42f)
-            drawLine(rayColor, Offset(x - ray, y), Offset(x + ray, y), strokeWidth = unit * 0.55f, cap = StrokeCap.Round)
-            drawLine(rayColor, Offset(x, y - ray), Offset(x, y + ray), strokeWidth = unit * 0.55f, cap = StrokeCap.Round)
+        if (index % 9 == 0) {
+            val glowRadius = radius * 4.8f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        palette.star.copy(alpha = alpha * 0.42f),
+                        palette.star.copy(alpha = alpha * 0.14f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = glowRadius,
+                ),
+                radius = glowRadius,
+                center = center,
+            )
         }
+        drawCircle(color = palette.star.copy(alpha = alpha), radius = radius, center = center)
     }
+}
 
-    val moonX = w * 0.855f
-    val moonY = h * 0.27f
-    val moonRadius = h * 0.155f
+// ── 夜间月亮 ──────────────────────────────────────────────────────────────
 
-    // 月亮柔光晕。
-    val haloRadius = moonRadius * 3.25f
+private fun DrawScope.drawMoon(
+    center: Offset,
+    radius: Float,
+    palette: HomeBannerPalette,
+    weight: Float,
+) {
+    if (weight <= 0.002f) return
+
+    // 多圈柔光：外层带一点靛蓝月色，内层暖白，保持静谧而不刺眼。
+    val haloRadius = radius * 3.45f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                palette.moonGlow.copy(alpha = 0.30f * weight),
-                palette.moonGlow.copy(alpha = 0.10f * weight),
+                palette.moonGlow.copy(alpha = 0.28f * weight),
+                palette.moonGlow.copy(alpha = 0.11f * weight),
+                palette.moonGlow.copy(alpha = 0.035f * weight),
                 Color.Transparent,
             ),
-            center = Offset(moonX, moonY),
+            center = center,
             radius = haloRadius,
         ),
         radius = haloRadius,
-        center = Offset(moonX, moonY),
+        center = center,
     )
 
-    // 柔和满月：淡奶油色月面，带少量低对比月海纹理。
+    // 淡奶油色满月，边缘略暖。
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                Color(0xFFFFFBE6).copy(alpha = weight),
+                Color(0xFFFFFDEF).copy(alpha = weight),
                 palette.moon.copy(alpha = weight),
                 palette.moon.copy(alpha = weight),
+                palette.moonGlow.copy(alpha = weight),
             ),
-            center = Offset(moonX - moonRadius * 0.28f, moonY - moonRadius * 0.30f),
-            radius = moonRadius * 1.65f,
+            center = center,
+            radius = radius,
         ),
-        radius = moonRadius,
-        center = Offset(moonX, moonY),
-    )
-    drawCircle(
-        color = palette.moonGlow.copy(alpha = 0.24f * weight),
-        radius = moonRadius * 0.21f,
-        center = Offset(moonX + moonRadius * 0.24f, moonY - moonRadius * 0.10f),
-    )
-    drawCircle(
-        color = palette.moonGlow.copy(alpha = 0.18f * weight),
-        radius = moonRadius * 0.13f,
-        center = Offset(moonX - moonRadius * 0.20f, moonY + moonRadius * 0.30f),
-    )
-    drawCircle(
-        color = palette.moonGlow.copy(alpha = 0.14f * weight),
-        radius = moonRadius * 0.09f,
-        center = Offset(moonX + moonRadius * 0.10f, moonY + moonRadius * 0.40f),
+        radius = radius,
+        center = center,
     )
 
-    // 贴近底部的一缕薄云，几乎融进夜色。
-    drawCloud(
-        center = Offset(w * 0.26f, h * 0.87f),
-        scale = unit * 1.20f,
-        color = palette.cloud.copy(alpha = 0.12f * weight),
-        spread = 1.55f,
+    // 月海不是硬描边，而是几块边缘渐隐的低对比阴影。
+    drawLunarMare(
+        center = Offset(center.x + radius * 0.24f, center.y - radius * 0.10f),
+        radius = radius * 0.25f,
+        weight = weight,
     )
-    drawCloud(
-        center = Offset(w * 0.72f, h * 0.93f),
-        scale = unit * 0.92f,
-        color = palette.cloudSecondary.copy(alpha = 0.09f * weight),
-        spread = 1.45f,
+    drawLunarMare(
+        center = Offset(center.x - radius * 0.22f, center.y + radius * 0.26f),
+        radius = radius * 0.17f,
+        weight = weight * 0.85f,
+    )
+    drawLunarMare(
+        center = Offset(center.x + radius * 0.12f, center.y + radius * 0.42f),
+        radius = radius * 0.10f,
+        weight = weight * 0.72f,
+    )
+    drawLunarMare(
+        center = Offset(center.x - radius * 0.30f, center.y - radius * 0.26f),
+        radius = radius * 0.085f,
+        weight = weight * 0.60f,
+    )
+
+    // 左上角一层极淡的月面高光。
+    val sheenCenter = Offset(center.x - radius * 0.26f, center.y - radius * 0.32f)
+    val sheenRadius = radius * 0.62f
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.32f * weight),
+                Color.White.copy(alpha = 0.06f * weight),
+                Color.White.copy(alpha = 0f),
+            ),
+            center = sheenCenter,
+            radius = sheenRadius,
+        ),
+        radius = sheenRadius,
+        center = sheenCenter,
     )
 }
 
+private fun DrawScope.drawLunarMare(center: Offset, radius: Float, weight: Float) {
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFFD8C59C).copy(alpha = 0.28f * weight),
+                Color(0xFFD8C59C).copy(alpha = 0.12f * weight),
+                Color.Transparent,
+            ),
+            center = center,
+            radius = radius * 1.35f,
+        ),
+        radius = radius * 1.35f,
+        center = center,
+    )
+}
+
+// ── 云层 ──────────────────────────────────────────────────────────────────
+
+private fun DrawScope.drawDayClouds(
+    palette: HomeBannerPalette,
+    w: Float,
+    h: Float,
+    weight: Float,
+) {
+    if (weight <= 0.002f) return
+    val unit = h / 150f
+    val shade = Color(0xFFB9E7FF)
+
+    // 贴近底边的蓬松积云，像刚被风推过来。
+    drawCloud(
+        center = Offset(w * 0.11f, h * 0.82f),
+        scale = unit * 1.02f,
+        highlight = Color.White,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.96f,
+        spread = 1.22f,
+    )
+    drawCloud(
+        center = Offset(w * 0.58f, h * 0.94f),
+        scale = unit * 0.76f,
+        highlight = Color.White,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.70f,
+        spread = 1.16f,
+    )
+    // 右上角一缕很薄的高云，为主要内容留出干净的文字背景。
+    drawCloud(
+        center = Offset(w * 0.76f, h * 0.10f),
+        scale = unit * 0.43f,
+        highlight = Color.White,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.30f,
+        spread = 1.42f,
+    )
+}
+
+private fun DrawScope.drawDuskClouds(
+    palette: HomeBannerPalette,
+    w: Float,
+    h: Float,
+    weight: Float,
+) {
+    if (weight <= 0.002f) return
+    val unit = h / 150f
+    val highlight = Color(0xFFFFF4E2)
+
+    // 左侧被夕阳从侧面照亮的暖云，核心是蜜桃粉，边缘带一点珊瑚色。
+    drawCloud(
+        center = Offset(w * 0.16f, h * 0.64f),
+        scale = unit * 1.16f,
+        highlight = highlight,
+        core = palette.cloud,
+        shade = palette.cloudSecondary,
+        opacity = weight * 0.88f,
+        spread = 1.58f,
+    )
+    // 右下方一小簇云承接落日余晖，不遮挡太阳本体。
+    drawCloud(
+        center = Offset(w * 0.86f, h * 0.80f),
+        scale = unit * 0.88f,
+        highlight = Color(0xFFFFE9CF),
+        core = palette.cloud,
+        shade = palette.cloudSecondary,
+        opacity = weight * 0.66f,
+        spread = 1.48f,
+    )
+    // 底部中间一条较薄、较暗的远云，拉开前后距离。
+    drawCloud(
+        center = Offset(w * 0.44f, h * 0.94f),
+        scale = unit * 0.70f,
+        highlight = palette.cloud,
+        core = palette.cloud,
+        shade = palette.cloudSecondary,
+        opacity = weight * 0.42f,
+        spread = 1.38f,
+    )
+    // 上方一丝粉紫色的卷云，轻得几乎融进暮色。
+    drawCloud(
+        center = Offset(w * 0.38f, h * 0.20f),
+        scale = unit * 0.48f,
+        highlight = Color(0xFFFFEAF0),
+        core = palette.cloud,
+        shade = palette.cloudSecondary,
+        opacity = weight * 0.23f,
+        spread = 1.76f,
+    )
+}
+
+private fun DrawScope.drawNightClouds(
+    palette: HomeBannerPalette,
+    w: Float,
+    h: Float,
+    weight: Float,
+) {
+    if (weight <= 0.002f) return
+    val unit = h / 150f
+    val shade = Color(0xFF33477A)
+
+    // 月光照亮的薄云只留下克制的冷色轮廓，亮度很低，不抢文字。
+    drawCloud(
+        center = Offset(w * 0.20f, h * 0.87f),
+        scale = unit * 1.06f,
+        highlight = palette.cloudSecondary,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.25f,
+        spread = 1.55f,
+    )
+    drawCloud(
+        center = Offset(w * 0.74f, h * 0.95f),
+        scale = unit * 0.80f,
+        highlight = palette.cloudSecondary,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.18f,
+        spread = 1.45f,
+    )
+    // 一缕几乎透明的夜云从月亮下缘拂过，让月面更有空间感。
+    drawCloud(
+        center = Offset(w * 0.81f, h * 0.36f),
+        scale = unit * 0.46f,
+        highlight = palette.cloudSecondary,
+        core = palette.cloud,
+        shade = shade,
+        opacity = weight * 0.12f,
+        spread = 1.35f,
+    )
+}
+
+private data class CloudPuff(
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+    val density: Float,
+)
+
+// 从下缘到顶部依次堆叠：两侧先铺底，中间和上方的团块更明亮、更饱满。
+private val cloudPuffs = listOf(
+    CloudPuff(-32f, 5f, 16f, 0.68f),
+    CloudPuff(31f, 6f, 15f, 0.66f),
+    CloudPuff(-18f, 3f, 20f, 0.82f),
+    CloudPuff(16f, 3f, 20f, 0.82f),
+    CloudPuff(-2f, -6f, 24f, 0.96f),
+    CloudPuff(-20f, -10f, 16f, 0.80f),
+    CloudPuff(16f, -12f, 17f, 0.86f),
+    CloudPuff(-39f, 8f, 11f, 0.52f),
+    CloudPuff(39f, 8f, 11f, 0.50f),
+)
+
 /**
- * 用若干个彼此重叠的椭圆合成一朵轻软的云；整朵云只填充一次 Path，
- * 所以半透明颜色不会在椭圆交叠处出现生硬的叠色接缝。
+ * 一朵立体的柔边积云：由多个径向渐变团块融合而成，每个团块从受光侧的高光逐渐过渡到
+ * 背光侧的阴影色并以全透明收尾。没有描边、没有硬切边，重叠处自然累积成棉絮般的厚度。
  */
 private fun DrawScope.drawCloud(
     center: Offset,
     scale: Float,
-    color: Color,
+    highlight: Color,
+    core: Color,
+    shade: Color,
+    opacity: Float,
     spread: Float = 1f,
 ) {
-    if (color.alpha <= 0.004f) return
-    val path = Path()
-    val cx = center.x
-    val cy = center.y
-    fun oval(left: Float, top: Float, right: Float, bottom: Float) {
-        path.addOval(Rect(cx + left * scale, cy + top * scale, cx + right * scale, cy + bottom * scale))
+    if (opacity <= 0.004f) return
+    for (puff in cloudPuffs) {
+        val puffCenter = Offset(
+            center.x + puff.x * spread * scale,
+            center.y + puff.y * scale,
+        )
+        drawCloudPuff(
+            center = puffCenter,
+            radius = puff.radius * scale,
+            highlight = highlight,
+            core = core,
+            shade = shade,
+            strength = (opacity * puff.density).coerceIn(0f, 1f),
+        )
     }
-    oval(-38f * spread, -4f, 38f * spread, 12f)
-    oval(-32f * spread, -12f, -2f, 8f)
-    oval(-14f * spread, -23f, 14f * spread, 5f)
-    oval(2f * spread, -15f, 30f * spread, 7f)
-    oval(14f * spread, -8f, 36f * spread, 10f)
-    drawPath(path = path, color = color)
+}
+
+private fun DrawScope.drawCloudPuff(
+    center: Offset,
+    radius: Float,
+    highlight: Color,
+    core: Color,
+    shade: Color,
+    strength: Float,
+) {
+    if (strength <= 0.004f) return
+    val bodyRadius = radius * 1.20f
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                core.copy(alpha = (0.78f * strength).coerceIn(0f, 1f)),
+                core.copy(alpha = (0.68f * strength).coerceIn(0f, 1f)),
+                shade.copy(alpha = (0.34f * strength).coerceIn(0f, 1f)),
+                shade.copy(alpha = 0f),
+            ),
+            center = center,
+            radius = bodyRadius,
+        ),
+        radius = bodyRadius,
+        center = center,
+    )
+
+    // 受光面在团块的右上侧：朝太阳的方向更亮，暗部留在左下方。
+    val lightCenter = Offset(center.x + radius * 0.20f, center.y - radius * 0.24f)
+    val lightRadius = radius * 0.86f
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                highlight.copy(alpha = (0.62f * strength).coerceIn(0f, 1f)),
+                highlight.copy(alpha = (0.20f * strength).coerceIn(0f, 1f)),
+                highlight.copy(alpha = 0f),
+            ),
+            center = lightCenter,
+            radius = lightRadius,
+        ),
+        radius = lightRadius,
+        center = lightCenter,
+    )
 }

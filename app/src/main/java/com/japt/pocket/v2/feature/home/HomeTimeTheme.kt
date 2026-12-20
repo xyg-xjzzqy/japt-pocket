@@ -43,6 +43,25 @@ data class HomeBannerVisual(
     val palette: HomeBannerPalette,
 )
 
+/** 夜间月亮的位置与可见度；坐标为相对横幅宽高的比例。 */
+internal data class HomeBannerMoonPlacement(
+    val xFraction: Float,
+    val yFraction: Float,
+    val radiusFraction: Float,
+    val alpha: Float,
+)
+
+/** 月亮只在夜晚权重大于零时柔和显现；白昼与黄昏不绘制任何太阳或月亮圆盘。 */
+internal fun HomeBannerVisual.moonPlacement(): HomeBannerMoonPlacement? {
+    if (nightWeight <= 0.002f) return null
+    return HomeBannerMoonPlacement(
+        xFraction = 0.845f,
+        yFraction = 0.275f,
+        radiusFraction = 0.132f,
+        alpha = nightWeight.coerceIn(0f, 1f),
+    )
+}
+
 /**
  * 根据本地时间计算首页横幅主题。
  *

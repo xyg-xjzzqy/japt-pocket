@@ -2,11 +2,14 @@ package com.japt.pocket.v2.core.network
 
 import android.os.Build
 import com.japt.pocket.v2.BuildConfig
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -26,9 +29,23 @@ class AppUserAgent @Inject constructor() {
     fun resolveOrFallback(): String = cached
 }
 
+/** 稳定排序：同为 IPv4/IPv6 的地址保留系统解析顺序，仅把 IPv4 提到前面。 */
+internal fun preferIpv4(addresses: List<InetAddress>): List<InetAddress> =
+    addresses.sortedBy { it is Inet6Address }
+
 internal object NetworkClientFactory {
 
     private const val UA_DEFAULT = "okhttp/3.12.1"
+
+    /**
+     * 部分校园网/手机会同时解析出 A/AAAA，但 IPv6 实际没有可用出口；
+     * OkHttp 默认按解析顺序逐个尝试，排在前面黑洞地址会白白耗完整个 connectTimeout。
+     * 这里仅调整地址尝试顺序（IPv4 优先），不丢弃任何地址；IPv4 不通时仍会尝试 IPv6。
+     */
+    internal val Ipv4PreferredDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            preferIpv4(Dns.SYSTEM.lookup(hostname))
+    }
 
     private class HeaderInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -144,7 +161,10 @@ internal object NetworkClientFactory {
         baseBuilder(minIntervalMs = 100).followRedirects(false).build()
 
     fun webClient(): OkHttpClient =
-        baseBuilder(minIntervalMs = 60, transportRetries = 2).followRedirects(true).build()
+        baseBuilder(minIntervalMs = 60, transportRetries = 2)
+            .dns(Ipv4PreferredDns)
+            .followRedirects(true)
+            .build()
 
     fun zfClient(jar: MemoryCookieJar): OkHttpClient =
         baseBuilder(minIntervalMs = 60, transportRetries = 2)

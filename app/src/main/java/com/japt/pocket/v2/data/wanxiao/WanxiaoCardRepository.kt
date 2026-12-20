@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.wanxiao
 
+import android.os.Build
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.WebHttp
@@ -29,7 +30,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -45,12 +45,15 @@ import java.io.IOException
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 import kotlin.math.roundToLong
+
+/** 当前真机的 Android 设备画像；JVM 单测走 WanxiaoSmsProtocol.deviceProfile 的显式入参。 */
+private fun runtimeDeviceProfile(): WanxiaoDeviceProfile =
+    WanxiaoSmsProtocol.deviceProfile(Build.MODEL, Build.VERSION.RELEASE, Build.ID)
 
 /** 仓库代次已变化（退出/换号/新登录取代旧操作）时抛出的取消异常，调用方不得把旧结果写回状态。 */
 internal class StaleSessionException(
@@ -139,27 +142,30 @@ class WanxiaoCardRepository @Inject constructor(
         val ticket = smsStore.beginRequest()
         val genAtStart = generation
         val epochAtStart = authSession.currentCasAccountEpoch()
-        val (sessionId, appKey) = exchangeSessionKey()
+        val profile = runtimeDeviceProfile()
+        val (sessionId, appKey) = exchangeSessionKey(profile)
         if (!stillCurrent(genAtStart, epochAtStart)) throw StaleSessionException()
         val payload = buildSmsSendPayload(getOrCreateDeviceId(), cleanPhone)
-        val respObj = postEncryptedWanxiao(
-            url = URL_SEND_SMS,
+        val sendResult = postSmsWithHostFallback(
+            endpoints = WanxiaoSmsProtocol.sendEndpoints(),
             sessionId = sessionId,
             appKey = appKey,
             plainJson = payload,
             errPrefix = "完美校园短信发送失败",
+            userAgent = profile.userAgent,
         )
-        val ok = isWanxiaoResultOk(respObj)
-        val msg = respObj.str("message_").orEmpty()
-        if (!ok) {
-            throw AppError.Parse(msg.ifBlank { "完美校园验证码发送失败，请稍后重试" })
+        val respObj = sendResult.response
+        val outcome = WanxiaoSmsProtocol.evaluateBusiness(respObj, "完美校园验证码发送失败，请稍后重试")
+        val msg = outcome.message.orEmpty()
+        if (!outcome.ok) {
+            throw AppError.Parse(outcome.message ?: "完美校园验证码发送失败，请稍后重试")
         }
         val accepted: Boolean
         val stale: Boolean
         synchronized(stateLock) {
             stale = generation != genAtStart || knownCasEpoch != epochAtStart ||
                 authSession.currentCasAccountEpoch() != epochAtStart
-            accepted = !stale && smsStore.commit(ticket, cleanPhone, sessionId, appKey)
+            accepted = !stale && smsStore.commit(ticket, cleanPhone, sessionId, appKey, sendResult.host)
         }
         if (stale) throw StaleSessionException()
         // accepted=false 且非 stale：本请求先发起但被更新的发送请求取代，不得覆盖新 pending；
@@ -177,18 +183,26 @@ class WanxiaoCardRepository @Inject constructor(
         val pending = smsStore.usable(cleanPhone)
             ?: throw AppError.Parse("请先点击「获取验证码」后再登录")
         val (casEpoch, gen) = beginExplicitLogin()
-        val loginArgsJson = buildSmsLoginPayload(getOrCreateDeviceId(), cleanPhone, cleanCode)
-        val loginObj = postEncryptedWanxiao(
-            url = URL_SMS_LOGIN,
+        val profile = runtimeDeviceProfile()
+        val loginArgsJson = buildSmsLoginPayload(getOrCreateDeviceId(), cleanPhone, cleanCode, profile)
+        val loginResult = postSmsWithHostFallback(
+            endpoints = WanxiaoSmsProtocol.loginEndpoints(pending.endpointHost),
             sessionId = pending.sessionId,
             appKey = pending.appKey,
             plainJson = loginArgsJson,
             errPrefix = "完美校园短信登录请求失败",
+            userAgent = profile.userAgent,
         )
-        val ok = isWanxiaoResultOk(loginObj)
-        val msg = loginObj.str("message_").orEmpty()
-        if (!ok) {
-            throw AppError.Parse(msg.ifBlank { "短信验证码错误或已失效，请重新核对" })
+        val loginObj = loginResult.response
+        val outcome = WanxiaoSmsProtocol.evaluateBusiness(loginObj, "短信验证码错误或已失效，请重新核对")
+        if (!outcome.ok) {
+            throw AppError.Parse(outcome.message ?: "短信验证码错误或已失效，请重新核对")
+        }
+        try {
+            // 成功应答必须可解密并含 user.token；但授权仍用本次握手 session，保持既有 YKT 约定。
+            WanxiaoSmsProtocol.parseSmsLoginUserToken(loginObj, pending.appKey)
+        } catch (e: WanxiaoSmsProtocolException) {
+            throw AppError.Parse(e.message ?: "完美校园短信登录响应异常，请重新获取验证码", e.cause)
         }
         val committed = commitNewSession(
             casEpoch = casEpoch,
@@ -297,15 +311,17 @@ class WanxiaoCardRepository @Inject constructor(
     }
 
     private fun authenticateByPassword(cleanPhone: String, password: String): String {
-        val (sessionId, appKey) = exchangeSessionKey()
+        val profile = runtimeDeviceProfile()
+        val (sessionId, appKey) = exchangeSessionKey(profile)
         val pwList = WanxiaoCrypto.encryptPasswordChars(password, appKey)
-        val loginArgsJson = buildPasswordLoginPayload(getOrCreateDeviceId(), cleanPhone, pwList)
+        val loginArgsJson = buildPasswordLoginPayload(getOrCreateDeviceId(), cleanPhone, pwList, profile)
         val loginObj = postEncryptedWanxiao(
             url = URL_LOGIN,
             sessionId = sessionId,
             appKey = appKey,
             plainJson = loginArgsJson,
             errPrefix = "完美校园密码登录失败",
+            userAgent = profile.userAgent,
         )
         val ok = isWanxiaoResultOk(loginObj)
         val msg = loginObj.str("message_").orEmpty()
@@ -456,12 +472,12 @@ class WanxiaoCardRepository @Inject constructor(
         throw AppError.Network("无法连接完美校园校园卡服务：${lastErr?.message ?: "网络异常"}", lastErr)
     }
 
-    private fun exchangeSessionKey(): Pair<String, String> {
+    private fun exchangeSessionKey(profile: WanxiaoDeviceProfile): Pair<String, String> {
         val rsa = WanxiaoCrypto.generateRsa1024()
         val exBody = buildJsonObject { put("key", rsa.publicKeyBase64) }.toString()
         val exReq = Request.Builder()
             .url(URL_EXCHANGE_KEY)
-            .header("User-Agent", WANXIAO_APP_UA)
+            .header("User-Agent", profile.userAgent)
             .post(exBody.toRequestBody(JSON_MEDIA))
             .build()
         val exRaw = executeText(exReq, "完美校园交换密钥失败").trim().trim('"')
@@ -483,6 +499,7 @@ class WanxiaoCardRepository @Inject constructor(
         appKey: String,
         plainJson: String,
         errPrefix: String,
+        userAgent: String,
     ): JsonObject {
         val encryptedData = WanxiaoCrypto.des3EncryptBase64(plainJson, appKey)
         val uploadJson = buildJsonObject {
@@ -492,13 +509,56 @@ class WanxiaoCardRepository @Inject constructor(
         val sign = WanxiaoCrypto.sha256Hex(uploadJson)
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", WANXIAO_APP_UA)
+            .header("User-Agent", userAgent)
             .header("campusSign", sign)
             .post(uploadJson.toRequestBody(JSON_MEDIA))
             .build()
         val raw = executeText(req, errPrefix)
         return runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
             ?: throw AppError.Parse("$errPrefix：返回非 JSON 格式")
+    }
+
+    private data class SmsHttpResult(
+        val host: String,
+        val response: JsonObject,
+    )
+
+    /**
+     * 仅在请求确定尚未发送、或主域名明确没有路由时切换备用域名。
+     * 一旦收到业务 JSON（无论成功或限流/验证码错误）立即返回；读超时等结果不明的传输失败也不重放，
+     * 避免同一条验证码请求被重复受理。
+     */
+    private fun postSmsWithHostFallback(
+        endpoints: List<WanxiaoSmsEndpoint>,
+        sessionId: String,
+        appKey: String,
+        plainJson: String,
+        errPrefix: String,
+        userAgent: String,
+    ): SmsHttpResult {
+        var lastError: AppError? = null
+        endpoints.forEachIndexed { index, endpoint ->
+            try {
+                val response = postEncryptedWanxiao(
+                    url = endpoint.url,
+                    sessionId = sessionId,
+                    appKey = appKey,
+                    plainJson = plainJson,
+                    errPrefix = errPrefix,
+                    userAgent = userAgent,
+                )
+                return SmsHttpResult(endpoint.host, response)
+            } catch (e: AppError) {
+                lastError = e
+                val failure = when (e) {
+                    is AppError.Server -> WanxiaoSmsProtocol.classifyHttpFailure(e.code)
+                    is AppError.Network -> WanxiaoSmsProtocol.classifyNetworkFailure(e.cause)
+                    else -> SmsAttemptFailure.AMBIGUOUS_OR_REJECTED
+                }
+                if (!WanxiaoSmsProtocol.shouldTryNext(index, failure)) throw e
+            }
+        }
+        throw lastError ?: AppError.Network("$errPrefix：完美校园登录服务暂不可用")
     }
 
     private fun executeText(req: Request, errPrefix: String): String {
@@ -681,10 +741,13 @@ class WanxiaoCardRepository @Inject constructor(
         return enabled && (hasToken || hasCred)
     }
 
+    @Synchronized
     private fun getOrCreateDeviceId(): String {
         val saved = tokenStore.getSecret(SEC_WANXIAO_DEVICE_ID)
-        if (!saved.isNullOrBlank()) return saved
-        val fresh = UUID.randomUUID().toString().replace("-", "").take(16)
+        WanxiaoSmsProtocol.canonicalDeviceId(saved)?.let { return it }
+        // 旧版本写入了 16 位截断随机串；它既不是规范 UUID，也与官方设备标识格式不一致。
+        // 首次升级后迁移为规范 UUID 并固定保存，后续发码/登录始终复用同一个值。
+        val fresh = WanxiaoSmsProtocol.newDeviceId()
         tokenStore.putSecret(SEC_WANXIAO_DEVICE_ID, fresh)
         return fresh
     }
@@ -705,65 +768,42 @@ class WanxiaoCardRepository @Inject constructor(
         internal fun cacheKeyForTag(tag: String): String = "${CACHE_KEY}_$tag"
 
         private const val WANXIAO_VERSION = 10583101
-        private const val WANXIAO_APP_UA = "Dalvik/2.1.0 (Linux; U; Android 14; Mobile)"
         private const val WANXIAO_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/127.0.0.0 Mobile Safari/537.36 Wanxiao/5.8.6"
-        // 密钥协商由 server.17wanxiao.com 签发；登录/短信必须走官方 app.59wanmei.com。
-        // 实测 server.17wanxiao.com 的短信接口连未注册手机号也返回 HTTP 200 + result_=true，
-        // 属于旧网关假成功，不会真的下发短信。app.59wanmei.com 才会返回真实的业务错误/受理结果。
+        // 密钥协商沿用当前已可用的 server.17wanxiao.com；短信/短信登录主端点改成与近期可用客户端
+        // 一致的 app.17wanxiao.com，旧 app.59wanmei.com 只在确定请求尚未送达时兜底。
         internal const val URL_EXCHANGE_KEY = "https://server.17wanxiao.com/campus/cam_iface46/exchangeSecretkey.action"
         internal const val URL_LOGIN = "https://app.59wanmei.com/campus/cam_iface46/loginnew.action"
-        internal const val URL_SEND_SMS = "https://app.59wanmei.com/campus/cam_iface46/gainMatrixCaptcha543.action"
-        internal const val URL_SMS_LOGIN = "https://app.59wanmei.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"
+        internal const val URL_SEND_SMS = "https://app.17wanxiao.com/campus/cam_iface46/gainMatrixCaptcha543.action"
+        internal const val URL_SMS_LOGIN = "https://app.17wanxiao.com/campus/cam_iface46/registerUsersByTelAndLoginNew.action"
         private const val URL_XYK_59WANMEI = "https://server.59wanmei.com/YKT_Interface/xyk"
         private const val URL_XYK_17WANXIAO = "https://server.17wanxiao.com/YKT_Interface/xyk"
 
         /**
-         * 官方 App 当前使用的验证码请求体；旧 gainMatrixCaptcha.action 和旧网关都可能
-         * 返回 HTTP 200 + 假成功，因此不能只以 HTTP 状态判断是否已发出验证码。
+         * 当前验证码前置接口的请求体。是否受理必须结合业务码 code_ 判断，
+         * HTTP 200 或仅 result_=true 都不代表短信平台已受理。
          */
-        internal fun buildSmsSendPayload(deviceId: String, phone: String): String = buildJsonObject {
-            put("action", "registAndLogin")
-            put("confirm", false)
-            put("deviceId", deviceId)
-            put("mobile", phone)
-            put("requestMethod", "cam_iface46/gainMatrixCaptcha543.action")
-            put("type", "sms")
-        }.toString()
+        internal fun buildSmsSendPayload(deviceId: String, phone: String): String =
+            WanxiaoSmsProtocol.buildSmsSendPayload(deviceId, phone)
 
-        /** 短信登录沿用与新短信接口相同的设备/渠道标识；短信登录请求不携带密码登录专用的 type 字段。 */
-        internal fun buildSmsLoginPayload(deviceId: String, phone: String, code: String): String = buildJsonObject {
-            put("appCode", "M002")
-            put("deviceId", deviceId)
-            put("netWork", "wifi")
-            put("qudao", "tencent")
-            put("requestMethod", "cam_iface46/registerUsersByTelAndLoginNew.action")
-            put("shebeixinghao", "LGE-AN10")
-            put("sms", code)
-            put("systemType", "android")
-            put("telephoneInfo", "12")
-            put("telephoneModel", "LGE-AN10")
-            put("mobile", phone)
-            put("wanxiaoVersion", WANXIAO_VERSION)
-        }.toString()
+        /**
+         * 短信登录必须上报当前真机的清洗后型号，与同一会话密钥协商/发码/登录请求的 UA 保持一致；
+         * 不再硬编码与设备不符的 LGE-AN10。短信登录不携带密码登录专用的 type 字段。
+         */
+        internal fun buildSmsLoginPayload(
+            deviceId: String,
+            phone: String,
+            code: String,
+            profile: WanxiaoDeviceProfile = runtimeDeviceProfile(),
+        ): String = WanxiaoSmsProtocol.buildSmsLoginPayload(deviceId, phone, code, profile)
 
-        internal fun buildPasswordLoginPayload(deviceId: String, phone: String, encryptedChars: List<String>): String =
-            buildJsonObject {
-                put("appCode", "M002")
-                put("deviceId", deviceId)
-                put("netWork", "wifi")
-                put("password", buildJsonArray { encryptedChars.forEach { add(JsonPrimitive(it)) } })
-                put("qudao", "tencent")
-                put("requestMethod", "cam_iface46/loginnew.action")
-                put("shebeixinghao", "LGE-AN10")
-                put("systemType", "android")
-                put("telephoneInfo", "12")
-                put("telephoneModel", "LGE-AN10")
-                put("type", "1")
-                put("userName", phone)
-                put("wanxiaoVersion", WANXIAO_VERSION)
-                put("yunyingshang", "07")
-            }.toString()
+        /** 密码登录与短信登录共用同一份真实设备画像，避免同一安装在风控侧被看成多台设备。 */
+        internal fun buildPasswordLoginPayload(
+            deviceId: String,
+            phone: String,
+            encryptedChars: List<String>,
+            profile: WanxiaoDeviceProfile = runtimeDeviceProfile(),
+        ): String = WanxiaoSmsProtocol.buildPasswordLoginPayload(deviceId, phone, encryptedChars, profile)
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
