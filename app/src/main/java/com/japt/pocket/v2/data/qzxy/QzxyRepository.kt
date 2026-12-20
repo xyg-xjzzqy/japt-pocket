@@ -2,6 +2,7 @@ package com.japt.pocket.v2.data.qzxy
 
 import android.content.Context
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
@@ -850,7 +851,7 @@ class QzxyRepository @Inject constructor(
                 text
             }
         } catch (e: IOException) {
-            throw AppError.Network("$errPrefix：${e.message ?: e.javaClass.simpleName}", e)
+            throw AppError.Network("$errPrefix：${TransportFailure.userReason(e)}", e)
         }
         return runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
             ?: throw AppError.Parse("$errPrefix：响应非 JSON 格式")

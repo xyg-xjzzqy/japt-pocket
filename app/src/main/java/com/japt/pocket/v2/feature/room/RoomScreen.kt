@@ -232,17 +232,30 @@ class RoomViewModel @Inject constructor(
         cur.copy(selectedSections = next)
     }
 
-    fun query(cancelPrevious: Boolean = false) {
+    /**
+     * @param keepExisting 用户下拉刷新时保留已有结果直到新结果/错误到达；筛选条件变化仍立即清空旧结果。
+     * @return 本次真实查询 Job；未登录、已有查询在途且未要求取消时返回 null。
+     */
+    fun query(cancelPrevious: Boolean = false, keepExisting: Boolean = false): Job? {
+        if (!authSession.isConnected(AuthKind.ZF)) return null
         if (cancelPrevious) {
             queryJob?.cancel()
         } else if (queryJob?.isActive == true) {
-            return
+            return null
         }
         val cur = _state.value
         val generation = ++queryGeneration
-        queryJob = viewModelScope.launch {
-            // 条件变化/重新查询时清掉上一次的结果，避免加载中或失败后把旧条件的教室当成当前结果展示。
-            _state.update { it.copy(loading = true, error = null, requiresZfLogin = false, rooms = emptyList(), queried = false) }
+        val job = viewModelScope.launch {
+            // 条件变化时清掉上一次结果；手动下拉沿用同一筛选条件，保留内容避免列表塌缩/跳回。
+            _state.update {
+                it.copy(
+                    loading = true,
+                    error = null,
+                    requiresZfLogin = false,
+                    rooms = if (keepExisting) it.rooms else emptyList(),
+                    queried = if (keepExisting) it.queried else false,
+                )
+            }
             try {
                 val sem = scheduleRepository.activeSemester.firstOrNull()
                 val live = liveTermCache ?: runCatching { zfClient.fetchActiveTerm() }.getOrNull()?.also { liveTermCache = it }
@@ -275,12 +288,29 @@ class RoomViewModel @Inject constructor(
                 throw e
             } catch (e: AppError.ReLoginRequired) {
                 if (generation != queryGeneration) return@launch
-                _state.update { it.copy(loading = false, error = e.toUserMessage(), requiresZfLogin = true, rooms = emptyList(), queried = false) }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = e.toUserMessage(),
+                        requiresZfLogin = true,
+                        rooms = if (keepExisting) it.rooms else emptyList(),
+                        queried = if (keepExisting) it.queried else false,
+                    )
+                }
             } catch (e: Throwable) {
                 if (generation != queryGeneration) return@launch
-                _state.update { it.copy(loading = false, error = e.toUserMessage(), rooms = emptyList(), queried = false) }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = e.toUserMessage(),
+                        rooms = if (keepExisting) it.rooms else emptyList(),
+                        queried = if (keepExisting) it.queried else false,
+                    )
+                }
             }
         }
+        queryJob = job
+        return job
     }
 }
 
@@ -327,10 +357,8 @@ fun RoomScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = {
-                if (state.zfConnected) viewModel.query() else onOpenLogin(state.preferredLoginKind)
-            },
+            onRefreshJob = { viewModel.query(keepExisting = true) },
+            enabled = state.zfConnected,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),

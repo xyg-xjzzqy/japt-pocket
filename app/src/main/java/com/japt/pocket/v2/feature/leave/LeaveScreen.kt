@@ -267,10 +267,11 @@ class LeaveViewModel @Inject constructor(
         }
     }
 
-    fun refreshAffairs(tab: AffairTab = selectedAffairTab.value) {
-        if (!authSession.isConnected(AuthKind.CAS)) return
+    /** 返回本次真实刷新 Job；未登录或不是当前选中的事务页时不产生可绑定任务。 */
+    fun refreshAffairs(tab: AffairTab = selectedAffairTab.value): Job? {
+        if (!authSession.isConnected(AuthKind.CAS) || tab != selectedAffairTab.value) return null
         affairJob?.cancel()
-        affairJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             _state.update {
                 it.copy(
                     affairTab = tab,
@@ -313,6 +314,8 @@ class LeaveViewModel @Inject constructor(
                 }
             }
         }
+        affairJob = job
+        return job
     }
 
     fun loadFlowRecord(item: PortalAffairItem) {
@@ -353,10 +356,14 @@ class LeaveViewModel @Inject constructor(
         }
     }
 
-    fun loadForm() {
-        if (!authSession.isConnected(AuthKind.CAS) || loadJob?.isActive == true) return
+    /**
+     * @param preserveEdits 用户下拉刷新且已有未保存编辑时为 true：只更新表单结构，保留当前填写内容/审批人/备注。
+     * @return 本次真实加载 Job；未登录或有加载在途时返回 null。
+     */
+    fun loadForm(preserveEdits: Boolean = false): Job? {
+        if (!authSession.isConnected(AuthKind.CAS) || loadJob?.isActive == true) return null
         val targetProcessId = activeProcessId
-        loadJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             _state.update {
                 it.copy(
                     loading = true,
@@ -369,7 +376,7 @@ class LeaveViewModel @Inject constructor(
                 val form = bpmClient.loadLeaveForm(processId = targetProcessId)
                 val now = System.currentTimeMillis()
                 _state.update { cur ->
-                    cur.applyForm(form, now, preserveUserEdits = false)
+                    cur.applyForm(form, now, preserveUserEdits = preserveEdits && cur.form != null)
                         .copy(loading = false, error = null, requiresLogin = false)
                 }
             } catch (e: CancellationException) {
@@ -380,6 +387,8 @@ class LeaveViewModel @Inject constructor(
                 _state.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
+        loadJob = job
+        return job
     }
 
     fun updateField(key: String, value: String) {
@@ -695,10 +704,8 @@ fun LeaveScreen(
                     )
                 } else {
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = {
-                if (state.casConnected) viewModel.loadForm() else onOpenLogin(AuthKind.CAS)
-            },
+            onRefreshJob = { viewModel.loadForm(preserveEdits = hasUnsavedDraft) },
+            enabled = state.casConnected,
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyColumn(
@@ -2057,13 +2064,13 @@ private fun AffairsTrackerTab(
     state: LeaveUiState,
     onOpenLogin: (AuthKind) -> Unit,
     onSelectTab: (AffairTab) -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: () -> Job?,
     onLoadFlow: (PortalAffairItem) -> Unit,
     onSwitchToApply: () -> Unit,
 ) {
     HyperPullToRefreshBox(
-        loading = state.affairsLoading,
-        onRefresh = { if (state.casConnected) onRefresh() else onOpenLogin(AuthKind.CAS) },
+        onRefreshJob = { if (state.casConnected) onRefresh() else null },
+        enabled = state.casConnected,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
@@ -2133,7 +2140,7 @@ private fun AffairsTrackerTab(
                         title = "获取审批列表未成功",
                         message = state.affairsError.orEmpty(),
                         primaryLabel = "重试",
-                        onPrimary = onRefresh,
+                        onPrimary = { onRefresh() },
                     )
                 }
             }
@@ -2151,7 +2158,11 @@ private fun AffairsTrackerTab(
                             "暂无相关记录，可下拉刷新。"
                         },
                         actionLabel = if (state.affairTab == AffairTab.APPLY) "去填写" else "刷新",
-                        onAction = if (state.affairTab == AffairTab.APPLY) onSwitchToApply else onRefresh,
+                        onAction = if (state.affairTab == AffairTab.APPLY) {
+                            { onSwitchToApply() }
+                        } else {
+                            { onRefresh() }
+                        },
                     )
                 }
             } else {

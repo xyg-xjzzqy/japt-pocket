@@ -749,7 +749,7 @@ class BpmClient @Inject constructor(
             throw e
         } catch (e: IOException) {
             throw AppError.Network(
-                "提交结果未知：网络在获取响应时中断，服务端可能已受理本次操作。请先到“我的申请”核对是否已提交成功，确认未成功后再重试，避免重复提交。\n原因：${e.message ?: e.javaClass.simpleName}",
+                "提交结果未知：网络在获取响应时中断，服务端可能已受理本次操作。请先到“我的申请”核对是否已提交成功，确认未成功后再重试，避免重复提交。\n原因：${TransportFailure.userReason(e)}",
                 e,
             )
         }

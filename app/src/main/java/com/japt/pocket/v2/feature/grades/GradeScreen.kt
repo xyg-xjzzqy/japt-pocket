@@ -258,7 +258,8 @@ class GradeViewModel @Inject constructor(
         }
     }
 
-    fun refresh() {
+    /** 返回用户本次同步的真实 Job；教务未连接或已有同步在途时不产生可绑定任务。 */
+    fun refresh(): Job? {
         if (!authSession.isConnected(AuthKind.ZF)) {
             _state.update {
                 it.copy(
@@ -266,13 +267,13 @@ class GradeViewModel @Inject constructor(
                     error = "请先连接正方教务系统，连接后将自动同步全部学期成绩。",
                 )
             }
-            return
+            return null
         }
         val target = _state.value.selected
         if (target.isAll) {
-            autoCrawlGrades()
+            return autoCrawlGrades()
         } else {
-            refreshSelected(target)
+            return refreshSelected(target)
         }
     }
 
@@ -282,10 +283,10 @@ class GradeViewModel @Inject constructor(
      * 2. 优先一次请求「全部学期」（xnm="", xqm=""）拿齐所有成绩，并按学期拆分预缓存；
      * 3. 若学校教务不允许空参数查询，则自动依次探测最近 3 个已开始的真实学期直至拿到成绩。
      */
-    private fun autoCrawlGrades() {
-        if (syncJob?.isActive == true) return
+    private fun autoCrawlGrades(): Job? {
+        if (syncJob?.isActive == true) return null
         val generation = ++runGeneration
-        syncJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             if (generation != runGeneration) return@launch
             _state.update {
                 if (generation != runGeneration) it else it.copy(
@@ -421,13 +422,15 @@ class GradeViewModel @Inject constructor(
                 }
             }
         }
+        syncJob = job
+        return job
     }
 
-    private fun refreshSelected(target: ZfSemesterOption) {
+    private fun refreshSelected(target: ZfSemesterOption): Job {
         userSelectedOnce = true
         syncJob?.cancel()
         val generation = ++runGeneration
-        syncJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             if (generation != runGeneration || _state.value.selected != target) return@launch
             _state.update {
                 if (generation != runGeneration || it.selected != target) it else it.copy(
@@ -529,6 +532,8 @@ class GradeViewModel @Inject constructor(
                 }
             }
         }
+        syncJob = job
+        return job
     }
 
     /**
@@ -665,10 +670,8 @@ fun GradeScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = {
-                if (state.zfConnected) viewModel.refresh() else onOpenLogin(state.preferredLoginKind)
-            },
+            onRefreshJob = { viewModel.refresh() },
+            enabled = state.zfConnected,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),

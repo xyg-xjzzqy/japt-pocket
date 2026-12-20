@@ -4,6 +4,7 @@ import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.crypto.Crypto
 import com.japt.pocket.v2.core.network.AppUserAgent
 import com.japt.pocket.v2.core.network.MemoryCookieJar
+import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.ZfCookies
 import com.japt.pocket.v2.core.network.ZfProbeHttp
 import kotlinx.coroutines.Dispatchers
@@ -265,7 +266,7 @@ class ZfAuthClient @Inject constructor(
                 }
             } catch (e: IOException) {
                 clearPendingIfSame(opGen)
-                ZfLoginOutcome.Error("连接正方教务失败（${e.message ?: "网络异常"}），请检查网络后重试。")
+                ZfLoginOutcome.Error("连接正方教务失败：${TransportFailure.userReason(e)}")
             }
         }
     }
@@ -314,7 +315,7 @@ class ZfAuthClient @Inject constructor(
             } catch (e: IOException) {
                 clearPendingIfSame(opGen)
                 jar.clear()
-                ZfLoginOutcome.Error("连接正方教务失败（${e.message ?: "网络异常"}），请检查网络后重试。")
+                ZfLoginOutcome.Error("连接正方教务失败：${TransportFailure.userReason(e)}")
             }
         }
     }

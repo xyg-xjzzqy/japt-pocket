@@ -619,15 +619,14 @@ private fun ActivitySquarePane(
                     )
                     Button(onClick = onSubmitSearch) { Text("搜索") }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     FilterChip(
                         selected = state.onlyAvailable,
                         onClick = { onToggleAvailable(!state.onlyAvailable) },
-                        label = { Text("只看可报名活动") },
+                        label = { Text("仅看可报名") },
                     )
                     if (state.updatedAtMillis > 0L) {
                         FreshnessBadge(updatedAtMillis = state.updatedAtMillis)

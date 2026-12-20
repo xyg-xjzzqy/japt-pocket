@@ -299,13 +299,17 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun refreshOverview() = refreshOverview(silent = false)
+    /**
+     * 用户主动刷新：返回本次真实刷新 Job；未登录任何来源或已有刷新在途时返回 null。
+     * 下拉指示器只跟随返回的 Job，不再用 UiState.refreshing 猜测手动刷新的生命周期。
+     */
+    fun refreshOverview(): Job? = refreshOverview(silent = false)
 
-    private fun refreshOverview(silent: Boolean) {
+    private fun refreshOverview(silent: Boolean): Job? {
         val casOk = authSession.isConnected(AuthKind.CAS)
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
         val elecConfigured = state.value.electricity?.config?.isConfigured == true
-        if ((!casOk && !wanxiaoOk && !elecConfigured) || refreshJob?.isActive == true) return
+        if ((!casOk && !wanxiaoOk && !elecConfigured) || refreshJob?.isActive == true) return null
         if (!silent) healingJob?.cancel()
         val generation = ++refreshGeneration
         val casEpoch = authSession.currentCasAccountEpoch()
@@ -315,7 +319,7 @@ class HomeViewModel @Inject constructor(
             capturedEpoch = casEpoch,
             currentEpoch = authSession.currentCasAccountEpoch(),
         )
-        refreshJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             if (!silent) {
                 refreshStatus.update {
                     it.copy(refreshing = true, requiresCasLogin = false, globalError = null)
@@ -393,6 +397,8 @@ class HomeViewModel @Inject constructor(
                 }
             }
         }
+        refreshJob = job
+        return job
     }
 
     private fun scheduleSilentHeal(generation: Long, casEpoch: Long) {

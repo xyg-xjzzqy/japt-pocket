@@ -246,9 +246,9 @@ fun ZfLoginScreen(
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("正在免密连接教务…")
+                            Text("正在连接教务…")
                         } else {
-                            Text("统一认证已连接 · 免密进入教务")
+                            Text("免密进入教务")
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -260,8 +260,13 @@ fun ZfLoginScreen(
                 } else if (onOpenUnifiedLogin != null) {
                     Spacer(Modifier.height(4.dp))
                     TextButton(onClick = onOpenUnifiedLogin) {
-                        Text("先登录统一认证（推荐，可免密连接教务）")
+                        Text("先登录统一认证")
                     }
+                    Text(
+                        "推荐先登录统一认证，可免密连接教务，无需另输教务密码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

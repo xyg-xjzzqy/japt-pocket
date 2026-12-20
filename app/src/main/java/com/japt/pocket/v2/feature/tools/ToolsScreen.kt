@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +107,7 @@ fun ToolsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
+    val columns = toolGridColumns(LocalDensity.current.fontScale)
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
@@ -193,7 +195,7 @@ fun ToolsScreen(
                                     .padding(horizontal = 10.dp, vertical = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                section.entries.chunked(4).forEach { rowEntries ->
+                                section.entries.chunked(columns).forEach { rowEntries ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -208,7 +210,7 @@ fun ToolsScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
-                                        repeat(4 - rowEntries.size) {
+                                        repeat(columns - rowEntries.size) {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
@@ -220,6 +222,16 @@ fun ToolsScreen(
             }
         }
     }
+}
+
+/**
+ * 四列布局在系统大字体下会把“成绩查询”“校历选课”等四字入口省略成三字加“…”。
+ * 按字体缩放主动减少列数，让标签完整显示；默认字号仍保持原来的四列视觉。
+ */
+internal fun toolGridColumns(fontScale: Float): Int = when {
+    fontScale >= 2.0f -> 2
+    fontScale >= 1.35f -> 3
+    else -> 4
 }
 
 @Composable

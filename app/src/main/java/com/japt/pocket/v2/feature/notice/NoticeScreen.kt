@@ -93,6 +93,8 @@ data class NoticeUiState(
     val readIds: Set<String> = emptySet(),
     val updatedAtMillis: Long = 0L,
     val loading: Boolean = false,
+    /** 是否至少完成过一次频道加载；骨架只属于首次冷加载，刷新期间保留既有空态/错误卡。 */
+    val hasSettled: Boolean = false,
     val error: String? = null,
     val searchQuery: String = "",
     val searchResults: List<NoticeItem> = emptyList(),
@@ -123,6 +125,7 @@ class NoticeViewModel @Inject constructor(
 
     private val selectedChannel = MutableStateFlow(NOTICE_CHANNEL_ALL)
     private val loading = MutableStateFlow(false)
+    private val settled = MutableStateFlow(false)
     private val error = MutableStateFlow<String?>(null)
     private val searchState = MutableStateFlow(OfficialSearchState())
     private var refreshJob: Job? = null
@@ -147,6 +150,7 @@ class NoticeViewModel @Inject constructor(
             readIds = readIds,
             updatedAtMillis = snap?.updatedAtMillis ?: 0L,
             loading = isLoading,
+            hasSettled = settled.value,
             error = err,
         )
     }
@@ -155,7 +159,7 @@ class NoticeViewModel @Inject constructor(
         channelState,
         searchState,
     ) { base, s ->
-        base.copy(
+            base.copy(
             searchQuery = s.query,
             searchResults = s.results,
             searchTotal = s.total,
@@ -199,17 +203,17 @@ class NoticeViewModel @Inject constructor(
         refresh()
     }
 
-    fun refresh() {
+    /** 返回本次刷新真实 Job；搜索模式下的刷新同样由返回的 Job 持有。 */
+    fun refresh(): Job? {
         val activeQuery = searchState.value.query
         if (activeQuery.isNotBlank()) {
-            searchOfficial(activeQuery, append = false)
-            return
+            return searchOfficial(activeQuery, append = false)
         }
         val ch = selectedChannel.value
         refreshJob?.cancel()
         val seq = ++refreshSeq
         val epoch = authSession.currentCasAccountEpoch()
-        refreshJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             loading.value = true
             error.value = null
             try {
@@ -221,9 +225,14 @@ class NoticeViewModel @Inject constructor(
             } catch (e: Throwable) {
                 if (isCurrentRefresh(seq, epoch, ch)) error.value = e.toUserMessage()
             } finally {
-                if (isCurrentRefresh(seq, epoch, ch)) loading.value = false
+                if (isCurrentRefresh(seq, epoch, ch)) {
+                    settled.value = true
+                    loading.value = false
+                }
             }
         }
+        refreshJob = job
+        return job
     }
 
     private fun isCurrentRefresh(seq: Long, epoch: Long, channelId: String): Boolean =
@@ -231,18 +240,18 @@ class NoticeViewModel @Inject constructor(
             epoch == authSession.currentCasAccountEpoch() &&
             selectedChannel.value == channelId
 
-    fun searchOfficial(keyword: String, append: Boolean = false) {
+    fun searchOfficial(keyword: String, append: Boolean = false): Job? {
         val q = keyword.trim()
         if (q.isEmpty()) {
             clearSearch()
-            return
+            return null
         }
         val cur = searchState.value
         val nextPage = if (append && cur.query == q) cur.page + 1 else 0
         searchJob?.cancel()
         val seq = ++searchSeq
         val epoch = authSession.currentCasAccountEpoch()
-        searchJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             searchState.update { state ->
                 if (seq != searchSeq || epoch != authSession.currentCasAccountEpoch()) {
                     state
@@ -285,6 +294,8 @@ class NoticeViewModel @Inject constructor(
                 }
             }
         }
+        searchJob = job
+        return job
     }
 
     fun clearSearch() {
@@ -387,8 +398,7 @@ fun NoticeScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = isRefreshing,
-            onRefresh = viewModel::refresh,
+            onRefreshJob = { viewModel.refresh() },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
         LazyColumn(
@@ -405,7 +415,13 @@ fun NoticeScreen(
                             viewModel.clearSearch()
                         }
                     },
-                    placeholder = { Text("官网全站搜索（如：奖学金、放假、专升本）") },
+                    placeholder = {
+                        Text(
+                            text = "搜官网通知、奖学金…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     leadingIcon = { MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitOfficialSearch() }),
@@ -552,12 +568,13 @@ fun NoticeScreen(
                         title = if (state.isSearchMode) "全站检索失败" else "公告刷新失败",
                         message = activeError,
                         primaryLabel = "重试",
-                        onPrimary = viewModel::refresh,
+                        onPrimary = { viewModel.refresh() },
                     )
                 }
             }
 
-            if (isRefreshing && displayedItems.isEmpty()) {
+            // 骨架只用于首次冷加载；刷新中保留既有空态/错误卡，避免整块内容被替换再跳回。
+            if (state.loading && !state.hasSettled && displayedItems.isEmpty() && activeError.isNullOrBlank()) {
                 item(key = "loading") { SkeletonListItems(count = 5) }
             } else if (displayedItems.isEmpty()) {
                 item(key = "empty") {
@@ -567,7 +584,7 @@ fun NoticeScreen(
                         message = when {
                             state.isSearchMode -> "学校官网全站未检索到该关键词，可换个词试试或返回栏目列表。"
                             keyword.isNotBlank() -> "当前列表未找到，可点上方按钮搜索学校官网历史公告。"
-                            else -> "下拉或点击右上角刷新获取最新学校公告。"
+                            else -> "下拉或点击下方按钮刷新学校公告。"
                         },
                         actionLabel = when {
                             state.isSearchMode -> "返回栏目"

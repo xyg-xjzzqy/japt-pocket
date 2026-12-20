@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -95,6 +97,7 @@ import com.japt.pocket.v2.data.qzxy.QzxyWalletSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -145,6 +148,7 @@ class QzxyWaterViewModel @Inject constructor(
 
     private val bleScanner = QzxyBleScanner(context)
     private val volatile = MutableStateFlow(QzxyVolatile())
+    private var refreshJob: Job? = null
 
     val state: StateFlow<QzxyUiState> = combine(
         repo.session,
@@ -250,6 +254,8 @@ class QzxyWaterViewModel @Inject constructor(
 
     fun logout() {
         bleScanner.stopScan()
+        refreshJob?.cancel()
+        refreshJob = null
         viewModelScope.launch {
             repo.logout()
             volatile.update { QzxyVolatile(message = "已退出趣智账号") }
@@ -258,9 +264,10 @@ class QzxyWaterViewModel @Inject constructor(
 
     fun notifyMessage(msg: String) = volatile.update { it.copy(message = msg) }
 
-    fun refreshAll() {
-        if (!repo.session.value.isLoggedIn) return
-        viewModelScope.launch {
+    /** 返回本次真实钱包/账单刷新的 Job；未登录或已有请求在途时不产生任务。 */
+    fun refreshAll(): Job? {
+        if (!repo.session.value.isLoggedIn || refreshJob?.isActive == true) return null
+        val job = viewModelScope.launch {
             volatile.update { it.copy(loading = true, error = null) }
             try {
                 repo.refreshWalletAndBills()
@@ -271,6 +278,8 @@ class QzxyWaterViewModel @Inject constructor(
                 volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
+        refreshJob = job
+        return job
     }
 
     fun startBleScan() {
@@ -725,8 +734,8 @@ fun QzxyWaterScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = viewModel::refreshAll,
+            onRefreshJob = { viewModel.refreshAll() },
+            enabled = state.session.isLoggedIn,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -1088,12 +1097,14 @@ fun QzxyWaterScreen(
                         onClick = viewModel::generateCandidateCode,
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
-                    ) { Text("换一个预览") }
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("换一个") }
                     Button(
                         onClick = viewModel::commitCandidateCode,
                         enabled = !state.busy && !state.candidateUseCode.isNullOrBlank(),
                         modifier = Modifier.weight(1f),
-                    ) { Text("确定领取生效") }
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("确认领取") }
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -1143,6 +1154,7 @@ fun QzxyWaterScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QzxyLoginCard(
     busy: Boolean,
@@ -1172,8 +1184,11 @@ private fun QzxyLoginCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = smsMode, onClick = { smsMode = true }, label = { Text("短信验证码登录") })
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FilterChip(selected = smsMode, onClick = { smsMode = true }, label = { Text("验证码登录") })
             FilterChip(selected = !smsMode, onClick = { smsMode = false }, label = { Text("密码登录") })
         }
         Spacer(Modifier.height(12.dp))
@@ -1240,6 +1255,7 @@ private fun QzxyLoginCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QzxyAccountCard(
     session: QzxySession,
@@ -1291,17 +1307,20 @@ private fun QzxyAccountCard(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TextButton(onClick = onRechargeWechat) {
+            TextButton(
+                onClick = onRechargeWechat,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
                 Text("微信充值", style = MaterialTheme.typography.labelLarge)
             }
             Button(
                 onClick = onRecharge,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                 Spacer(Modifier.width(5.dp))
@@ -1385,6 +1404,7 @@ private fun QzxyActiveOrderCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QzxyDeviceCard(
     device: QzxyDevice,
@@ -1427,7 +1447,11 @@ private fun QzxyDeviceCard(
         Spacer(Modifier.height(10.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             FilterChip(
                 selected = device.isBle,
                 onClick = { onToggleBle(!device.isBle) },
@@ -1438,7 +1462,6 @@ private fun QzxyDeviceCard(
                     null
                 },
             )
-            Spacer(Modifier.weight(1f))
             Button(
                 onClick = onStart,
                 enabled = !busy && !isRunning,
@@ -1446,7 +1469,7 @@ private fun QzxyDeviceCard(
                 Text(
                     when {
                         isRunning -> "使用中"
-                        device.isHairDryer -> "选套餐启动"
+                        device.isHairDryer -> "选套餐"
                         device.isDrinkingWater -> "开启饮水"
                         else -> "一键开水"
                     },

@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +89,7 @@ import com.japt.pocket.v2.data.qiekj.QiekjSkuOption
 import com.japt.pocket.v2.data.qiekj.QiekjStopStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -134,6 +137,7 @@ class QiekjLifeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val volatile = MutableStateFlow(QiekjVolatile())
+    private var refreshJob: Job? = null
 
     val state: StateFlow<QiekjUiState> = combine(
         repo.loggedIn,
@@ -229,6 +233,8 @@ class QiekjLifeViewModel @Inject constructor(
             try {
                 repo.saveToken(clean)
                 // 换号即丢弃上一账号的提示、待核对订单和待支付卡片。
+                refreshJob?.cancel()
+                refreshJob = null
                 volatile.value = QiekjVolatile(message = "已导入登录 Token，正在同步账号数据")
                 refresh()
             } catch (e: CancellationException) {
@@ -240,15 +246,18 @@ class QiekjLifeViewModel @Inject constructor(
     }
 
     fun logout() {
+        refreshJob?.cancel()
+        refreshJob = null
         viewModelScope.launch {
             repo.logout()
             volatile.value = QiekjVolatile(message = "已退出胖乖生活账号")
         }
     }
 
-    fun refresh() {
-        if (!repo.loggedIn.value) return
-        viewModelScope.launch {
+    /** 返回本次真实仪表盘刷新的 Job；未登录或已有请求在途时不产生任务。 */
+    fun refresh(): Job? {
+        if (!repo.loggedIn.value || refreshJob?.isActive == true) return null
+        val job = viewModelScope.launch {
             val epoch = repo.currentAccountEpoch()
             volatile.update { it.copy(loading = true, error = null) }
             try {
@@ -260,6 +269,8 @@ class QiekjLifeViewModel @Inject constructor(
                 if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
+        refreshJob = job
+        return job
     }
 
     fun dailySignIn() {
@@ -729,8 +740,8 @@ fun QiekjLifeScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = viewModel::refresh,
+            onRefreshJob = { viewModel.refresh() },
+            enabled = state.loggedIn,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -1084,6 +1095,7 @@ fun QiekjLifeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QiekjLoginCard(
     busy: Boolean,
@@ -1114,16 +1126,19 @@ private fun QiekjLoginCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             FilterChip(
                 selected = !useTokenMode,
                 onClick = { useTokenMode = false },
-                label = { Text("短信验证码登录") },
+                label = { Text("验证码登录") },
             )
             FilterChip(
                 selected = useTokenMode,
                 onClick = { useTokenMode = true },
-                label = { Text("导入 Token") },
+                label = { Text("Token 登录") },
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -1284,6 +1299,7 @@ private fun QiekjActiveRunCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QiekjAccountCard(
     account: QiekjAccountInfo,
@@ -1292,6 +1308,13 @@ private fun QiekjAccountCard(
     onRecharge: () -> Unit,
     onCopyToken: () -> Boolean,
 ) {
+    var migrationCountdown by remember { mutableIntStateOf(0) }
+    LaunchedEffect(migrationCountdown) {
+        if (migrationCountdown > 0) {
+            delay(1_000L)
+            migrationCountdown -= 1
+        }
+    }
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1342,15 +1365,21 @@ private fun QiekjAccountCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val (tokenCopied, markTokenCopied) = rememberCopyMorphTrigger()
-            TextButton(onClick = {
-                if (onCopyToken()) markTokenCopied()
-            }) {
+            TextButton(
+                onClick = {
+                    if (onCopyToken()) {
+                        markTokenCopied()
+                        migrationCountdown = (QiekjClipboard.MIGRATION_TOKEN_TTL_MS / 1_000L).toInt()
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
                 MorphIcon(
                     icon = if (tokenCopied) AppIcons.Check else AppIcons.ContentCopy,
                     contentDescription = null,
@@ -1358,18 +1387,26 @@ private fun QiekjAccountCard(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    if (tokenCopied) "已复制 · 30秒后清除" else "复制迁移码（30秒后自动清除）",
+                    if (tokenCopied) "已复制" else "复制迁移码",
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
             Button(
                 onClick = onRecharge,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 MorphIcon(AppIcons.AddCard, contentDescription = null, size = 16.dp)
                 Spacer(Modifier.width(5.dp))
                 Text("支付宝充值", style = MaterialTheme.typography.labelLarge)
             }
+        }
+        if (migrationCountdown > 0) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "迁移码已复制，约 $migrationCountdown 秒后自动清除剪贴板",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

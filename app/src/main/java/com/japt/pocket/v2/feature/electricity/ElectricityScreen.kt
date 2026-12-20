@@ -818,7 +818,7 @@ fun ElectricityScreen(
                                 onClick = { showAdvancedDirect = !showAdvancedDirect },
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             ) {
-                                Text(if (showAdvancedDirect) "收起高级选项" else "高级选项（扫码/链接/指定房间号/预警阈值）")
+                                Text(if (showAdvancedDirect) "收起高级选项" else "高级选项")
                                 Spacer(Modifier.width(4.dp))
                                 MorphIcon(
                                     icon = if (showAdvancedDirect) AppIcons.ExpandLess else AppIcons.ExpandMore,
@@ -828,6 +828,12 @@ fun ElectricityScreen(
                             }
 
                             if (showAdvancedDirect) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "可填写扫码/链接解析结果、指定房间号，或设置低电量预警阈值。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Spacer(Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -903,9 +909,9 @@ fun ElectricityScreen(
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("正在免登录查询绑定宿舍…")
+                                    Text("查询中…")
                                 } else {
-                                    Text("免登录查询绑定宿舍电费")
+                                    Text("免登录查询电费")
                                 }
                             }
                         }
@@ -1036,9 +1042,9 @@ fun ElectricityScreen(
                                             color = MaterialTheme.colorScheme.onPrimary,
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("正在登录并自动识别学校与宿舍…")
+                                        Text("登录中…")
                                     } else {
-                                        Text(if (useSmsLogin) "验证码登录并自动识别" else "密码登录并自动识别")
+                                        Text(if (useSmsLogin) "验证码登录" else "密码登录")
                                     }
                                 }
                             }
@@ -1756,6 +1762,8 @@ private fun DormWaterMeterCard(
                     text = "同宿舍预付费水表",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 val sub = buildList {
                     water.todayUseTons?.let { add("今日 ${"%.1f".format(it)} 吨") }
@@ -1766,29 +1774,32 @@ private fun DormWaterMeterCard(
                         text = sub,
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            if (water.statusLabel.isNotBlank()) {
-                StatusPill(
-                    text = water.statusLabel,
-                    containerColor = waterTint.copy(alpha = 0.12f),
-                    contentColor = waterTint,
-                )
-                Spacer(Modifier.width(10.dp))
             }
             Text(
                 text = "${"%.1f".format(water.remainingTons)} 吨",
                 style = MaterialTheme.typography.titleMedium.tabular(),
                 fontWeight = FontWeight.Bold,
                 color = waterTint,
+                maxLines = 1,
             )
         }
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (water.statusLabel.isNotBlank()) {
+                StatusPill(
+                    text = water.statusLabel,
+                    containerColor = waterTint.copy(alpha = 0.12f),
+                    contentColor = waterTint,
+                )
+            }
+            Spacer(Modifier.weight(1f))
             OutlinedButton(
                 onClick = onRecharge,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),

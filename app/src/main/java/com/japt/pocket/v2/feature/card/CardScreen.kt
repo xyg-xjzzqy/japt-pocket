@@ -153,6 +153,7 @@ class CardViewModel @Inject constructor(
     private var casEpochSeen: Long = authSession.currentCasAccountEpoch()
     private var sessionGuard: Long = 0L
     private var wanxiaoRefreshJob: Job? = null
+    private var portalRefreshJob: Job? = null
     private var wanxiaoAuthJob: Job? = null
 
     private fun isCurrentGuard(guard: Long, epoch: Long): Boolean =
@@ -192,6 +193,8 @@ class CardViewModel @Inject constructor(
                     sessionGuard++
                     wanxiaoRefreshJob?.cancel()
                     wanxiaoRefreshJob = null
+                    portalRefreshJob?.cancel()
+                    portalRefreshJob = null
                     wanxiaoAuthJob?.cancel()
                     wanxiaoAuthJob = null
                     status.value = LoadStatus()
@@ -236,20 +239,19 @@ class CardViewModel @Inject constructor(
         ),
     )
 
-    fun refresh() {
-        if (wanxiaoCardRepository.hasLoginSession()) {
-            refreshWanxiao()
-        } else if (authSession.isConnected(AuthKind.CAS)) {
-            refreshPortal()
-        }
+    /** 返回本次真实刷新的 Job；没有可用凭据或已有请求在途时返回 null。 */
+    fun refresh(): Job? = when {
+        wanxiaoCardRepository.hasLoginSession() -> refreshWanxiao()
+        authSession.isConnected(AuthKind.CAS) -> refreshPortal()
+        else -> null
     }
 
-    private fun refreshWanxiao() {
-        if (status.value.loading) return
+    private fun refreshWanxiao(): Job? {
+        if (status.value.loading) return null
         val guard = sessionGuard
         val epoch = authSession.currentCasAccountEpoch()
         wanxiaoRefreshJob?.cancel()
-        wanxiaoRefreshJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             status.update { it.copy(loading = true, error = null, requiresWanxiaoLogin = false, requiresLogin = false) }
             try {
                 wanxiaoCardRepository.refreshCard()
@@ -275,23 +277,32 @@ class CardViewModel @Inject constructor(
                 status.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
+        wanxiaoRefreshJob = job
+        return job
     }
 
-    private fun refreshPortal() {
-        if (status.value.loading) return
-        viewModelScope.launch {
+    private fun refreshPortal(): Job? {
+        if (status.value.loading) return null
+        val guard = sessionGuard
+        val epoch = authSession.currentCasAccountEpoch()
+        val job = viewModelScope.launch {
             status.update { it.copy(loading = true, error = null, requiresLogin = false, requiresWanxiaoLogin = false) }
             try {
                 portalRepository.refreshCampusCard()
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(loading = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(loading = false, error = e.toUserMessage(), requiresLogin = true) }
             } catch (e: Throwable) {
+                if (!isCurrentGuard(guard, epoch)) return@launch
                 status.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
+        portalRefreshJob = job
+        return job
     }
 
     fun sendWanxiaoSms(phone: String, onSent: () -> Unit) {
@@ -387,6 +398,8 @@ class CardViewModel @Inject constructor(
         sessionGuard++
         wanxiaoRefreshJob?.cancel()
         wanxiaoRefreshJob = null
+        portalRefreshJob?.cancel()
+        portalRefreshJob = null
         wanxiaoAuthJob?.cancel()
         wanxiaoAuthJob = null
         status.update {
@@ -500,13 +513,8 @@ fun CardScreen(
         },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.loading,
-            onRefresh = {
-                when {
-                    state.wanxiaoConnected || state.casConnected -> viewModel.refresh()
-                    else -> showWanxiaoSheet = true
-                }
-            },
+            onRefreshJob = { viewModel.refresh() },
+            enabled = state.wanxiaoConnected || state.casConnected,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),

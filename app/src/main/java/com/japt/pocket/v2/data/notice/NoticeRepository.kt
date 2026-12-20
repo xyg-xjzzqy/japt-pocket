@@ -3,6 +3,7 @@ package com.japt.pocket.v2.data.notice
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.WebHttp
+import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import kotlinx.coroutines.Dispatchers
@@ -197,7 +198,7 @@ class NoticeRepository @Inject constructor(
                 r.body?.string().orEmpty()
             }
         } catch (e: IOException) {
-            throw AppError.Network("无法连接学校官网搜索服务：${e.message ?: e.javaClass.simpleName}", e)
+            throw AppError.Network("搜索学校官网失败：${TransportFailure.userReason(e)}", e)
         }
 
         parseOfficialSearchResponse(raw, q, pageIndex, pageSize)
@@ -214,7 +215,7 @@ class NoticeRepository @Inject constructor(
         val resp = try {
             http.newCall(Request.Builder().url(url).get().build()).execute()
         } catch (e: IOException) {
-            throw AppError.Network("无法连接学校官网：${e.message ?: e.javaClass.simpleName}", e)
+            throw AppError.Network("连接学校官网失败：${TransportFailure.userReason(e)}", e)
         }
         resp.use { r ->
             val bytes = r.body?.bytes() ?: ByteArray(0)

@@ -750,7 +750,7 @@ internal fun CreateSecondHandSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SecondHandDetailSheet(
     item: SecondHandItem,
@@ -813,7 +813,10 @@ internal fun SecondHandDetailSheet(
                     if (item.createDate.isNotBlank()) {
                         Text("发布：${item.createDate}（${item.validDays}天有效）", style = MaterialTheme.typography.bodySmall)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (item.mobile.isNotBlank()) {
                             val (phoneCopied, markPhoneCopied) = rememberCopyMorphTrigger()
                             AssistChip(

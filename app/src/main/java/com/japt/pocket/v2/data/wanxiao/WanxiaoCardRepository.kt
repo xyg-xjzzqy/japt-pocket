@@ -1,6 +1,7 @@
 package com.japt.pocket.v2.data.wanxiao
 
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.TokenStore
@@ -510,7 +511,7 @@ class WanxiaoCardRepository @Inject constructor(
                 return text
             }
         } catch (e: IOException) {
-            throw AppError.Network("$errPrefix：${e.message ?: e.javaClass.simpleName}", e)
+            throw AppError.Network("$errPrefix：${TransportFailure.userReason(e)}", e)
         } finally {
             inFlightCalls.remove(call)
         }

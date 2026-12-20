@@ -1,6 +1,7 @@
 package com.japt.pocket.v2.data.qiekj
 
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
@@ -1042,7 +1043,7 @@ class QiekjRepository @Inject constructor(
                 txt
             }
         } catch (e: IOException) {
-            throw AppError.Network("无法连接胖乖服务：${e.message ?: e.javaClass.simpleName}", e)
+            throw AppError.Network("无法连接胖乖服务：${TransportFailure.userReason(e)}", e)
         }
         return runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
             ?: throw AppError.Parse("胖乖接口返回非 JSON 响应")

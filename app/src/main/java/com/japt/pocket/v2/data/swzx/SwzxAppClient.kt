@@ -163,7 +163,7 @@ class SwzxAppClient @Inject constructor(
             throw e
         } catch (e: IOException) {
             throw AppError.Network(
-                "提交结果未知：网络在获取响应时中断，服务端可能已受理本次操作。请先核对办理记录/申请状态是否已成功，确认未成功后再重试，避免重复提交。\n原因：${e.message ?: e.javaClass.simpleName}",
+                "提交结果未知：网络在获取响应时中断，服务端可能已受理本次操作。请先核对办理记录/申请状态是否已成功，确认未成功后再重试，避免重复提交。\n原因：${TransportFailure.userReason(e)}",
                 e,
             )
         }

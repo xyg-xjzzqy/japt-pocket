@@ -51,6 +51,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -500,6 +503,7 @@ fun CasLoginScreen(
                     )
                 }
 
+                val progressDetail = state.progressLabel.ifBlank { "正在验证统一身份认证…" }
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = { viewModel.submit(account, password, captchaCode, otpCode, alsoConnectZf, rememberCredentials) },
@@ -518,10 +522,21 @@ fun CasLoginScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(state.progressLabel.ifBlank { "正在登录…" })
+                        Text(if (progressDetail.contains("连接教务")) "正在连接教务…" else "正在验证…")
                     } else {
                         Text("登录")
                     }
+                }
+                if (state.submitting) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = progressDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
             }
 

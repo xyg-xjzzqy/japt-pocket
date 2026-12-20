@@ -2,6 +2,7 @@ package com.japt.pocket.v2.data.db
 
 import com.japt.pocket.v2.core.crypto.TextCipher
 import com.japt.pocket.v2.core.network.TransportFailure
+import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import org.junit.Test
 import java.io.EOFException
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class EncryptedCacheAndTransportTest {
 
@@ -80,5 +82,30 @@ class EncryptedCacheAndTransportTest {
         assertTrue(TransportFailure.isTransient(IOException("Connection reset by peer")))
         assertFalse(TransportFailure.isTransient(IOException("Canceled")))
         assertEquals(TransportFailure.Kind.TIMEOUT, TransportFailure.kind(SocketTimeoutException("read timed out")))
+    }
+
+    @Test
+    fun userFacingNetworkErrorsNeverLeakRawHostPortOrIpv6Address() {
+        val raw = IOException(
+            "failed to connect to www.japt.com.cn/2409:8738:9811:c30::2 (port 443) " +
+                "from /2409:8938:983c:4101:7476:ffff:febf:ea1a (port 53518) after 15000ms",
+        )
+        val error = networkErrorOf("智慧门户 /api/private/path?token=secret", raw)
+        val text = error.message.orEmpty()
+        assertTrue(text.startsWith("连接智慧门户失败："))
+        assertFalse(text.contains("www.japt.com.cn"))
+        assertFalse(text.contains("2409:"))
+        assertFalse(text.contains("port"))
+        assertFalse(text.contains("token"))
+        assertFalse(text.contains("failed to connect"))
+
+        val dns = networkErrorOf("学校官网", UnknownHostException("secret.internal"))
+        assertEquals("连接学校官网失败：无法解析服务器地址，请检查网络后重试", dns.message)
+        assertFalse(dns.message!!.contains("secret.internal"))
+
+        val timeout = networkErrorOf("学生请假 /restfulBpm/private", SocketTimeoutException("read timed out"), "自动重建会话重试仍失败")
+        assertTrue(timeout.message!!.contains("连接学生请假失败：连接超时"))
+        assertTrue(timeout.message!!.contains("自动重建会话重试仍失败"))
+        assertFalse(timeout.message!!.contains("read timed out"))
     }
 }

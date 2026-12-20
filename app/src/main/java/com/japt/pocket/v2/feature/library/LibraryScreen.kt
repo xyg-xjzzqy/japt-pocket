@@ -335,12 +335,13 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun refreshLoans() {
-        if (AuthKind.CAS !in authSession.connectedKinds.value) return
-        if (loansJob?.isActive == true) return
+    /** 返回本次真实借阅同步 Job；未连接、账号已切换或已有请求在途时不产生任务。 */
+    fun refreshLoans(): Job? {
+        if (AuthKind.CAS !in authSession.connectedKinds.value) return null
+        if (loansJob?.isActive == true) return null
         val token = operationToken()
-        if (token.epoch != authSession.casAccountEpoch.value) return
-        loansJob = viewModelScope.launch {
+        if (token.epoch != authSession.casAccountEpoch.value) return null
+        val job = viewModelScope.launch {
             if (!isCurrent(token)) return@launch
             volatile.update { it.copy(loansLoading = true, loansError = null, loansRequiresLogin = false) }
             try {
@@ -358,6 +359,8 @@ class LibraryViewModel @Inject constructor(
                 volatile.update { it.copy(loansLoading = false, loansError = e.toUserMessage()) }
             }
         }
+        loansJob = job
+        return job
     }
 
     fun renew(loan: LibLoan) {
@@ -632,7 +635,7 @@ fun LibraryScreen(
                     0 -> LoansTab(
                         state = state,
                         onOpenLogin = onOpenLogin,
-                        onRefresh = viewModel::refreshLoans,
+                        onRefresh = { viewModel.refreshLoans() },
                         onRenew = viewModel::renew,
                         onDiagnose = viewModel::runDiagnose,
                         onCopied = {
@@ -693,15 +696,15 @@ fun LibraryScreen(
 private fun LoansTab(
     state: LibraryUiState,
     onOpenLogin: (AuthKind) -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: () -> Job?,
     onRenew: (LibLoan) -> Unit,
     onDiagnose: () -> Unit,
     onCopied: () -> Unit,
 ) {
     val context = LocalContext.current
     HyperPullToRefreshBox(
-        loading = state.loansLoading,
-        onRefresh = { if (state.casConnected) onRefresh() else onOpenLogin(AuthKind.CAS) },
+        onRefreshJob = { if (state.casConnected) onRefresh() else null },
+        enabled = state.casConnected,
         modifier = Modifier.fillMaxSize(),
     ) {
     LazyColumn(
@@ -757,7 +760,7 @@ private fun LoansTab(
                     title = "当前没有在借图书",
                     message = "已自动通过 OPAC 与智慧门户双源核对；若刚借出可点击重新同步，或点下方接口诊断排查。",
                     actionLabel = "重新同步",
-                    onAction = onRefresh,
+                    onAction = { onRefresh() },
                 )
             }
             if (state.loansUpdatedAt == 0L) {

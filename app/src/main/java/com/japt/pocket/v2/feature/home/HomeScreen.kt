@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,6 @@ import com.japt.pocket.v2.domain.schedule.CourseSession
 import com.japt.pocket.v2.domain.schedule.NextCourseResolver
 import com.japt.pocket.v2.feature.navigation.AppDestination
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
@@ -93,7 +93,6 @@ fun HomeScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var inspectingWeather by remember { mutableStateOf<PortalWeather?>(null) }
 
@@ -118,15 +117,12 @@ fun HomeScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         HyperPullToRefreshBox(
-            loading = state.refreshing,
-            onRefresh = {
+            onRefreshJob = {
                 viewModel.syncClock()
-                if (state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true) {
-                    viewModel.refreshOverview()
-                } else {
-                    scope.launch { snackbar.showSnackbar("请先登录校园账号") }
-                }
+                viewModel.refreshOverview()
             },
+            enabled = state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true,
+            respectStatusBarInsets = true,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = padding.calculateBottomPadding()),
@@ -687,6 +683,7 @@ private fun HeroServiceChip(
                 fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1082,6 +1079,7 @@ private fun MetricColumn(
     modifier: Modifier = Modifier,
 ) {
     val colInteraction = remember { MutableInteractionSource() }
+    val compactMetricLabel = LocalDensity.current.fontScale >= 1.4f
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1094,14 +1092,16 @@ private fun MetricColumn(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            MorphIcon(
-                icon = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                size = 13.dp,
-                active = false,
-                interactionSource = colInteraction,
-            )
+            if (!compactMetricLabel) {
+                MorphIcon(
+                    icon = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    size = 13.dp,
+                    active = false,
+                    interactionSource = colInteraction,
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -1139,49 +1139,62 @@ private fun MinimalQuickRow(
             QuickShortcut("倒计时", AppIcons.Timer, AppDestination.Countdown),
         )
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        items.forEach { item ->
-            val tileInteraction = remember { MutableInteractionSource() }
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier
-                    .weight(1f)
-                    .hyperSpringPress(tileInteraction)
-                    .clip(MaterialTheme.shapes.large)
-                    .clickable(interactionSource = tileInteraction, indication = null) { onSelect(item.destination) },
+    val columns = if (LocalDensity.current.fontScale >= 1.5f) 2 else 4
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.chunked(columns).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MorphIcon(
-                            icon = item.icon,
-                            contentDescription = item.label,
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 21.dp,
-                            interactionSource = tileInteraction,
-                        )
-                    }
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
+                rowItems.forEach { item -> QuickShortcutTile(item, onSelect, Modifier.weight(1f)) }
+                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickShortcutTile(
+    item: QuickShortcut,
+    onSelect: (AppDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tileInteraction = remember { MutableInteractionSource() }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .hyperSpringPress(tileInteraction)
+            .clip(MaterialTheme.shapes.large)
+            .clickable(interactionSource = tileInteraction, indication = null) { onSelect(item.destination) },
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                MorphIcon(
+                    icon = item.icon,
+                    contentDescription = item.label,
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 21.dp,
+                    interactionSource = tileInteraction,
+                )
+            }
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1247,17 +1260,21 @@ private fun TodayTimelineCard(
                                 },
                             ),
                     )
-                    Column(modifier = Modifier.width(52.dp)) {
+                    Column(modifier = Modifier.widthIn(min = 52.dp)) {
                         Text(
                             text = s.start?.toString()?.take(5) ?: "第${s.sections.firstOrNull() ?: 1}节",
                             style = MaterialTheme.typography.labelMedium.tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = if (finished) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         Text(
                             text = "${s.sectionRangeLabel()}节",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {

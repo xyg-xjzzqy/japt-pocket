@@ -195,17 +195,18 @@ class AcademicViewModel @Inject constructor(
         }
     }
 
-    fun refresh() {
+    /** 返回本次真实同步 Job；教务未连接或已有同步在途时返回 null，不触发空转指示器。 */
+    fun refresh(): Job? {
         if (!authSession.isConnected(AuthKind.ZF)) {
             loadStatus.value = AcademicLoadStatus(
                 loading = false,
                 error = "请先连接校园账号以同步官方校历、本学期选课与学籍档案。",
                 requiresZfLogin = true,
             )
-            return
+            return null
         }
-        if (syncJob?.isActive == true) return
-        syncJob = viewModelScope.launch {
+        if (syncJob?.isActive == true) return null
+        val job = viewModelScope.launch {
             loadStatus.value = AcademicLoadStatus(loading = true)
             try {
                 syncCoordinator.refreshAcademicOnly()
@@ -225,6 +226,8 @@ class AcademicViewModel @Inject constructor(
                 )
             }
         }
+        syncJob = job
+        return job
     }
 
     private data class DataQuad<A, B, C, D>(val cal: A, val prof: B, val enrolled: C, val status: D)
@@ -272,10 +275,8 @@ fun AcademicScreen(
             }
 
             HyperPullToRefreshBox(
-                loading = state.loading,
-                onRefresh = {
-                    if (state.zfConnected) viewModel.refresh() else onOpenLogin(state.preferredLoginKind)
-                },
+                onRefreshJob = { viewModel.refresh() },
+                enabled = state.zfConnected,
                 modifier = Modifier.weight(1f),
             ) {
                 if (!state.zfConnected && !state.hasAnyCachedData) {
@@ -303,17 +304,17 @@ fun AcademicScreen(
                             0 -> CalendarTab(
                                 state = state,
                                 onOpenLogin = onOpenLogin,
-                                onRefresh = viewModel::refresh,
+                                onRefresh = { viewModel.refresh() },
                             )
                             1 -> EnrolledCoursesTab(
                                 state = state,
                                 onOpenLogin = onOpenLogin,
-                                onRefresh = viewModel::refresh,
+                                onRefresh = { viewModel.refresh() },
                             )
                             else -> ProfileAndStatusTab(
                                 state = state,
                                 onOpenLogin = onOpenLogin,
-                                onRefresh = viewModel::refresh,
+                                onRefresh = { viewModel.refresh() },
                             )
                         }
                     }
@@ -535,7 +536,7 @@ private fun EnrolledCoursesTab(
                     if (course.scheduleText.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = course.scheduleText,
+                            text = formatCourseScheduleText(course.scheduleText),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -554,6 +555,27 @@ private fun EnrolledCoursesTab(
 
         item(key = "enr_pad") { Spacer(Modifier.height(16.dp)) }
     }
+}
+
+/**
+ * 仅给“星期X”内部加 U+2060 WORD JOINER，避免换行把“星期五”拆成“星 / 期五”。
+ * 不删改任何可见文字、节次、周次或分隔符；周末的“六/日/天”同样处理。
+ */
+internal fun formatCourseScheduleText(raw: String): String {
+    if (raw.isEmpty() || raw.indexOf('星') < 0) return raw
+    val out = StringBuilder(raw.length + 8)
+    for (i in raw.indices) {
+        val c = raw[i]
+        out.append(c)
+        if (i == raw.lastIndex) continue
+        val next = raw[i + 1]
+        if (c == '星' && next == '期' && i + 2 <= raw.lastIndex && raw[i + 2] in "一二三四五六日天") {
+            out.append('\u2060')
+        } else if (c == '期' && next in "一二三四五六日天") {
+            out.append('\u2060')
+        }
+    }
+    return out.toString()
 }
 
 @Composable
@@ -720,13 +742,18 @@ private fun CalendarHeroCard(
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = calendar.termLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                FreshnessBadge(updatedAtMillis = updatedAtMillis)
+                // 更新时间单独放在标题下一行，避免挤占学期标题导致“期”字孤行。
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = calendar.termLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FreshnessBadge(updatedAtMillis = updatedAtMillis)
+                }
             }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.Bottom) {
