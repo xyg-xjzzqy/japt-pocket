@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.qiekj
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,8 +32,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,6 +62,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.core.designsystem.BentoCard
@@ -75,6 +77,12 @@ import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.core.usage.ActiveRunDetection
+import com.japt.pocket.v2.core.usage.ActiveRunObservation
+import com.japt.pocket.v2.core.usage.StopConfirmationEvidence
+import com.japt.pocket.v2.core.usage.activeProbeDelayMs
+import com.japt.pocket.v2.core.usage.advanceStopEvidence
+import com.japt.pocket.v2.core.usage.resumeStopEvidence
 import com.japt.pocket.v2.data.qiekj.QiekjAccountInfo
 import com.japt.pocket.v2.data.qiekj.QiekjActiveRun
 import com.japt.pocket.v2.data.qiekj.QiekjCachedSnapshot
@@ -82,11 +90,13 @@ import com.japt.pocket.v2.data.qiekj.QiekjCategory
 import com.japt.pocket.v2.data.qiekj.QiekjDevice
 import com.japt.pocket.v2.data.qiekj.QiekjInspectResult
 import com.japt.pocket.v2.data.qiekj.QiekjOrderItem
+import com.japt.pocket.v2.data.qiekj.QiekjOperationLogic
 import com.japt.pocket.v2.data.qiekj.QiekjPaymentStatus
 import com.japt.pocket.v2.data.qiekj.QiekjRepository
 import com.japt.pocket.v2.data.qiekj.QiekjSigner
 import com.japt.pocket.v2.data.qiekj.QiekjSkuOption
 import com.japt.pocket.v2.data.qiekj.QiekjStopStatus
+import com.japt.pocket.v2.data.qiekj.QiekjWaterStopResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -94,6 +104,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -113,6 +124,7 @@ data class QiekjUiState(
     val unpaidOrder: QiekjInspectResult.UnpaidOrder? = null,
     val inspectingDevice: QiekjDevice? = null,
     val inspectingSkus: List<QiekjSkuOption> = emptyList(),
+    val autoDetection: ActiveRunDetection = ActiveRunDetection(),
     val error: String? = null,
     val message: String? = null,
 )
@@ -127,9 +139,22 @@ private data class QiekjVolatile(
     val unpaidOrder: QiekjInspectResult.UnpaidOrder? = null,
     val inspectingDevice: QiekjDevice? = null,
     val inspectingSkus: List<QiekjSkuOption> = emptyList(),
+    val autoDetection: ActiveRunDetection = ActiveRunDetection(),
     val error: String? = null,
     val message: String? = null,
 )
+
+private fun qiekjActiveMonitorKey(run: QiekjActiveRun?): String? = run?.let {
+    listOf(
+        it.device.category.code,
+        it.skuId,
+        it.orderNo,
+        it.startedAtMillis.toString(),
+        it.device.goodsId,
+        it.device.sn,
+        it.ownerFingerprint,
+    ).joinToString("|")
+}
 
 @HiltViewModel
 class QiekjLifeViewModel @Inject constructor(
@@ -137,7 +162,12 @@ class QiekjLifeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val volatile = MutableStateFlow(QiekjVolatile())
+    private val foreground = MutableStateFlow(false)
+    private val monitorRestart = MutableStateFlow(0L)
     private var refreshJob: Job? = null
+    /** 自动对账出现异常后，同一活跃单不因页面重启而反复自动尝试；用户仍可手动核对。 */
+    private var autoReconcileBlockedKey: String? = null
+    private var autoReconcileJob: Job? = null
 
     val state: StateFlow<QiekjUiState> = combine(
         repo.loggedIn,
@@ -158,6 +188,8 @@ class QiekjLifeViewModel @Inject constructor(
             unpaidOrder = v.unpaidOrder,
             inspectingDevice = v.inspectingDevice,
             inspectingSkus = v.inspectingSkus,
+            autoDetection = v.autoDetection.takeIf { it.activeKey == qiekjActiveMonitorKey(activeRun) }
+                ?: ActiveRunDetection(activeKey = qiekjActiveMonitorKey(activeRun)),
             error = v.error,
             message = v.message,
         )
@@ -172,6 +204,156 @@ class QiekjLifeViewModel @Inject constructor(
             delay(220L)
             if (repo.loggedIn.value) refresh()
         }
+        monitorActiveRun()
+    }
+
+    fun setForeground(visible: Boolean) {
+        if (foreground.value == visible) return
+        foreground.value = visible
+        if (!visible && !volatile.value.autoDetection.confirmedStopped) {
+            volatile.update { it.copy(autoDetection = ActiveRunDetection()) }
+        }
+    }
+
+    /**
+     * 自动检测只读同步设备工作状态：仅饮水机/淋浴、页面位于前台、未在手动操作且账号未切换时运行。
+     * 连续两次明确停止才确认；确认后先只读复核，再自动核对/结算账单。
+     * 网络/解析异常或未知状态退避重试，绝不自动发送远程停水指令。
+     */
+    private fun monitorActiveRun() {
+        viewModelScope.launch {
+            combine(
+                repo.loggedIn,
+                repo.observeActiveRun(),
+                foreground,
+                monitorRestart,
+            ) { loggedIn, run, visible, _ -> Triple(loggedIn, run, visible) }
+                .collectLatest { (loggedIn, run, visible) ->
+                val key = qiekjActiveMonitorKey(run)
+                if (!loggedIn || run == null) {
+                    volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                    return@collectLatest
+                }
+                if (!visible) {
+                    // 退到后台只暂停探测；已连续确认的“设备已停止”保留。
+                    val retained = volatile.value.autoDetection.takeIf {
+                        it.confirmedStopped && it.activeKey == key
+                    }
+                    volatile.update { it.copy(autoDetection = retained ?: ActiveRunDetection(activeKey = key)) }
+                    return@collectLatest
+                }
+                val category = run.device.category
+                if ((category != QiekjCategory.WATER && category != QiekjCategory.SHOWER) || run.skuId.isBlank()) {
+                    volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                    return@collectLatest
+                }
+                val epoch = repo.currentAccountEpoch()
+                fun stillCurrent(): Boolean = repo.loggedIn.value && repo.currentAccountEpoch() == epoch
+                volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                // 退后台前已确认的结论先恢复展示，但仍继续只读探测，以发现设备重新启动。
+                var evidence = resumeStopEvidence(volatile.value.autoDetection, key)
+                var consecutiveUnknowns = 0
+                var autoReconcileHandled = autoReconcileBlockedKey == key
+                while (stillCurrent() && volatile.value.autoDetection.activeKey == key) {
+                    if (volatile.value.busy) {
+                        evidence = StopConfirmationEvidence()
+                        autoReconcileHandled = autoReconcileBlockedKey == key
+                        volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                        delay(500L)
+                        continue
+                    }
+                    volatile.update { state ->
+                        state.copy(
+                            autoDetection = ActiveRunDetection(
+                                activeKey = key,
+                                checking = true,
+                                confirmedStopped = evidence.confirmedStopped,
+                                lastObservation = state.autoDetection.lastObservation,
+                                lastCheckedAtMillis = state.autoDetection.lastCheckedAtMillis,
+                            ),
+                        )
+                    }
+                    val observation = try {
+                        repo.probeWaterOrShowerObservation(run)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        ActiveRunObservation.UNKNOWN
+                    }
+                    if (!stillCurrent()) break
+                    evidence = advanceStopEvidence(evidence, observation)
+                    if (observation == ActiveRunObservation.RUNNING && autoReconcileBlockedKey == key) {
+                        autoReconcileBlockedKey = null
+                        autoReconcileHandled = false
+                    }
+                    consecutiveUnknowns = if (observation == ActiveRunObservation.UNKNOWN) consecutiveUnknowns + 1 else 0
+                    volatile.update { state ->
+                        if (state.autoDetection.activeKey != key) {
+                            state
+                        } else {
+                            state.copy(
+                                autoDetection = ActiveRunDetection(
+                                    activeKey = key,
+                                    checking = false,
+                                    confirmedStopped = evidence.confirmedStopped,
+                                    lastObservation = observation,
+                                    lastCheckedAtMillis = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                    }
+                    if (evidence.confirmedStopped && !run.stopPendingConfirmation && !autoReconcileHandled &&
+                        autoReconcileJob?.isActive != true
+                    ) {
+                        autoReconcileHandled = true
+                        startAutomaticReconcile(run, key, epoch) { stillCurrent() }
+                    }
+                    delay(activeProbeDelayMs(observation, consecutiveUnknowns))
+                }
+            }
+        }
+    }
+
+    /**
+     * 自动核对独立于只读探测的 collectLatest 运行，避免刷新快照、切入后台或重新收集状态时把结算协程取消在半途。
+     * busy 在启动前同步占位，确保手动/自动结算仍互斥；任务无论结束、失败或取消都释放自己占用的 busy。
+     */
+    private fun startAutomaticReconcile(run: QiekjActiveRun, key: String?, epoch: Long, stillCurrent: () -> Boolean) {
+        if (volatile.value.busy) return
+        volatile.update { state ->
+            if (state.autoDetection.activeKey != key) state
+            else state.copy(busy = true, busyLabel = "设备已停止，正在核对账单…", error = null)
+        }
+        autoReconcileJob = viewModelScope.launch {
+            var retryReadOnlyProbe = false
+            try {
+                val res = repo.reconcileStoppedWaterOrShower(run) { step ->
+                    if (stillCurrent()) {
+                        volatile.update { state ->
+                            if (state.autoDetection.activeKey == key) state.copy(busyLabel = step) else state
+                        }
+                    }
+                }
+                if (!stillCurrent() || volatile.value.autoDetection.activeKey != key) return@launch
+                if (res == null) {
+                    // 复核时设备又运行或状态不明：不发停止指令，恢复只读观察。
+                    retryReadOnlyProbe = true
+                } else {
+                    applyStopResult(res)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (stillCurrent()) {
+                    // 自动对账异常后不循环重试；保留活跃单，用户仍可手动核对。
+                    autoReconcileBlockedKey = key
+                    volatile.update { it.copy(error = e.toUserMessage()) }
+                }
+            } finally {
+                volatile.update { state -> if (state.busy) state.copy(busy = false, busyLabel = null) else state }
+                if (retryReadOnlyProbe && stillCurrent()) monitorRestart.update { it + 1L }
+            }
+        }
     }
 
     fun consumeMessage() = volatile.update { it.copy(message = null) }
@@ -183,8 +365,10 @@ class QiekjLifeViewModel @Inject constructor(
 
     fun clearLocalActiveRun() {
         viewModelScope.launch {
-            repo.clearLocalActiveRun()
-            volatile.update { it.copy(message = "已清除本机运行状态") }
+            val cleared = repo.clearLocalActiveRun()
+            volatile.update {
+                it.copy(message = if (cleared) "已清除本机运行状态" else "账号已切换或登录状态已变化，未清除运行状态")
+            }
         }
     }
 
@@ -505,6 +689,10 @@ class QiekjLifeViewModel @Inject constructor(
             return
         }
         if (volatile.value.busy) return
+        if (QiekjOperationLogic.blocksAfterpayStart(state.value.activeRun, device)) {
+            volatile.update { it.copy(message = QiekjOperationLogic.ACTIVE_AFTERPAY_BLOCK_MESSAGE) }
+            return
+        }
         viewModelScope.launch {
             val epoch = repo.currentAccountEpoch()
             volatile.update {
@@ -547,55 +735,24 @@ class QiekjLifeViewModel @Inject constructor(
     fun stopActiveWaterOrShower() {
         if (volatile.value.busy) return
         val run = state.value.activeRun ?: return
+        volatile.update {
+            it.copy(
+                busy = true,
+                busyLabel = "正在结束出水…",
+                error = null,
+                autoDetection = it.autoDetection.copy(checking = false, confirmedStopped = false),
+            )
+        }
+        // 手动停止可能被业务拒绝；重启侦测，避免已确认设备停止的界面永久卡回普通运行态。
+        monitorRestart.update { it + 1L }
         viewModelScope.launch {
             val epoch = repo.currentAccountEpoch()
-            volatile.update { it.copy(busy = true, busyLabel = "正在结束出水…", error = null) }
             try {
                 val res = repo.stopWaterOrShower(run) { step ->
                     if (repo.currentAccountEpoch() == epoch) volatile.update { it.copy(busyLabel = step) }
                 }
                 if (repo.currentAccountEpoch() != epoch) return@launch
-                val msg = when (res.status) {
-                    QiekjStopStatus.SETTLED ->
-                        if (!res.payPriceYuan.isNullOrBlank()) "已结束出水并结算，本次消费 ¥${res.payPriceYuan}" else "已结束出水并结算"
-                    QiekjStopStatus.UNPAID -> res.message.ifBlank {
-                        "已结束出水，订单 ${res.orderNo} 尚未自动扣款，可手动重试或使用支付宝直付"
-                    } + res.orderNo.takeIf { it.isNotBlank() }?.let { "（订单 $it）" }.orEmpty()
-                    QiekjStopStatus.ORDER_CLOSED -> res.message.ifBlank { "设备已停止，账单已关闭或退款，未扣款" }
-                    QiekjStopStatus.PAYMENT_UNCERTAIN, QiekjStopStatus.BILL_PENDING, QiekjStopStatus.STOP_UNCERTAIN ->
-                        res.message.ifBlank { "停止或结算结果待核对，已保留活跃订单，请勿重复停止或支付" }
-                }
-                val keepPendingPay = res.status == QiekjStopStatus.UNPAID || res.status == QiekjStopStatus.PAYMENT_UNCERTAIN
-                val clearPendingPay = res.status == QiekjStopStatus.SETTLED || res.status == QiekjStopStatus.ORDER_CLOSED
-                val pendingStatus = when (res.status) {
-                    QiekjStopStatus.UNPAID -> QiekjPaymentStatus.REJECTED
-                    QiekjStopStatus.PAYMENT_UNCERTAIN -> QiekjPaymentStatus.UNCERTAIN
-                    else -> null
-                }
-                volatile.update {
-                    it.copy(
-                        busy = false,
-                        busyLabel = null,
-                        pendingPayOrderNo = when {
-                            keepPendingPay && res.orderNo.isNotBlank() -> res.orderNo
-                            clearPendingPay -> null
-                            else -> it.pendingPayOrderNo
-                        },
-                        pendingPayStatus = when {
-                            keepPendingPay -> pendingStatus
-                            clearPendingPay -> null
-                            else -> it.pendingPayStatus
-                        },
-                        pendingPayMessage = when {
-                            keepPendingPay -> msg
-                            clearPendingPay -> null
-                            else -> it.pendingPayMessage
-                        },
-                        error = null,
-                        message = msg,
-                    )
-                }
-                if (res.activeCleared) refresh()
+                applyStopResult(res)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -604,6 +761,51 @@ class QiekjLifeViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /** 手动停止与自动对账共用同一套结果落盘和待支付提示，避免两条路径语义漂移。 */
+    private fun applyStopResult(res: QiekjWaterStopResult) {
+        val msg = when (res.status) {
+            QiekjStopStatus.SETTLED ->
+                if (!res.payPriceYuan.isNullOrBlank()) "已结束出水并结算，本次消费 ¥${res.payPriceYuan}" else "已结束出水并结算"
+            QiekjStopStatus.UNPAID -> res.message.ifBlank {
+                "已结束出水，订单 ${res.orderNo} 尚未自动扣款，可手动重试或使用支付宝直付"
+            } + res.orderNo.takeIf { it.isNotBlank() }?.let { "（订单 $it）" }.orEmpty()
+            QiekjStopStatus.ORDER_CLOSED -> res.message.ifBlank { "设备已停止，账单已关闭或退款，未扣款" }
+            QiekjStopStatus.PAYMENT_UNCERTAIN, QiekjStopStatus.BILL_PENDING, QiekjStopStatus.STOP_UNCERTAIN ->
+                res.message.ifBlank { "停止或结算结果待核对，已保留活跃订单，请勿重复停止或支付" }
+        }
+        val keepPendingPay = res.status == QiekjStopStatus.UNPAID || res.status == QiekjStopStatus.PAYMENT_UNCERTAIN
+        val clearPendingPay = res.status == QiekjStopStatus.SETTLED || res.status == QiekjStopStatus.ORDER_CLOSED
+        val pendingStatus = when (res.status) {
+            QiekjStopStatus.UNPAID -> QiekjPaymentStatus.REJECTED
+            QiekjStopStatus.PAYMENT_UNCERTAIN -> QiekjPaymentStatus.UNCERTAIN
+            else -> null
+        }
+        volatile.update {
+            it.copy(
+                busy = false,
+                busyLabel = null,
+                pendingPayOrderNo = when {
+                    keepPendingPay && res.orderNo.isNotBlank() -> res.orderNo
+                    clearPendingPay -> null
+                    else -> it.pendingPayOrderNo
+                },
+                pendingPayStatus = when {
+                    keepPendingPay -> pendingStatus
+                    clearPendingPay -> null
+                    else -> it.pendingPayStatus
+                },
+                pendingPayMessage = when {
+                    keepPendingPay -> msg
+                    clearPendingPay -> null
+                    else -> it.pendingPayMessage
+                },
+                error = null,
+                message = msg,
+            )
+        }
+        if (res.activeCleared) refresh()
     }
 }
 
@@ -633,12 +835,13 @@ fun QiekjLifeScreen(
     }
 
     LifecycleResumeEffect(pendingRechargeRefresh) {
+        viewModel.setForeground(true)
         if (pendingRechargeRefresh) {
             pendingRechargeRefresh = false
             viewModel.clearPendingPayOrder()
             viewModel.refresh()
         }
-        onPauseOrDispose { }
+        onPauseOrDispose { viewModel.setForeground(false) }
     }
 
     LaunchedEffect(state.message) {
@@ -805,6 +1008,7 @@ fun QiekjLifeScreen(
                                 run = active,
                                 busy = state.busy,
                                 busyLabel = state.busyLabel,
+                                detection = state.autoDetection,
                                 onStop = viewModel::stopActiveWaterOrShower,
                                 onClearLocal = { showClearLocalRunDialog = true },
                             )
@@ -844,7 +1048,7 @@ fun QiekjLifeScreen(
                                         ) {
                                             Text("余额/小票结清", maxLines = 1)
                                         }
-                                        OutlinedButton(
+                                        HyperSecondaryButton(
                                             onClick = {
                                                 val res = CampusRechargeLauncher.launchQiekjRecharge(context, orderNo = unpaid.orderNo)
                                                 if (res.launched) pendingRechargeRefresh = true
@@ -894,7 +1098,7 @@ fun QiekjLifeScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        OutlinedButton(
+                                        HyperSecondaryButton(
                                             onClick = { viewModel.retryPendingPayment(orderNo) },
                                             enabled = !state.busy,
                                             modifier = Modifier.weight(1f),
@@ -993,6 +1197,7 @@ fun QiekjLifeScreen(
                                 device = dev,
                                 busy = state.busy,
                                 isRunning = state.activeRun?.device?.goodsId == dev.goodsId,
+                                blockedByActiveRun = QiekjOperationLogic.blocksAfterpayStart(state.activeRun, dev),
                                 onControl = { viewModel.openDeviceControl(dev) },
                                 onRemove = { viewModel.removeDevice(dev.goodsId) },
                             )
@@ -1044,7 +1249,7 @@ fun QiekjLifeScreen(
                 state.inspectingSkus.forEach { sku ->
                     Surface(
                         onClick = { if (!state.busy) viewModel.startDevice(dev, sku) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(AppRadii.Nested),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1144,7 +1349,7 @@ private fun QiekjLoginCard(
         Spacer(Modifier.height(12.dp))
 
         if (!useTokenMode) {
-            OutlinedTextField(
+            HyperTextField(
                 value = phone,
                 onValueChange = { phone = it.filter(Char::isDigit).take(11) },
                 label = { Text("11 位手机号") },
@@ -1158,7 +1363,7 @@ private fun QiekjLoginCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                HyperTextField(
                     value = smsCode,
                     onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
                     label = { Text("短信验证码") },
@@ -1166,7 +1371,7 @@ private fun QiekjLoginCard(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(
+                HyperSecondaryButton(
                     onClick = { onSendSms(phone) { cooldown = 60 } },
                     enabled = !busy && cooldown == 0 && phone.length == 11,
                 ) {
@@ -1188,7 +1393,7 @@ private fun QiekjLoginCard(
                 }
             }
         } else {
-            OutlinedTextField(
+            HyperTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
                 label = { Text("Token 或迁移码（qiekj-login:1|...）") },
@@ -1198,7 +1403,7 @@ private fun QiekjLoginCard(
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
+                HyperSecondaryButton(
                     onClick = onOpenScan,
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
@@ -1224,13 +1429,16 @@ private fun QiekjActiveRunCard(
     run: QiekjActiveRun,
     busy: Boolean,
     busyLabel: String?,
+    detection: ActiveRunDetection,
     onStop: () -> Unit,
     onClearLocal: () -> Unit,
 ) {
     var elapsedSec by remember(run.startedAtMillis) {
         mutableLongStateOf(((System.currentTimeMillis() - run.startedAtMillis) / 1000L).coerceAtLeast(0L))
     }
-    LaunchedEffect(run.startedAtMillis) {
+    val autoStopped = detection.confirmedStopped
+    LaunchedEffect(run.startedAtMillis, autoStopped) {
+        if (autoStopped) return@LaunchedEffect
         while (true) {
             delay(1_000L)
             elapsedSec = ((System.currentTimeMillis() - run.startedAtMillis) / 1000L).coerceAtLeast(0L)
@@ -1238,6 +1446,20 @@ private fun QiekjActiveRunCard(
     }
     val mm = elapsedSec / 60L
     val ss = elapsedSec % 60L
+    val detectionNote = when {
+        autoStopped -> ""
+        detection.checking -> " · 正在自动检测…"
+        detection.lastObservation == ActiveRunObservation.UNKNOWN -> " · 检测暂不可用，稍后重试"
+        detection.lastObservation == ActiveRunObservation.RUNNING -> " · 自动检测已开启"
+        else -> ""
+    }
+    val statusText = when {
+        autoStopped && busy -> "已检测到设备关闭 · 正在核对账单…"
+        autoStopped && run.stopPendingConfirmation -> "已检测到设备关闭 · 停止/结算结果仍待核对"
+        autoStopped -> "已检测到设备关闭 · 账单尚待核对，可重试"
+        run.stopPendingConfirmation -> "停止或结算结果待核对 · 请勿重复停止或支付"
+        else -> "${run.device.category.labelZh}已解锁 · 计费运行中（已保存进度）$detectionNote"
+    }
 
     BentoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1245,22 +1467,28 @@ private fun QiekjActiveRunCard(
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LivePulseDot(color = MaterialTheme.colorScheme.primary)
+            if (autoStopped) {
+                MorphIcon(
+                    icon = AppIcons.CheckCircle,
+                    contentDescription = "设备已停止",
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 18.dp,
+                    active = false,
+                )
+            } else {
+                LivePulseDot(color = MaterialTheme.colorScheme.primary)
+            }
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(run.device.goodsName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = if (run.stopPendingConfirmation) {
-                        "停止或结算结果待核对 · 请勿重复停止或支付"
-                    } else {
-                        "${run.device.category.labelZh}已解锁 · 计费运行中（已保存进度）"
-                    },
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
             Text(
-                text = "%02d:%02d".format(mm, ss),
-                style = MaterialTheme.typography.headlineSmall.tabular(),
+                text = if (autoStopped) "已停止" else "%02d:%02d".format(mm, ss),
+                style = if (autoStopped) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall.tabular(),
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -1280,6 +1508,8 @@ private fun QiekjActiveRunCard(
                 Text(busyLabel ?: "正在结束…")
             } else if (run.stopPendingConfirmation) {
                 Text("结果待核对，暂不重复停止")
+            } else if (autoStopped) {
+                Text("重新核对账单")
             } else {
                 Text("结束出水")
             }
@@ -1293,7 +1523,7 @@ private fun QiekjActiveRunCard(
                 enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text("已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
+                Text(if (autoStopped) "已核对账单？清除卡片" else "已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -1349,7 +1579,8 @@ private fun QiekjAccountCard(
         }
         Spacer(Modifier.height(14.dp))
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shadowElevation = AppElevation.Card,
+            shape = RoundedCornerShape(AppRadii.Nested),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1437,6 +1668,7 @@ private fun QiekjDeviceCard(
     device: QiekjDevice,
     busy: Boolean,
     isRunning: Boolean,
+    blockedByActiveRun: Boolean,
     onControl: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1444,7 +1676,7 @@ private fun QiekjDeviceCard(
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AppRadii.Control),
                 color = tint.copy(alpha = 0.12f),
                 contentColor = tint,
                 modifier = Modifier.size(40.dp),
@@ -1492,12 +1724,13 @@ private fun QiekjDeviceCard(
             Spacer(Modifier.width(4.dp))
             Button(
                 onClick = onControl,
-                enabled = !busy && !isRunning,
+                enabled = !busy && !isRunning && !blockedByActiveRun,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text(
                     text = when {
                         isRunning -> "运行中"
+                        blockedByActiveRun -> "请先结束"
                         device.category.isPrepay -> "选档"
                         else -> "启停"
                     },
@@ -1511,6 +1744,7 @@ private fun QiekjDeviceCard(
 @Composable
 private fun QiekjOrdersCard(orders: List<QiekjOrderItem>) {
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),

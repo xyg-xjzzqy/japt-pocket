@@ -18,7 +18,6 @@ import javax.net.ssl.X509TrustManager
 object ChainAnchorCheck {
 
     const val MAX_HOPS: Int = 8
-    const val DAY_MS: Long = 24L * 60 * 60 * 1000
 
     fun accepts(
         chain: List<X509Certificate>,
@@ -30,7 +29,7 @@ object ChainAnchorCheck {
         if (graceUntil <= 0L || now > graceUntil) return null
 
         val leaf = chain[0]
-        if (leaf.notBefore.time > now + DAY_MS) return null
+        if (!isValidAt(leaf, now)) return null
         if (anchors.any { it.encoded.contentEquals(leaf.encoded) }) return null
 
         var current = leaf
@@ -39,13 +38,13 @@ object ChainAnchorCheck {
             val issuerDn = current.issuerX500Principal
             val anchor = anchors.firstOrNull { it.subjectX500Principal == issuerDn }
             if (anchor != null) {
-                if (!signedBy(current, anchor)) return null
-                return describe(anchor, chain, now)
+                if (!isValidAt(anchor, now) || !signedBy(current, anchor)) return null
+                return describe(anchor)
             }
             val next = chain.drop(1).firstOrNull {
                 it.subjectX500Principal == issuerDn && !it.encoded.contentEquals(current.encoded)
             } ?: return null
-            if (!signedBy(current, next)) return null
+            if (!isValidAt(next, now) || !signedBy(current, next)) return null
             current = next
         }
         return null
@@ -53,6 +52,10 @@ object ChainAnchorCheck {
 
     fun signedBy(child: X509Certificate, issuer: X509Certificate): Boolean =
         runCatching { child.verify(issuer.publicKey) }.isSuccess
+
+    /** 路径上每一张证书（叶、中间、锚点）都必须当前有效；过期与尚未生效均不可回退放行。 */
+    private fun isValidAt(cert: X509Certificate, now: Long): Boolean =
+        now >= cert.notBefore.time && now <= cert.notAfter.time
 
     fun commonName(cert: X509Certificate): String = runCatching {
         Regex("CN=([^,]+)").find(cert.subjectX500Principal.name)?.groupValues?.get(1)
@@ -63,21 +66,15 @@ object ChainAnchorCheck {
 
     private fun describe(
         anchor: X509Certificate,
-        chain: List<X509Certificate>,
-        now: Long,
     ): String = buildString {
         append("按内置锚点放行（锚点＝").append(commonName(anchor)).append('）')
-        val expired = chain.filter { now > it.notAfter.time }
-        if (expired.isNotEmpty()) {
-            append("；证书已过期：")
-            append(expired.joinToString("、") { "${commonName(it)} 止于 ${dayOf(it.notAfter.time)}" })
-        }
     }
 }
 
 internal class AnchorPinnedTrustManager(
     private val anchors: List<X509Certificate>,
     private val system: X509TrustManager,
+    private val now: () -> Long = System::currentTimeMillis,
 ) : X509TrustManager {
 
     val graceUntil: Long = anchors.minOfOrNull { it.notAfter.time } ?: 0L
@@ -99,7 +96,7 @@ internal class AnchorPinnedTrustManager(
             e
         }
 
-        val reason = ChainAnchorCheck.accepts(presented, anchors, System.currentTimeMillis(), graceUntil)
+        val reason = ChainAnchorCheck.accepts(presented, anchors, now(), graceUntil)
             ?: throw strictFailure
         lastRelaxedReason = reason
     }

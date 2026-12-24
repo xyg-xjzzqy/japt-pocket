@@ -463,8 +463,6 @@ object PortalOverviewParser {
         return (this as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
-    private fun isIgnoredCardKey(key: String): Boolean = key.lowercase() in IGNORED_CARD_KEYS
-
     private fun labelForKey(key: String): String = CARD_LABELS[key.lowercase()] ?: key
 
     private fun formatCardValue(key: String, raw: String): String {
@@ -497,9 +495,6 @@ object PortalOverviewParser {
         return raw
     }
 
-    private fun joinTitle(parent: String, child: String): String =
-        if (parent.isBlank()) child else "$parent · $child"
-
     private const val MAX_SCHEDULE_ITEMS = 12
     private const val MAX_CONFIG_WALK_DEPTH = 16
     private const val MAX_CONFIG_WALK_NODES = 20_000
@@ -529,12 +524,6 @@ object PortalOverviewParser {
     private val TAG = Regex("""<[^>]*>""")
     private val BR = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val BLOCK_END = Regex("""</(?:p|div|li|tr|td|h[1-6])\s*>""", RegexOption.IGNORE_CASE)
-
-    private val IGNORED_CARD_KEYS = setOf(
-        "id", "uuid", "rownum", "rownum_", "pagenum", "pagesize", "total", "totalcount",
-        "totalpage", "code", "statuscode", "success", "msg", "message", "orgid", "loginuserid",
-        "tenantid", "delflag", "version", "pageid", "cardid", "ordernum", "sort", "serialversionuid",
-    )
 
     private val CARD_LABELS = mapOf(
         "jyye" to "卡余额", "zhye" to "卡余额", "cardbal" to "卡余额", "balance" to "余额", "ye" to "余额",

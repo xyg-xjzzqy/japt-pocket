@@ -1,10 +1,5 @@
 package com.japt.pocket.v2.feature.logistics
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
-import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.error.AppError
@@ -20,12 +15,12 @@ import com.japt.pocket.v2.data.logistics.LostFoundItem
 import com.japt.pocket.v2.data.logistics.RepairOrder
 import com.japt.pocket.v2.data.logistics.SecondHandComment
 import com.japt.pocket.v2.data.logistics.SecondHandItem
-import com.japt.pocket.v2.data.library.AccountEpochGuard
+import com.japt.pocket.v2.core.security.AccountEpochGuard
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.logistics.AttachmentEncoder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -36,8 +31,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 
 data class LogisticsUiState(
@@ -68,6 +61,7 @@ data class LogisticsUiState(
 class LogisticsViewModel @Inject constructor(
     private val authSession: AuthSessionController,
     private val repo: LogisticsRepository,
+    private val attachmentEncoder: AttachmentEncoder,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -363,14 +357,14 @@ class LogisticsViewModel @Inject constructor(
         }
     }
 
-    fun uploadPhoto(context: Context, uri: Uri, onUploaded: (String) -> Unit) {
+    fun uploadPhoto(uri: String, onUploaded: (String) -> Unit) {
         if (uploadJob?.isActive == true) return
         val token = operationToken() ?: return
         uploadJob = viewModelScope.launch {
             if (!isCurrent(token)) return@launch
             _state.update { it.copy(uploadingPhoto = true) }
             try {
-                val dataUrl = withContext(Dispatchers.IO) { compressUriToDataUrl(context, uri) }
+                val dataUrl = attachmentEncoder.encode(uri)?.dataUrl
                     ?: throw IllegalStateException("无法读取所选图片")
                 if (!isCurrent(token)) return@launch
                 val urlPath = repo.uploadImageBase64(dataUrl)
@@ -600,30 +594,4 @@ class LogisticsViewModel @Inject constructor(
         const val UNBOUND_EPOCH = -1L
     }
 
-    private fun compressUriToDataUrl(context: Context, uri: Uri): String? {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-        val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-        var sample = 1
-        while (maxSide / sample > 1200) sample *= 2
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
-        val scaled = if (bmp.width > 1000 || bmp.height > 1000) {
-            val scale = 1000f / maxOf(bmp.width, bmp.height)
-            Bitmap.createScaledBitmap(
-                bmp,
-                (bmp.width * scale).toInt().coerceAtLeast(1),
-                (bmp.height * scale).toInt().coerceAtLeast(1),
-                true,
-            ).also { if (it !== bmp) bmp.recycle() }
-        } else {
-            bmp
-        }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 75, out)
-        scaled.recycle()
-        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        return "data:image/jpeg;base64,$b64"
-    }
 }

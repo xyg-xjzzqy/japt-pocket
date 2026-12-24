@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.auth
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -27,8 +28,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -214,7 +215,7 @@ fun ZfLoginScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(AppRadii.Control),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(36.dp),
@@ -279,7 +280,7 @@ fun ZfLoginScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                HyperTextField(
                     value = account,
                     onValueChange = { account = it },
                     label = { Text("教务学号") },
@@ -291,7 +292,7 @@ fun ZfLoginScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                HyperTextField(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text("教务密码") },
@@ -324,7 +325,7 @@ fun ZfLoginScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedTextField(
+                        HyperTextField(
                             value = captchaCode,
                             onValueChange = { captchaCode = it },
                             label = { Text("教务验证码") },
@@ -357,7 +358,7 @@ fun ZfLoginScreen(
                     )
                     if (inputIssue.fixableByHalfWidth) {
                         Spacer(Modifier.height(6.dp))
-                        OutlinedButton(onClick = {
+                        HyperSecondaryButton(onClick = {
                             account = LoginInput.toHalfWidth(account)
                             password = LoginInput.toHalfWidth(password)
                         }) {
@@ -425,11 +426,11 @@ private fun ZfCaptchaBox(
         }
     }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppRadii.Nested),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier
             .size(width = 116.dp, height = 54.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AppRadii.Nested))
             .clickable(enabled = !loading, onClick = onRefresh),
     ) {
         Box(contentAlignment = Alignment.Center) {

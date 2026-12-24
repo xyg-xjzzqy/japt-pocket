@@ -29,6 +29,22 @@
 # Local build / diagnostic logs
 *.log
 
+# Python caches for the optional chat server
+__pycache__/
+*.py[cod]
+
+# Local-only reference material, generated traces, and personal images
+/.archify/
+/Liquid-Glass-Design-Spec-main/
+/Liquid-Glass-Design-Spec-main.zip
+/formal/*_TTrace_*
+/nul
+/app图标.jpg
+/顶图.jpg
+/默认头像.jpg
+/微信收款码.png
+/支付宝收款码.jpg
+
 # OS metadata
 .DS_Store
 Thumbs.db

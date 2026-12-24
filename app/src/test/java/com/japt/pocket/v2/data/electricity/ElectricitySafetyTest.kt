@@ -428,5 +428,32 @@ class ElectricitySafetyTest {
         val oddFallback = ElectricityRepository.parseCloudRoomState("""{"remain":"7.5度"}""", "fallback")
         assertEquals(7.5, oddFallback.remainingKwh, 0.0)
         assertEquals("fallback", oddFallback.roomFullName)
+
+        // 科学计数法必须作为完整数值解析；旧清洗会把 e/E 删除，使 1e309 变成有限的 1309。
+        val scientific = ElectricityRepository.parseCloudRoomState(
+            """{"returncode":"SUCCESS","quantity":"1.2e2 kWh"}""",
+            "fallback",
+        )
+        assertEquals(120.0, scientific.remainingKwh, 0.0)
+        assertEquals(
+            0.001,
+            ElectricityRepository.parseCloudRoomState("""{"quantity":"1e-3度"}""", "fallback").remainingKwh,
+            0.0,
+        )
+        assertEquals(
+            150.0,
+            ElectricityRepository.parseCloudRoomState("""{"odd":"1.5E+2"}""", "fallback").remainingKwh,
+            0.0,
+        )
+        assertParseFailure {
+            ElectricityRepository.parseCloudRoomState("""{"returncode":"SUCCESS","quantity":"1e309"}""", "fallback")
+        }
+        assertParseFailure {
+            ElectricityRepository.parseCloudRoomState("""{"quantity":"-1e309kWh"}""", "fallback")
+        }
+        assertParseFailure {
+            // 即使外层是数值字面量，溢出也不得发布为真实读数。
+            ElectricityRepository.parseCloudRoomState("""{"returncode":"SUCCESS","quantity":1e309}""", "fallback")
+        }
     }
 }

@@ -8,9 +8,11 @@ import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.swzx.SwzxAppClient
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -232,13 +234,20 @@ class VolunteerRepository @Inject constructor(
         latestSeq: AtomicLong,
         transform: (VolunteerCacheSnapshot) -> VolunteerCacheSnapshot,
     ) {
-        cacheMutex.withLock {
-            // 旧账号或更早发出的请求晚到时不得写缓存；读改写整体串行，避免时长/记录并发互相覆盖。
-            if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return
-            val cur = cacheStore.get(CACHE_KEY, VolunteerCacheSnapshot.serializer())?.value
-                ?: VolunteerCacheSnapshot()
-            if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return
-            cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), VolunteerCacheSnapshot.serializer())
+        // 代次校验必须与换号/退出清理以及发布共用同一提交锁；仅在缓存互斥锁里检查代次，
+        // 清理完成后仍可能把旧账号的读改写结果落盘。需要写缓存的路径已先按代次/序号快速过滤。
+        if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return
+        authSession.commitCasCacheIfCurrent(epoch) {
+            withContext(NonCancellable) {
+                cacheMutex.withLock {
+                    // 旧账号或更早发出的请求晚到时不得写缓存；读改写整体串行，避免时长/记录并发互相覆盖。
+                    if (epoch != authSession.currentCasAccountEpoch() || seq != latestSeq.get()) return@withLock
+                    val cur = cacheStore.get(CACHE_KEY, VolunteerCacheSnapshot.serializer())?.value
+                        ?: VolunteerCacheSnapshot()
+                    if (seq != latestSeq.get()) return@withLock
+                    cacheStore.put(CACHE_KEY, AuthKind.CAS, transform(cur), VolunteerCacheSnapshot.serializer())
+                }
+            }
         }
     }
 

@@ -2,18 +2,24 @@
 
 面向吉安职业技术学院的原生 Android 校园客户端（Kotlin + Jetpack Compose）。
 
+当前版本：**2.4.0**（versionCode 8）。
+
 ## 主要功能
 
-- **今日首页**：实时课程进度、校园卡余额、在借图书、成绩速览、校园通知与常用服务快捷入口
+- **今日首页**：可滑动桌面小组件、实时课程进度、校园卡余额、在借图书、成绩速览、校园通知、可编辑快捷入口，以及日间/夜间自适应主题
 - **课程表**：周网格 / 今日 / 列表三视图，支持学期周次管理、外观自定义与本地离线缓存
 - **教务与校园**：成绩查询与 GPA 统计、学籍与学业预警、空教室查询、图书馆馆藏检索与借阅管理、通知公告、学生请假、办事大厅、消息待办、后勤报修、失物招领、二手市场、团委志愿服务
-- **宿舍生活**：宿舍水电费查询与近 6 日趋势、趣智校园蓝牙热水控制、胖乖生活设备扫码控制，支持支付宝小程序直达充值
+- **宿舍生活**：宿舍水电费查询与近 6 日趋势、趣智校园蓝牙热水控制、胖乖生活设备扫码控制，支持官方小程序充值；“闪开充电”支持附近充电站、空闲插座、实时功率与计费状态，以及官方短信登录、经确认的启停充电和官方小程序充值
+- **交通出行**：城市公交城市/线路/站点查询、站名搜索、附近线路与收藏，以及 12306 铁路客票查询
+- **桌面与校园交流**：提供课表/快递桌面小组件、上课提醒；内置校园聊天，并附带独立的只读监控服务端实现
 - **账号与安全**：统一身份认证 + 正方教务 + 完美校园校园卡管理，所有凭据与离线快照通过 Android Keystore AES-256-GCM 本地加密保存，直连官方接口、不经中转服务器
 - **应用设置与更新**：主题配色、深色模式、启动首屏、启动自动检查新版本，支持 GitHub 应用内下载安装与网盘双通道更新
 
 ## 技术栈
 
 `Kotlin` · `Jetpack Compose` · `Material 3` · `Hilt` · `Navigation` · `Coroutines` · `OkHttp` · `Kotlinx Serialization` · `Room` · `DataStore` · `CameraX` · `ZXing`
+
+分层职责与依赖约束见 [架构说明](docs/ARCHITECTURE.md)。
 
 ## 本地构建
 
@@ -40,6 +46,8 @@ keyPassword=***
 
 - [Kotlin](https://github.com/JetBrains/kotlin) / [Android Jetpack](https://developer.android.com/jetpack) / [Dagger Hilt](https://github.com/google/dagger) / [OkHttp](https://github.com/square/okhttp) / [MaterialKolor](https://github.com/jordond/MaterialKolor) / [ZXing](https://github.com/zxing/zxing)
 - 校园生活协议参考：[Andtun02/school-charge-open](https://github.com/Andtun02/school-charge-open)、[zuwei522/perfect-campus_electricity-alert](https://github.com/zuwei522/perfect-campus_electricity-alert)、[yehu-imei/linyu](https://github.com/yehu-imei/linyu)
+- 闪开充电公开查询协议参考：[jasonmumiao/EndlessPower](https://github.com/jasonmumiao/EndlessPower)；应用内充值仅跳转官方小程序，不在应用内收集支付信息
+- 公交查询协议参考：[Lumorian/chelaile-open](https://github.com/Lumorian/chelaile-open)
 
 ## 许可协议
 

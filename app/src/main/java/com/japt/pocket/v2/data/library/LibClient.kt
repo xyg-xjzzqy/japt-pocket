@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.data.library
 
+import com.japt.pocket.v2.core.security.AccountEpochGuard
+import com.japt.pocket.v2.core.security.RequestOriginPolicy
+
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.LibCookies
@@ -462,6 +465,221 @@ class LibClient @Inject constructor(
         val copies = LibParser.parseHolding(holdingRaw, recno)
         LibParser.parseBookDetail(page.body, recno, copies, webUrl)
     }
+
+    /**
+     * 读取官方预约 / 预借 / 借书易页面并解析为 Compose 可绘制的原生表单。
+     * 这里全部是只读 GET；真正会修改借阅状态的请求只在 submitBorrowForm 中单次发送。
+     */
+    suspend fun loadBorrowPage(bookRecno: String, kind: LibBorrowKind): LibBorrowPage =
+        withContext(Dispatchers.IO) {
+            val recno = bookRecno.trim()
+            if (!recno.matches(Regex("[A-Za-z0-9_-]{1,40}"))) throw AppError.Parse("书目记录号格式无效")
+            accountOpMutex.withLock {
+                val token = beginAccountOperation()
+                ensureSession(token, force = false)
+                ensureAccount(token)
+                val html = when (kind) {
+                    LibBorrowKind.EXPRESS -> {
+                        val page = fetch("/opac/reader/expressLoan/list?bookrecno=$recno", token)
+                        requireAlive(page)
+                        ensureAccount(token)
+                        if (page.code !in 200..299) throw AppError.Parse("借书易页面返回异常（HTTP ${page.code}）")
+                        page.body
+                    }
+                    LibBorrowKind.RESERVATION, LibBorrowKind.PRELEND -> {
+                        val book = fetch("/opac/book/$recno", token)
+                        requireAlive(book)
+                        ensureAccount(token)
+                        if (book.code !in 200..299) throw AppError.Parse("图书详情返回异常（HTTP ${book.code}）")
+                        // 官方图书详情页的“预借”入口会回退到预约分馆下拉框，并用 simp=1 打开
+                        // 预借页。账号未单独配置预借分馆时，仍可走官方这个兼容入口。
+                        val candidates = LibraryActionParser.borrowLibraryCandidates(book.body, kind)
+                        if (candidates.isEmpty()) {
+                            return@withLock LibBorrowPage.Unavailable(
+                                kind,
+                                if (kind == LibBorrowKind.RESERVATION) {
+                                    "当前账号没有可用的预约分馆，暂时不能在线预约。"
+                                } else {
+                                    "当前账号尚未配置可用的预借分馆，暂时不能在线预借。"
+                                },
+                            )
+                        }
+                        var resultBody: String? = null
+                        for ((libCode, usingReservationFallback) in candidates) {
+                            val path = if (kind == LibBorrowKind.RESERVATION) {
+                                "/opac/reservation/canReservationList/${encodePath(libCode)}/$recno"
+                            } else {
+                                "/opac/prelend/canPrelendList/${encodePath(libCode)}/$recno" +
+                                    if (usingReservationFallback) "?simp=1" else ""
+                            }
+                            val page = fetch(path, token)
+                            requireAlive(page)
+                            ensureAccount(token)
+                            if (page.code !in 200..299) throw AppError.Parse("${kind.label}页面返回异常（HTTP ${page.code}）")
+                            resultBody = page.body
+                            if (kind == LibBorrowKind.RESERVATION || candidates.size == 1) break
+                            val parsed = LibraryActionParser.parseForm(page.body, kind)
+                            if (parsed !is LibBorrowPage.Unavailable) break
+                            if (parsed.message != LibraryActionParser.PRELEND_BRANCH_UNAVAILABLE) break
+                        }
+                        resultBody ?: return@withLock LibBorrowPage.Unavailable(kind, "图书馆未返回可办理的页面")
+                    }
+                }
+                val result = if (kind == LibBorrowKind.EXPRESS) {
+                    LibraryActionParser.parseExpress(html)
+                } else {
+                    LibraryActionParser.parseForm(html, kind)
+                }
+                ensureAccount(token)
+                result
+            }
+        }
+
+    /**
+     * 用户选择借书易复本后，由官方页面自己的 GET 动作把该复本放入借书车，
+     * 再解析返回的确认表单。该 GET 有副作用，所以只允许一次点击触发且不自动重试。
+     */
+    suspend fun prepareExpressTrolley(bookRecno: String, barcode: String): LibBorrowPage =
+        withContext(Dispatchers.IO) {
+            val recno = bookRecno.trim()
+            val safeBarcode = barcode.trim()
+            if (!recno.matches(Regex("[A-Za-z0-9_-]{1,40}"))) throw AppError.Parse("书目记录号格式无效")
+            if (safeBarcode.isEmpty() || safeBarcode.length > 80 || safeBarcode.any { it.isControlChar() }) {
+                throw AppError.Parse("复本条码格式无效")
+            }
+            accountOpMutex.withLock {
+                val token = beginAccountOperation()
+                ensureSession(token, force = false)
+                ensureAccount(token)
+                val page = try {
+                    fetch(
+                        "/opac/reader/expressLoan/trolley?barcode=${URLEncoder.encode(safeBarcode, "UTF-8")}&number=1",
+                        token,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AppError.Network) {
+                    ensureAccount(token)
+                    return@withLock LibBorrowPage.Unavailable(
+                        LibBorrowKind.EXPRESS,
+                        "网络中断，无法确认复本是否已加入借书车。请先到图书馆“借书车”核对，避免重复添加。",
+                    )
+                }
+                requireAlive(page)
+                ensureAccount(token)
+                if (page.code !in 200..299) throw AppError.Parse("借书车返回异常（HTTP ${page.code}）")
+                val form = LibraryActionParser.parseForm(page.body, LibBorrowKind.EXPRESS)
+                ensureAccount(token)
+                form
+            }
+        }
+
+    /**
+     * 一次性提交原生表单。仅允许向图书馆同源地址 POST；网络中断或页面没有明确结论时
+     * 返回 Pending，让用户先核对结果，绝不自动重放。
+     */
+    suspend fun submitBorrowForm(
+        form: LibBorrowPage.Form,
+        values: Map<String, String>,
+    ): LibActionResult = withContext(Dispatchers.IO) {
+        if (!form.method.equals("POST", ignoreCase = true)) {
+            throw AppError.Parse("图书馆返回了不支持的提交方式，已停止办理")
+        }
+        val resolved = RequestOriginPolicy.resolveRedirect(
+            SchoolConfig.LIBRARY_BASE.trimEnd('/') + "/",
+            form.actionUrl,
+        )
+        if (!resolved.canFollowSameOrigin) {
+            throw AppError.Parse("图书馆表单提交地址不属于本站，已拒绝发送")
+        }
+        val actionUrl = resolved.nextUrl
+            ?: throw AppError.Parse("图书馆表单缺少提交地址，已停止办理")
+        LibraryActionParser.submissionError(form, values)?.let { problem ->
+            throw AppError.Parse("$problem，已停止提交")
+        }
+        val payload = LibraryActionParser.buildSubmissionPayload(form, values)
+        accountOpMutex.withLock {
+            val token = beginAccountOperation()
+            ensureSession(token, force = false)
+            ensureAccount(token)
+            val body = FormBody.Builder().apply {
+                payload.forEach { (key, value) -> add(key, value) }
+                if (form.kind == LibBorrowKind.RESERVATION &&
+                    isBlank(payload["cancelDate"])
+                ) {
+                    payload["currentCancelDate"]?.takeIf { it.isNotBlank() }?.let { add("cancelDate", it) }
+                }
+            }.build()
+            val request = Request.Builder()
+                .url(actionUrl)
+                .headers(headers().build())
+                .post(body)
+                .build()
+            val response = try {
+                singleShotHttp.newCall(request).execute()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                ensureAccount(token)
+                return@withLock LibActionResult.Pending(
+                    "请求可能已送达，但网络中断，无法确认图书馆是否受理。请先到“我的图书馆”核对，不要立即重复提交。",
+                )
+            }
+            val code: Int
+            val responseBody: String
+            val location: String?
+            try {
+                code = response.code
+                location = response.header("Location")
+                responseBody = response.body?.string().orEmpty()
+            } catch (e: IOException) {
+                ensureAccount(token)
+                return@withLock LibActionResult.Pending(
+                    "图书馆已响应，但结果页面没有传完。请先到“我的图书馆”核对，不要立即重复提交。",
+                )
+            } finally {
+                response.close()
+            }
+            ensureAccount(token)
+            if (code == 401 || code == 403 ||
+                LibParser.looksLikeCasLogin(actionUrl, responseBody) ||
+                LibParser.looksLikeReaderLogin(responseBody)
+            ) {
+                sessionReady = false
+                throw AppError.ReLoginRequired("图书馆会话已失效，请重新登录统一身份认证")
+            }
+            if (code in REDIRECT_CODES) {
+                // 写请求已经发出且服务器已响应；不重发 POST。仅对同源结果页做一次只读 GET。
+                val target = location?.let { RequestOriginPolicy.resolveRedirect(actionUrl, it) }
+                val next = target?.takeIf { it.canFollowSameOrigin }?.nextUrl
+                if (next == null) {
+                    return@withLock LibActionResult.Pending(
+                        "图书馆已接受请求，但结果页无法在应用内确认。请到“我的图书馆”核对是否办理成功。",
+                    )
+                }
+                val resultPage = try {
+                    fetch(next, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AppError.Network) {
+                    ensureAccount(token)
+                    return@withLock LibActionResult.Pending(
+                        "请求已提交，但结果页暂时无法打开。请到“我的图书馆”核对是否办理成功。",
+                    )
+                }
+                requireAlive(resultPage)
+                ensureAccount(token)
+                return@withLock LibraryActionParser.parseOutcome(resultPage.body, resultPage.code)
+            }
+            LibraryActionParser.parseOutcome(responseBody, code)
+        }
+    }
+
+    private fun isBlank(value: String?): Boolean = value.isNullOrBlank()
+
+    private fun encodePath(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun Char.isControlChar(): Boolean = this.code < 0x20 || this.code == 0x7f
 
     private suspend fun ensureSession(token: AccountEpochGuard.Token<Long>, force: Boolean) {
         ensureAccount(token)

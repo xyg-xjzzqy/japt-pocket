@@ -1,10 +1,11 @@
 package com.japt.pocket.v2.feature.library
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -35,8 +36,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -63,6 +64,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -79,11 +82,12 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
-import com.japt.pocket.v2.data.library.AccountEpochGuard
+import com.japt.pocket.v2.core.security.AccountEpochGuard
 import com.japt.pocket.v2.data.library.DueUrgency
 import com.japt.pocket.v2.data.library.LibCategory
 import com.japt.pocket.v2.data.library.LibClient
@@ -95,7 +99,9 @@ import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -137,6 +143,8 @@ data class LibraryUiState(
     val message: String? = null,
     val diagnostic: String? = null,
     val diagnosing: Boolean = false,
+    /** 续借按钮的单条锁；存在 key 时该条不可再次提交。 */
+    val renewalPhases: Map<String, LibRenewalPhase> = emptyMap(),
 )
 
 private data class LibVolatile(
@@ -159,6 +167,7 @@ private data class LibVolatile(
     val message: String? = null,
     val diagnostic: String? = null,
     val diagnosing: Boolean = false,
+    val renewalState: LibRenewalState = LibRenewalState(),
 )
 
 @HiltViewModel
@@ -176,15 +185,15 @@ class LibraryViewModel @Inject constructor(
     private val accountLock = Any()
     private val accountEpoch = AccountEpochGuard(DISCONNECTED_EPOCH, initiallyActive = true)
     private val savedBooksMutex = Mutex()
-    private var loansJob: Job? = null
+    private var loansJob: Deferred<Boolean>? = null
     private var searchJob: Job? = null
     private var autoRefreshJob: Job? = null
     private var discoverJob: Job? = null
     private var categoriesJob: Job? = null
     private var hotJob: Job? = null
     private var diagnoseJob: Job? = null
+    private val renewLock = Any()
     private val renewJobs = mutableMapOf<String, Job>()
-    private val renewingKeys = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -247,6 +256,7 @@ class LibraryViewModel @Inject constructor(
             message = v.message,
             diagnostic = v.diagnostic,
             diagnosing = v.diagnosing,
+            renewalPhases = v.renewalState.phases,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -311,9 +321,10 @@ class LibraryViewModel @Inject constructor(
         diagnoseJob?.cancel()
         diagnoseJob = null
         // 续借属于非幂等写：账号切换后取消等待协程并丢弃其回调，但绝不重新发送。
-        renewJobs.values.forEach { it.cancel() }
-        renewJobs.clear()
-        renewingKeys.clear()
+        synchronized(renewLock) {
+            renewJobs.values.forEach { it.cancel() }
+            renewJobs.clear()
+        }
     }
 
     private fun clearAccountState() {
@@ -338,29 +349,68 @@ class LibraryViewModel @Inject constructor(
     /** 返回本次真实借阅同步 Job；未连接、账号已切换或已有请求在途时不产生任务。 */
     fun refreshLoans(): Job? {
         if (AuthKind.CAS !in authSession.connectedKinds.value) return null
-        if (loansJob?.isActive == true) return null
-        val token = operationToken()
+        return launchLoansRefresh(operationToken())
+    }
+
+    /**
+     * 唯一创建在借同步的入口。[Deferred] 的布尔结果表示本次服务端同步是否成功；
+     * 取消仍按结构化并发向上传播，业务失败则被本任务记录并返回 false。
+     */
+    private fun launchLoansRefresh(token: AccountEpochGuard.Token<Long>): Deferred<Boolean>? {
         if (token.epoch != authSession.casAccountEpoch.value) return null
-        val job = viewModelScope.launch {
-            if (!isCurrent(token)) return@launch
+        if (loansJob?.isActive == true) return null
+        // 只允许在本次刷新开始前就等待核对的记录被这次成功快照解锁；旧的在途刷新不能解锁新结果。
+        val reconcileKeys = synchronized(renewLock) { volatile.value.renewalState.awaitingSyncKeys() }
+        val request = viewModelScope.async(start = CoroutineStart.LAZY) {
+            if (!isCurrent(token)) return@async false
             volatile.update { it.copy(loansLoading = true, loansError = null, loansRequiresLogin = false) }
             try {
                 libClient.currentLoans()
-                if (!isCurrent(token)) return@launch
-                volatile.update { it.copy(loansLoading = false) }
+                if (!isCurrent(token)) return@async false
+                volatile.update {
+                    it.copy(
+                        loansLoading = false,
+                        renewalState = it.renewalState.onRefreshSucceeded(reconcileKeys),
+                    )
+                }
+                true
             } catch (e: CancellationException) {
                 if (isCurrent(token)) volatile.update { it.copy(loansLoading = false) }
                 throw e
             } catch (e: AppError.ReLoginRequired) {
-                if (!isCurrent(token)) return@launch
+                if (!isCurrent(token)) return@async false
                 volatile.update { it.copy(loansLoading = false, loansError = e.toUserMessage(), loansRequiresLogin = true) }
+                false
             } catch (e: Throwable) {
-                if (!isCurrent(token)) return@launch
+                if (!isCurrent(token)) return@async false
                 volatile.update { it.copy(loansLoading = false, loansError = e.toUserMessage()) }
+                false
             }
         }
-        loansJob = job
-        return job
+        loansJob = request
+        request.start()
+        return request
+    }
+
+    /**
+     * 续借成功后的同步：若已有刷新在途，先等它彻底结束，再发起/接管一次新的刷新。
+     * 唯一一条非幂等续借写请求从进入 [renew] 到本函数返回期间始终持有该条记录的锁。
+     */
+    private suspend fun refreshLoansAfterRenew(token: AccountEpochGuard.Token<Long>): Boolean {
+        val inFlight = loansJob?.takeIf { it.isActive }
+        when (planLibRenewalRefresh(inFlight != null)) {
+            LibRenewalRefreshPlan.WAIT_THEN_START_FRESH -> {
+                inFlight?.join()
+                if (!isCurrent(token)) return false
+            }
+            LibRenewalRefreshPlan.START_FRESH -> Unit
+        }
+        val fresh = launchLoansRefresh(operationToken())
+        if (fresh != null) return fresh.await()
+        // 等旧刷新结束的间隙里，另一个调用者可能已经启动了 renewal 之后的新刷新；接管并等它结束，
+        // 不能把 refresh 因已有任务在途而返回 null 当作“已经刷新完成”。
+        val concurrent = loansJob?.takeIf { it.isActive } ?: return false
+        return concurrent.await()
     }
 
     fun renew(loan: LibLoan) {
@@ -369,31 +419,82 @@ class LibraryViewModel @Inject constructor(
             return
         }
         val key = loan.barcode.ifBlank { loan.title }
-        if (!renewingKeys.add(key)) return
         val token = operationToken()
-        if (token.epoch != authSession.casAccountEpoch.value) {
-            renewingKeys.remove(key)
-            return
+        if (!isCurrent(token)) return
+        val begun = synchronized(renewLock) {
+            val current = volatile.value.renewalState
+            val next = current.begin(key)
+            if (next != null) {
+                volatile.update { it.copy(renewalState = next) }
+                true
+            } else {
+                false
+            }
         }
+        if (!begun) return
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val res = libClient.renew(loan)
                 if (!isCurrent(token)) return@launch
-                volatile.update { it.copy(message = res.message) }
-                if (res.ok == true) refreshLoans()
+                synchronized(renewLock) {
+                    if (isCurrent(token)) {
+                        volatile.update {
+                            it.copy(
+                                message = res.message,
+                                renewalState = it.renewalState.onRenewResult(key, res.ok),
+                            )
+                        }
+                    }
+                }
+                if (res.ok == true) {
+                    val refreshed = refreshLoansAfterRenew(token)
+                    if (!isCurrent(token)) return@launch
+                    synchronized(renewLock) {
+                        if (isCurrent(token)) {
+                            volatile.update {
+                                it.copy(renewalState = it.renewalState.onRenewSyncSettled(key, refreshed))
+                            }
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
+                // 账号切换会清空所有锁；其他发生在写请求/等待刷新期间的取消说明结果尚未确认，保守锁定。
+                if (isCurrent(token)) {
+                    synchronized(renewLock) {
+                        if (isCurrent(token)) {
+                            volatile.update { it.copy(renewalState = it.renewalState.onRenewUncertain(key)) }
+                        }
+                    }
+                }
                 throw e
             } catch (e: Throwable) {
-                if (isCurrent(token)) volatile.update { it.copy(message = e.toUserMessage()) }
-            } finally {
-                // 旧 epoch 的 finally 不得移除新账号同条码的续借锁。
                 if (isCurrent(token)) {
-                    renewingKeys.remove(key)
+                    synchronized(renewLock) {
+                        if (isCurrent(token)) {
+                            volatile.update {
+                                it.copy(
+                                    message = e.toUserMessage(),
+                                    renewalState = it.renewalState.onRenewUncertain(key),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                // 锁的释放只由上面的明确状态迁移完成；这里只清理同 epoch 的 Job 引用。
+                synchronized(renewLock) {
+                    if (!isCurrent(token)) return@synchronized
                     renewJobs.remove(key)
                 }
             }
         }
-        renewJobs[key] = job
+        synchronized(renewLock) {
+            if (!isCurrent(token)) {
+                job.cancel()
+                return
+            }
+            renewJobs[key] = job
+        }
         job.start()
     }
 
@@ -567,6 +668,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val reduceMotion = rememberReduceMotion()
     var query by rememberSaveable { mutableStateOf("") }
     var searchField by remember { mutableStateOf(SearchField.ANY) }
 
@@ -628,7 +730,13 @@ fun LibraryScreen(
 
             AnimatedContent(
                 targetState = tabIndex,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = {
+                    fadeIn(
+                        animationSpec = if (reduceMotion) snap<Float>() else AppMotion.enterSpec<Float>(),
+                    ) togetherWith fadeOut(
+                        animationSpec = if (reduceMotion) snap<Float>() else AppMotion.exitSpec<Float>(),
+                    )
+                },
                 label = "library_tab",
             ) { currentTab ->
                 when (currentTab) {
@@ -765,7 +873,7 @@ private fun LoansTab(
             }
             if (state.loansUpdatedAt == 0L) {
                 item {
-                    OutlinedButton(
+                    HyperSecondaryButton(
                         onClick = onDiagnose,
                         enabled = !state.diagnosing,
                         modifier = Modifier.fillMaxWidth(),
@@ -818,7 +926,7 @@ private fun LoansTab(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(5.dp)
-                                .clip(RoundedCornerShape(999.dp)),
+                                .clip(RoundedCornerShape(AppRadii.Pill)),
                             color = when (urgency) {
                                 DueUrgency.OVERDUE, DueUrgency.SOON -> MaterialTheme.colorScheme.error
                                 DueUrgency.WEEK -> MaterialTheme.colorScheme.tertiary
@@ -828,9 +936,22 @@ private fun LoansTab(
                         )
                     }
                     if (loan.renewUrl != null || loan.renewArg != null || loan.barcode.isNotBlank()) {
+                        val renewalKey = loan.barcode.ifBlank { loan.title }
+                        val renewalPhase = state.renewalPhases[renewalKey]
                         Spacer(Modifier.height(10.dp))
-                        OutlinedButton(onClick = { onRenew(loan) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("申请续借")
+                        HyperSecondaryButton(
+                            onClick = { onRenew(loan) },
+                            enabled = renewalPhase == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                when (renewalPhase) {
+                                    LibRenewalPhase.SUBMITTING -> "续借申请中…"
+                                    LibRenewalPhase.REFRESHING -> "正在同步续借结果…"
+                                    LibRenewalPhase.AWAITING_SYNC -> "请刷新核对续借结果"
+                                    null -> "申请续借"
+                                },
+                            )
                         }
                     }
                 }
@@ -848,7 +969,7 @@ private fun LoansTab(
                             modifier = Modifier.weight(1f),
                         )
                         val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
-                        OutlinedButton(onClick = {
+                        HyperSecondaryButton(onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("lib_diag", state.diagnostic))
                             markDiagCopied()
@@ -897,6 +1018,7 @@ private fun SearchTab(
     val savedKeys = remember(state.savedBooks) {
         state.savedBooks.map { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } }.toSet()
     }
+    val reduceMotion = rememberReduceMotion()
     val keyboard = LocalSoftwareKeyboardController.current
     val showingDiscovery = query.isBlank() && state.searchHits.isEmpty() && !state.searchLoading
     val defaultTags = remember { listOf("Python", "高等数学", "英语", "护理", "会计", "红楼梦") }
@@ -913,7 +1035,7 @@ private fun SearchTab(
     ) {
         item(key = "search_box") {
             BentoCard(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
+                HyperTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     label = { Text("书名 / 作者 / ISBN / 分类号") },
@@ -1018,13 +1140,23 @@ private fun SearchTab(
                     key = { idx, hit -> "disc_${idx}_${hit.bookRecno}_${hit.title}" },
                 ) { _, hit ->
                     val bKey = hit.bookRecno.ifBlank { "${hit.title}|${hit.callNo}" }
+                    // 书目卡片：入场/退出走 AppMotion，排序与占位变化用统一落位曲线；减弱动效时全部关闭。
+                    val itemMotion = if (reduceMotion) {
+                        Modifier
+                    } else {
+                        Modifier.animateItem(
+                            fadeInSpec = AppMotion.enterSpec<Float>(),
+                            placementSpec = AppMotion.settleSpec<IntOffset>(),
+                            fadeOutSpec = AppMotion.exitSpec<Float>(),
+                        )
+                    }
                     BookHitCard(
                         hit = hit,
                         bookmarked = bKey in savedKeys,
                         onToggleBookmark = { onToggleBookmark(hit) },
                         onCopyCallNo = onCopyCallNo,
                         onOpenBook = onOpenBook,
-                        modifier = Modifier.animateItem(),
+                        modifier = itemMotion,
                     )
                 }
             }
@@ -1043,13 +1175,22 @@ private fun SearchTab(
                     key = { idx, hit -> "hit_${idx}_${hit.bookRecno}_${hit.title}_${hit.callNo}" },
                 ) { _, hit ->
                     val bKey = hit.bookRecno.ifBlank { "${hit.title}|${hit.callNo}" }
+                    val itemMotion = if (reduceMotion) {
+                        Modifier
+                    } else {
+                        Modifier.animateItem(
+                            fadeInSpec = AppMotion.enterSpec<Float>(),
+                            placementSpec = AppMotion.settleSpec<IntOffset>(),
+                            fadeOutSpec = AppMotion.exitSpec<Float>(),
+                        )
+                    }
                     BookHitCard(
                         hit = hit,
                         bookmarked = bKey in savedKeys,
                         onToggleBookmark = { onToggleBookmark(hit) },
                         onCopyCallNo = onCopyCallNo,
                         onOpenBook = onOpenBook,
-                        modifier = Modifier.animateItem(),
+                        modifier = itemMotion,
                     )
                 }
 
@@ -1115,7 +1256,7 @@ private fun BookHitCard(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 icon = if (callNoCopied) AppIcons.Check else AppIcons.ContentCopy,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(AppRadii.Pill))
                                     .clickable {
                                         onCopyCallNo(hit.callNo)
                                         markCallNoCopied()

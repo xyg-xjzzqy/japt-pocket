@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,6 +39,9 @@ class AppUpdateRepository @Inject constructor(
     private val json: Json,
 ) {
     private val launchCheckConsumed = AtomicBoolean(false)
+    // 设置页重试与启动更新弹窗共用单例仓库。串行化整个下载/替换流程，
+    // 后到请求等待前一个结束后直接复用已通过校验的缓存包，避免互相删改同一文件。
+    private val downloadMutex = Mutex()
 
     private val downloadHttp: OkHttpClient by lazy {
         webHttp.newBuilder()
@@ -109,36 +114,43 @@ class AppUpdateRepository @Inject constructor(
     suspend fun downloadApk(
         release: GithubReleaseInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): Result<File> = withContext(Dispatchers.IO) {
-        val rawUrl = release.apkDownloadUrl
-            ?: return@withContext Result.failure(
-                IllegalStateException("该版本未附带 APK 安装包，请改用${SchoolConfig.UPDATE_CLOUD_DRIVE_NAME}下载"),
-            )
+    ): Result<File> = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            findCachedApk(release)?.let { cached ->
+                val size = cached.length()
+                onProgress(size, size)
+                return@withContext Result.success(cached)
+            }
+            val rawUrl = release.apkDownloadUrl
+                ?: return@withContext Result.failure(
+                    IllegalStateException("该版本未附带 APK 安装包，请改用${SchoolConfig.UPDATE_CLOUD_DRIVE_NAME}下载"),
+                )
 
-        val candidates = buildList {
-            val mirrored = AppUpdateProtocol.buildDownloadUrl(
-                rawAssetUrl = rawUrl,
-                useMirror = true,
-                mirrorPrefix = SchoolConfig.UPDATE_GITHUB_MIRROR_PREFIX,
-            )
-            val direct = AppUpdateProtocol.normalizeHttpUrl(rawUrl)
-            if (mirrored.isNotBlank() && mirrored != direct) add(mirrored)
-            if (direct.isNotBlank()) add(direct)
-        }
-        if (candidates.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("安装包下载地址无效"))
-        }
+            val candidates = buildList {
+                val mirrored = AppUpdateProtocol.buildDownloadUrl(
+                    rawAssetUrl = rawUrl,
+                    useMirror = true,
+                    mirrorPrefix = SchoolConfig.UPDATE_GITHUB_MIRROR_PREFIX,
+                )
+                val direct = AppUpdateProtocol.normalizeHttpUrl(rawUrl)
+                if (mirrored.isNotBlank() && mirrored != direct) add(mirrored)
+                if (direct.isNotBlank()) add(direct)
+            }
+            if (candidates.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("安装包下载地址无效"))
+            }
 
-        var lastError: Throwable? = null
-        for (url in candidates) {
-            coroutineContext.ensureActive()
-            val attempt = downloadSingleCandidate(url, release, onProgress)
-            if (attempt.isSuccess) return@withContext attempt
-            lastError = attempt.exceptionOrNull()
+            var lastError: Throwable? = null
+            for (url in candidates) {
+                coroutineContext.ensureActive()
+                val attempt = downloadSingleCandidate(url, release, onProgress)
+                if (attempt.isSuccess) return@withContext attempt
+                lastError = attempt.exceptionOrNull()
+            }
+            Result.failure(
+                lastError ?: IOException("安装包下载失败，建议改用${SchoolConfig.UPDATE_CLOUD_DRIVE_NAME}下载"),
+            )
         }
-        Result.failure(
-            lastError ?: IOException("安装包下载失败，建议改用${SchoolConfig.UPDATE_CLOUD_DRIVE_NAME}下载"),
-        )
     }
 
     private suspend fun downloadSingleCandidate(
@@ -147,10 +159,11 @@ class AppUpdateRepository @Inject constructor(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> {
         val dir = updatesDir()
-        cleanUpdateDirectory(dir)
         val safeName = AppUpdateProtocol.sanitizeApkFileName(release.apkName, release.tagName)
-        val partFile = File(dir, "$safeName.part")
+        // 每次尝试独占一个临时文件，失败只清自己的临时文件，不碰其他任务/已完成安装包。
+        val partFile = File.createTempFile("$safeName.", ".part", dir)
         val finalFile = File(dir, safeName)
+        var published = false
 
         val request = Request.Builder()
             .url(downloadUrl)
@@ -204,9 +217,12 @@ class AppUpdateRepository @Inject constructor(
 
                 if (finalFile.exists()) finalFile.delete()
                 if (!partFile.renameTo(finalFile)) {
+                    // 从 copyTo 开始 finalFile 就可能已部分落盘，失败时也要作为本次产物清掉。
+                    published = true
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
+                published = true
                 val validationError = validateDownloadedApk(finalFile, release)
                 if (validationError != null) {
                     finalFile.delete()
@@ -217,14 +233,16 @@ class AppUpdateRepository @Inject constructor(
         } catch (t: Throwable) {
             call.cancel()
             partFile.delete()
-            finalFile.delete()
+            if (published) finalFile.delete()
             if (t is CancellationException) throw t
             Result.failure(t)
         }
     }
 
-    fun clearDownloadedApks() {
-        cleanUpdateDirectory(updatesDir())
+    suspend fun clearDownloadedApks() = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            cleanUpdateDirectory(updatesDir())
+        }
     }
 
     fun installApk(context: Context, apkFile: File): ApkInstallLaunchResult {

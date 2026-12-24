@@ -1,10 +1,16 @@
 package com.japt.pocket.v2.feature.guide
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandIn
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
@@ -49,9 +56,10 @@ import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
-import com.japt.pocket.v2.feature.navigation.AppDestination
+import com.japt.pocket.v2.core.navigation.AppDestination
 import kotlinx.coroutines.launch
 
 private data class NativeGuideShortcut(
@@ -83,6 +91,7 @@ fun CampusGuideScreen(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val reduceMotion = rememberReduceMotion()
 
     val quickLinks = remember {
         listOf(
@@ -188,7 +197,7 @@ fun CampusGuideScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(AppRadii.Control),
                                     color = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(36.dp),
@@ -251,7 +260,13 @@ fun CampusGuideScreen(
                             contentDescription = null,
                         )
                     }
-                    AnimatedVisibility(visible = expanded) {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = fadeIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()) +
+                            expandIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()),
+                        exit = fadeOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()) +
+                            shrinkOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()),
+                    ) {
                         Column {
                             HorizontalDivider(Modifier.padding(vertical = 10.dp))
                             Text(tip.body, style = MaterialTheme.typography.bodySmall)
@@ -277,7 +292,7 @@ fun CampusGuideScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(AppRadii.Pill),
                             color = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             onClick = { summer = !summer },

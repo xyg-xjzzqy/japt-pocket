@@ -3,6 +3,7 @@ package com.japt.pocket.v2.data.zf
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.pickRows
 import com.japt.pocket.v2.core.json.JsonTree.textOf
+import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -123,14 +124,14 @@ object ZfGradeParser {
     }
 
     /** 推算当前实际所处学期（9-1月为第1学期 xqm=3，2-8月为第2学期 xqm=12）。 */
-    fun currentSemester(now: LocalDate = LocalDate.now()): ZfSemesterOption {
+    fun currentSemester(now: LocalDate = CampusTime.today()): ZfSemesterOption {
         val start = currentAcademicYear(now)
         val xqm = if (now.monthValue in 2..8) "12" else "3"
         return ZfSemesterOption(start.toString(), xqm)
     }
 
     /** 本地兜底学期列表：「全部学期」置顶，其次按时间倒序仅列已开始的当前与历史学期，避免默认落到未来空学期。 */
-    fun fallbackSemesters(now: LocalDate = LocalDate.now(), years: Int = 4): List<ZfSemesterOption> {
+    fun fallbackSemesters(now: LocalDate = CampusTime.today(), years: Int = 4): List<ZfSemesterOption> {
         val start = currentAcademicYear(now)
         val inSecondTerm = now.monthValue in 2..8
         val list = mutableListOf(ZfSemesterOption.ALL)
@@ -162,7 +163,7 @@ object ZfGradeParser {
         else -> null
     }
 
-    fun currentAcademicYear(now: LocalDate = LocalDate.now()): Int =
+    fun currentAcademicYear(now: LocalDate = CampusTime.today()): Int =
         if (now.monthValue >= 9) now.year else now.year - 1
 
     private fun rowToGrade(row: JsonObject): ZfGrade? {

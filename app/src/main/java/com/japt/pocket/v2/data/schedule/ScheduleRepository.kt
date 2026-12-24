@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.schedule
 
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.db.ScheduleDao
 import com.japt.pocket.v2.data.db.toDomain
 import com.japt.pocket.v2.data.db.toEntity
@@ -43,7 +44,7 @@ class ScheduleRepository @Inject constructor(
     fun observeCourses(semesterId: Long): Flow<List<Course>> =
         dao.observeCourses(semesterId).map { list -> list.map { it.toDomain() } }
 
-    suspend fun ensureBootstrap(today: LocalDate = LocalDate.now()): Semester = semesterMutex.withLock {
+    suspend fun ensureBootstrap(today: LocalDate = CampusTime.today()): Semester = semesterMutex.withLock {
         if (dao.timeTableCount() == 0) {
             dao.upsertTimeTable(ScheduleDefaults.defaultTimeTable().toEntity())
         }

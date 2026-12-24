@@ -22,15 +22,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -105,6 +108,43 @@ data class NoticeUiState(
     val searchError: String? = null,
 ) {
     val isSearchMode: Boolean get() = searchQuery.isNotBlank()
+}
+
+internal enum class NoticeContentState {
+    Loading,
+    Empty,
+    Items,
+    ErrorOnly,
+}
+
+/**
+ * 列表正文的纯状态策略。
+ * - 全站搜索：有结果就继续展示（含加载更多）；无结果时先看检索中，再看错误，最后才允许空结果卡。
+ * - 普通列表：保持原有逻辑，骨架只属于首次冷加载。
+ */
+internal fun noticeContentState(
+    isSearchMode: Boolean,
+    searchLoading: Boolean,
+    searchError: String?,
+    listLoading: Boolean,
+    listHasSettled: Boolean,
+    listError: String?,
+    visibleItemCount: Int,
+): NoticeContentState {
+    if (isSearchMode) {
+        return when {
+            visibleItemCount > 0 -> NoticeContentState.Items
+            searchLoading -> NoticeContentState.Loading
+            !searchError.isNullOrBlank() -> NoticeContentState.ErrorOnly
+            else -> NoticeContentState.Empty
+        }
+    }
+    return when {
+        listLoading && !listHasSettled && visibleItemCount == 0 && listError.isNullOrBlank() ->
+            NoticeContentState.Loading
+        visibleItemCount == 0 -> NoticeContentState.Empty
+        else -> NoticeContentState.Items
+    }
 }
 
 private data class OfficialSearchState(
@@ -326,6 +366,7 @@ fun NoticeScreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
     val keyboard = LocalSoftwareKeyboardController.current
     var keyword by rememberSaveable { mutableStateOf("") }
     val hotQueries = remember { listOf("奖学金", "放假", "专升本", "助学金", "考试", "招聘") }
@@ -407,7 +448,7 @@ fun NoticeScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "search_filter") {
-                OutlinedTextField(
+                HyperTextField(
                     value = keyword,
                     onValueChange = { next ->
                         keyword = next
@@ -451,7 +492,7 @@ fun NoticeScreen(
 
             if (keyword.isNotBlank() && (!state.isSearchMode || state.searchQuery != keyword.trim())) {
                 item(key = "search_cta") {
-                    OutlinedButton(
+                    HyperSecondaryButton(
                         onClick = { submitOfficialSearch() },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -573,11 +614,32 @@ fun NoticeScreen(
                 }
             }
 
-            // 骨架只用于首次冷加载；刷新中保留既有空态/错误卡，避免整块内容被替换再跳回。
-            if (state.loading && !state.hasSettled && displayedItems.isEmpty() && activeError.isNullOrBlank()) {
-                item(key = "loading") { SkeletonListItems(count = 5) }
-            } else if (displayedItems.isEmpty()) {
-                item(key = "empty") {
+            // 全站搜索无结果且仍在检索时只能显示检索中；空结果卡必须等检索结束且没有错误才出现。
+            // 普通列表的骨架仍只用于首次冷加载；刷新中保留既有空态/错误卡，避免整块内容被替换再跳回。
+            when (noticeContentState(
+                isSearchMode = state.isSearchMode,
+                searchLoading = state.searchLoading,
+                searchError = state.searchError,
+                listLoading = state.loading,
+                listHasSettled = state.hasSettled,
+                listError = state.error,
+                visibleItemCount = displayedItems.size,
+            )) {
+                NoticeContentState.Loading -> item(key = if (state.isSearchMode) "search_loading" else "loading") {
+                    if (state.isSearchMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "正在检索学校官网通知…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            SkeletonListItems(count = 5)
+                        }
+                    } else {
+                        SkeletonListItems(count = 5)
+                    }
+                }
+                NoticeContentState.Empty -> item(key = "empty") {
                     EmptyStateCard(
                         icon = AppIcons.Campaign,
                         title = if (keyword.isNotBlank()) "未找到匹配「${keyword.trim()}」的公告" else "暂无缓存公告",
@@ -603,82 +665,93 @@ fun NoticeScreen(
                         },
                     )
                 }
-            } else {
-                items(displayedItems, key = { "${it.channelId}_${it.id}" }) { item ->
-                    val unread = item.id !in state.readIds
-                    BentoCard(
-                        modifier = Modifier.fillMaxWidth().animateItem(),
-                        onClick = {
-                            viewModel.markRead(item.id)
-                            onOpenDetail(item)
-                        },
-                    ) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            if (unread) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 6.dp, end = 8.dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    item.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (item.summary.isNotBlank()) {
-                                    Spacer(Modifier.height(4.dp))
+                NoticeContentState.ErrorOnly -> Unit
+                NoticeContentState.Items -> {
+                    items(displayedItems, key = { "${it.channelId}_${it.id}" }) { item ->
+                        val unread = item.id !in state.readIds
+                        val itemMotion = if (reduceMotion) {
+                            Modifier
+                        } else {
+                            Modifier.animateItem(
+                                fadeInSpec = AppMotion.enterSpec<Float>(),
+                                placementSpec = AppMotion.settleSpec<IntOffset>(),
+                                fadeOutSpec = AppMotion.exitSpec<Float>(),
+                            )
+                        }
+                        BentoCard(
+                            modifier = Modifier.fillMaxWidth().then(itemMotion),
+                            onClick = {
+                                viewModel.markRead(item.id)
+                                onOpenDetail(item)
+                            },
+                        ) {
+                            Row(verticalAlignment = Alignment.Top) {
+                                if (unread) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 6.dp, end = 8.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        item.summary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        item.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (item.pinned) {
-                                        StatusPill(
-                                            text = "置顶",
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    if (item.summary.isNotBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            item.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        listOf(item.source, item.channelName, item.date.ifBlank { "日期未知" })
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (item.pinned) {
+                                            StatusPill(
+                                                text = "置顶",
+                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            )
+                                        }
+                                        Text(
+                                            listOf(item.source, item.channelName, item.date.ifBlank { "日期未知" })
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (state.isSearchMode && state.searchHasMore) {
-                    item(key = "load_more") {
-                        OutlinedButton(
-                            onClick = { viewModel.searchOfficial(state.searchQuery, append = true) },
-                            enabled = !state.searchLoading,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (state.searchLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text("正在加载更多…")
-                            } else {
-                                Text("加载更多（已显示 ${state.searchResults.size}/${state.searchTotal}）")
+                    if (state.isSearchMode && state.searchHasMore) {
+                        item(key = "load_more") {
+                            HyperSecondaryButton(
+                                onClick = { viewModel.searchOfficial(state.searchQuery, append = true) },
+                                enabled = !state.searchLoading,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                if (state.searchLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("正在加载更多…")
+                                } else {
+                                    Text("加载更多（已显示 ${state.searchResults.size}/${state.searchTotal}）")
+                                }
                             }
                         }
                     }

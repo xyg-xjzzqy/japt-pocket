@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.logistics
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,8 +23,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -294,7 +296,7 @@ fun LogisticsScreen(
             onDismissRequest = { noteOrderTarget = null },
             title = { Text("给维修师傅留言") },
             text = {
-                OutlinedTextField(
+                HyperTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
                     placeholder = { Text("补充宿舍位置、方便上门时间等") },
@@ -363,7 +365,13 @@ private fun RepairOrdersTab(
         item(key = "repair_hero") {
             BentoCard(
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                // 半透明容器会让底部阴影透出，视觉上像一圈很粗的描边；先混合成不透明底色并去掉阴影。
+                containerColor = lerp(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    MaterialTheme.colorScheme.primaryContainer,
+                    0.55f,
+                ),
+                elevation = 0.dp,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -493,10 +501,10 @@ private fun RepairOrderCard(
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (order.canCancel) {
-                    OutlinedButton(onClick = onNote, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    HyperSecondaryButton(onClick = onNote, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                         Text("工单留言", style = MaterialTheme.typography.labelMedium)
                     }
-                    OutlinedButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    HyperSecondaryButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                         Text("撤销工单", style = MaterialTheme.typography.labelMedium)
                     }
                 }
@@ -767,7 +775,7 @@ private fun SecondHandTab(
                         if (item.degree.isNotBlank()) {
                             Spacer(Modifier.width(6.dp))
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(AppRadii.Pill),
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                             ) {
                                 Text(

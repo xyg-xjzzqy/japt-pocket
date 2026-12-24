@@ -1,15 +1,19 @@
 package com.japt.pocket.v2.feature.schedule
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.opaqueCardColor
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,6 +39,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,7 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -75,6 +80,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -90,6 +97,7 @@ import com.japt.pocket.v2.core.designsystem.LivePulseDot
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
@@ -106,10 +114,10 @@ import com.japt.pocket.v2.domain.schedule.NextCourseResolver
 import com.japt.pocket.v2.domain.schedule.SessionExpander
 import com.japt.pocket.v2.domain.schedule.TimeTable
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
+import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
-import java.time.LocalDate
 import java.time.LocalTime
 
 private val WEEKDAY_LABELS = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -133,6 +141,7 @@ fun ScheduleScreen(
     var showCreateSheet by remember { mutableStateOf(false) }
     var showWeekPicker by remember { mutableStateOf(false) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val reduceMotion = rememberReduceMotion()
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -177,7 +186,7 @@ fun ScheduleScreen(
                     modifier = Modifier
                         .weight(1f)
                         .hyperSpringPress(weekBtnInteraction, pressedScale = 0.97f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(AppRadii.Nested))
                         .clickable(
                             interactionSource = weekBtnInteraction,
                             indication = null,
@@ -204,11 +213,21 @@ fun ScheduleScreen(
                         )
                         AnimatedVisibility(
                             visible = state.selectedWeek != state.currentWeek,
-                            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f),
-                            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.88f),
+                            enter = fadeIn(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+                            ) + scaleIn(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+                                initialScale = 0.88f,
+                            ),
+                            exit = fadeOut(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                            ) + scaleOut(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                                targetScale = 0.88f,
+                            ),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(AppRadii.Pill),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                 contentColor = MaterialTheme.colorScheme.primary,
                                 onClick = {
@@ -272,9 +291,9 @@ fun ScheduleScreen(
             }
 
             // 次级轻控栏：左侧周日期范围提示 + 右侧澎湃悬浮药丸视图切换器
-            val weekSpanLabel = remember(state.semester, state.selectedWeek, state.prefs.viewMode) {
+            val weekSpanLabel = remember(state.semester, state.selectedWeek, state.prefs.viewMode, nowTick / 60_000L) {
                 if (state.prefs.viewMode == ScheduleViewMode.TODAY) {
-                    val t = LocalDate.now()
+                    val t = CampusTime.todayAt(nowTick)
                     "${t.monthValue}月${t.dayOfMonth}日 · 今日日程"
                 } else {
                     val sem = state.semester
@@ -366,11 +385,18 @@ fun ScheduleScreen(
                         initialPage = (state.selectedWeek - 1).coerceIn(0, totalWeeks - 1),
                         pageCount = { totalWeeks },
                     )
-                    // 双向同步：点按钮或选周次时平滑滚动 Pager；手指滑动 Pager 时同步 selectedWeek
-                    LaunchedEffect(state.selectedWeek, totalWeeks) {
+                    // 双向同步：点按钮或选周次时让 Pager 按统一落位曲线切周；手指滑动 Pager 时同步 selectedWeek
+                    LaunchedEffect(state.selectedWeek, totalWeeks, reduceMotion) {
                         val target = (state.selectedWeek - 1).coerceIn(0, totalWeeks - 1)
                         if (pagerState.currentPage != target) {
-                            pagerState.animateScrollToPage(target)
+                            if (reduceMotion) {
+                                pagerState.scrollToPage(target)
+                            } else {
+                                pagerState.animateScrollToPage(
+                                    target,
+                                    animationSpec = AppMotion.settleSpec(),
+                                )
+                            }
                         }
                     }
                     LaunchedEffect(pagerState) {
@@ -502,42 +528,69 @@ private fun HyperViewModePill(
     selected: ScheduleViewMode,
     onSelect: (ScheduleViewMode) -> Unit,
 ) {
+    val modes = ScheduleViewMode.entries
+    val selectedIndex = modes.indexOf(selected).coerceAtLeast(0)
+    val reduceMotion = rememberReduceMotion()
+    val segmentWidth = 56.dp
+    val segmentHeight = 30.dp
+    val indicatorOffset by animateDpAsState(
+        targetValue = segmentWidth * selectedIndex.toFloat(),
+        animationSpec = if (reduceMotion) snap() else AppMotion.settleSpec(),
+        label = "view_pill_indicator",
+    )
+    val pillShape = RoundedCornerShape(AppRadii.Pill)
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = pillShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
     ) {
-        Row(
-            modifier = Modifier.padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // 三段共用固定尺寸的轨道和单个滑块：选中态只移动/变色，
+        // 不会因字重变化或各段 Surface 的最小交互尺寸而让胶囊跳动、被撑高。
+        Box(
+            modifier = Modifier
+                .padding(3.dp)
+                .height(segmentHeight),
         ) {
-            ScheduleViewMode.entries.forEach { mode ->
-                val active = selected == mode
-                val bg by animateColorAsState(
-                    targetValue = if (active) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "view_pill_bg",
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = tween(180),
-                    label = "view_pill_fg",
-                )
-                val interactionSource = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = { if (!active) onSelect(mode) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = bg,
-                    contentColor = fg,
-                    interactionSource = interactionSource,
-                    modifier = Modifier.hyperSpringPress(interactionSource, pressedScale = 0.95f),
-                ) {
-                    Text(
-                        text = mode.labelZh,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segmentWidth)
+                    .height(segmentHeight)
+                    .clip(pillShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                modes.forEach { mode ->
+                    val active = selected == mode
+                    val fg by animateColorAsState(
+                        targetValue = if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
+                        label = "view_pill_fg",
                     )
+                    Box(
+                        modifier = Modifier
+                            .width(segmentWidth)
+                            .height(segmentHeight)
+                            .clip(pillShape)
+                            .selectable(
+                                selected = active,
+                                onClick = { if (!active) onSelect(mode) },
+                                role = Role.Tab,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.labelZh,
+                            color = fg,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
@@ -561,8 +614,8 @@ private fun WeekGridView(
     val rows = remember(sessions, tt) { GridLayout.rowCount(sessions, tt?.maxIndex ?: 10) }
     val visibleDays = state.prefs.visibleDays
     val dates = remember(sem, state.selectedWeek) { WeekCalculator.datesOfWeek(sem, state.selectedWeek) }
-    val today = remember(nowTick) { LocalDate.now() }
-    val nowTime = remember(nowTick) { LocalTime.now() }
+    val today = remember(nowTick) { CampusTime.todayAt(nowTick) }
+    val nowTime = remember(nowTick) { CampusTime.localTimeAt(nowTick) }
     val rowHeight = state.prefs.cellHeightDp.dp
     val timeAxisWidth = 38.dp
     val todayColIdx = remember(dates, visibleDays, today) {
@@ -581,6 +634,7 @@ private fun WeekGridView(
     ) {
         // 澎湃日历白底大圆角课表画布卡片
         Surface(
+            shadowElevation = AppElevation.Card,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -706,7 +760,7 @@ private fun WeekGridView(
                                     .offset(x = colWidth * todayColIdx)
                                     .width(colWidth)
                                     .height(rowHeight * rows)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(AppRadii.Control))
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.08f else 0.04f)),
                             )
                         }
@@ -738,6 +792,7 @@ private fun WeekGridView(
                             val fillAlpha = (if (isDark) 0.26f else 0.18f) *
                                 state.prefs.blockAlpha.coerceIn(0.45f, 1.0f)
                             val bgColor = accent.copy(alpha = fillAlpha)
+                                .opaqueCardColor(MaterialTheme.colorScheme.surface)
                             val titleColor = if (isDark) {
                                 lerp(accent, Color.White, 0.72f)
                             } else {
@@ -752,16 +807,6 @@ private fun WeekGridView(
                             val isLive = state.prefs.liveOutlineEnabled &&
                                 block.session.date == today &&
                                 NextCourseResolver.isOngoing(block.session, nowTime)
-                            val isDashed = !isLive && state.prefs.blockBorder == BlockBorder.DASHED
-                            val border = when {
-                                isLive -> BorderStroke(1.5.dp, accent)
-                                state.prefs.blockBorder == BlockBorder.SOLID ->
-                                    BorderStroke(1.dp, accent.copy(alpha = 0.48f))
-                                state.prefs.blockBorder == BlockBorder.NONE ->
-                                    BorderStroke(0.75.dp, accent.copy(alpha = if (isDark) 0.38f else 0.24f))
-                                else -> null
-                            }
-                            val dashColor = accent.copy(alpha = 0.48f)
                             val cornerDp = state.prefs.gridRoundness.coerceAtLeast(8).dp
                             val blockInteraction = remember { MutableInteractionSource() }
 
@@ -771,29 +816,12 @@ private fun WeekGridView(
                                     .width(subWidth)
                                     .height(h)
                                     .padding(spacing / 2)
-                                    .hyperSpringPress(blockInteraction, pressedScale = 0.96f)
-                                    .then(
-                                        if (isDashed) {
-                                            Modifier.drawWithContent {
-                                                drawContent()
-                                                val r = cornerDp.toPx()
-                                                drawRoundRect(
-                                                    color = dashColor,
-                                                    cornerRadius = CornerRadius(r, r),
-                                                    style = Stroke(
-                                                        width = 1.dp.toPx(),
-                                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
-                                                    ),
-                                                )
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
+                                    .hyperSpringPress(blockInteraction, pressedScale = 0.96f),
                                 shape = RoundedCornerShape(cornerDp),
                                 color = bgColor,
                                 contentColor = titleColor,
-                                border = border,
+                                tonalElevation = 0.dp,
+                                shadowElevation = if (isLive) AppElevation.ControlFocused else AppElevation.Card,
                                 interactionSource = blockInteraction,
                                 onClick = { onClickCourse(block.session.course) },
                             ) {
@@ -886,7 +914,8 @@ private fun WeekGridView(
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        // 悬浮底栏会盖在页面之上，给末尾多留一段可滚动空间，最后一行课程才能完整露出。
+        Spacer(Modifier.height(24.dp + LocalBottomBarOverlayPadding.current))
     }
 }
 
@@ -897,8 +926,8 @@ private fun TodayTimelineView(
     onClickCourse: (Course) -> Unit,
 ) {
     val sem = state.semester ?: return
-    val today = remember(nowTick) { LocalDate.now() }
-    val now = remember(nowTick) { LocalTime.now() }
+    val today = remember(nowTick) { CampusTime.todayAt(nowTick) }
+    val now = remember(nowTick) { CampusTime.localTimeAt(nowTick) }
     val sessions = remember(state.courses, sem, state.activeTimeTable, today) {
         SessionExpander.sessionsOn(state.courses, sem, today, state.activeTimeTable)
     }
@@ -916,7 +945,12 @@ private fun TodayTimelineView(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = 16.dp + LocalBottomBarOverlayPadding.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         agenda.ongoing?.let { live ->
@@ -961,7 +995,7 @@ private fun SessionCard(
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = if (highlight) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else null,
+        elevation = if (highlight) AppElevation.ControlFocused else AppElevation.Card,
         onClick = onClick,
     ) {
         Row(
@@ -972,7 +1006,7 @@ private fun SessionCard(
                 modifier = Modifier
                     .width(4.dp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(AppRadii.Pill))
                     .background(accent),
             )
             Spacer(Modifier.width(12.dp))
@@ -1010,7 +1044,7 @@ private fun SessionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
-                    .clip(RoundedCornerShape(999.dp)),
+                    .clip(RoundedCornerShape(AppRadii.Pill)),
                 color = accent,
                 strokeCap = StrokeCap.Round,
                 trackColor = accent.copy(alpha = 0.18f),
@@ -1042,7 +1076,12 @@ private fun GroupedListView(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = 16.dp + LocalBottomBarOverlayPadding.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         byDay.forEach { (day, list) ->
@@ -1091,7 +1130,7 @@ private fun WeekPickerBottomSheet(
                         val isCurrent = w == currentWeek
                         Surface(
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(AppRadii.Nested),
                             color = when {
                                 isSelected -> MaterialTheme.colorScheme.primary
                                 isCurrent -> MaterialTheme.colorScheme.primaryContainer
@@ -1252,7 +1291,7 @@ private fun CourseDetailBottomSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("编辑课程")
                 }
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                HyperSecondaryButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
                     Text("关闭")
                 }
             }

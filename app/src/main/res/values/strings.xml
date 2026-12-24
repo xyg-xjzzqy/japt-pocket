@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">吉职口袋 2.0</string>
+    <string name="app_name">吉通</string>
+    <string name="widget_schedule_description">下一节课的时间、教室与校园蓝色渐变卡片</string>
+    <string name="widget_parcel_description">待取快递数量、驿站与取件码速览</string>
 </resources>

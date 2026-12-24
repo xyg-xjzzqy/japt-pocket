@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.qiekj
 
+import com.japt.pocket.v2.core.usage.ActiveRunObservation
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -54,6 +55,7 @@ enum class QiekjStopStatus {
 object QiekjOperationLogic {
     val PAY_SUCCESS_CODES = setOf(0, 200)
     val UNIFIED_PAY_TYPE = "2"
+    const val ACTIVE_AFTERPAY_BLOCK_MESSAGE = "已有后付设备正在运行中，请先结束当前设备后再启动"
 
     /** 0 待支付；1 已支付；2 已完成。 */
     val PAID_ORDER_STATUSES = setOf(1, 2)
@@ -126,6 +128,30 @@ object QiekjOperationLogic {
         val successFlag = (obj["success"] as? JsonPrimitive)?.booleanOrNull
         return code in PAY_SUCCESS_CODES && successFlag != false
     }
+
+    /**
+     * 自动检测只读判定：仅用于饮水机/淋浴。必须收到明确成功信封、data 对象和可解析 workStatus。
+     * 2 表示仍在工作；其余明确整数状态表示已停止。缺任一证据均返回 UNKNOWN，不猜测。
+     */
+    fun classifyWaterOrShowerObservation(
+        category: QiekjCategory,
+        envelope: JsonObject?,
+    ): ActiveRunObservation {
+        if (category != QiekjCategory.WATER && category != QiekjCategory.SHOWER) {
+            return ActiveRunObservation.UNKNOWN
+        }
+        if (!isActionAccepted(envelope)) return ActiveRunObservation.UNKNOWN
+        val data = envelope?.get("data") as? JsonObject ?: return ActiveRunObservation.UNKNOWN
+        val status = parseLenientInt(data["workStatus"]) ?: return ActiveRunObservation.UNKNOWN
+        return if (status == 2) ActiveRunObservation.RUNNING else ActiveRunObservation.STOPPED
+    }
+
+    /**
+     * 后付解锁共用一份活跃会话：已有 activeRun 时，包括当前运行设备在内的后付设备都不得再次启动。
+     * 预付设备走独立的创建订单/支付流程，不受后付会话占用影响。
+     */
+    fun blocksAfterpayStart(activeRun: QiekjActiveRun?, device: QiekjDevice): Boolean =
+        activeRun != null && !device.category.isPrepay
 
     /**
      * 同一订单只走一个统一通道：prePay 明确成功后才允许调用一次确认支付。

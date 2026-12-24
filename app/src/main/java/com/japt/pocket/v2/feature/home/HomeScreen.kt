@@ -1,10 +1,9 @@
 package com.japt.pocket.v2.feature.home
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,7 +69,9 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
@@ -74,6 +80,7 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
@@ -82,15 +89,31 @@ import com.japt.pocket.v2.data.portal.PortalWeather
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.CourseSession
 import com.japt.pocket.v2.domain.schedule.NextCourseResolver
-import com.japt.pocket.v2.feature.navigation.AppDestination
+import com.japt.pocket.v2.core.navigation.AppDestination
+import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
+import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import java.time.Duration
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+
+/**
+ * 先消费错误再挂起展示：即使 snackbar 尚未消失时离开页面导致收集被取消，
+ * 已展示过的错误也不会留在 UiState 中于下次进入时重播。
+ */
+internal suspend fun Flow<String?>.consumeAndShowGlobalErrors(
+    consume: () -> Unit,
+    show: suspend (String) -> Unit,
+) {
+    filterNotNull().collect { error ->
+        consume()
+        show(error)
+    }
+}
 
 @Composable
 fun HomeScreen(
@@ -106,7 +129,9 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
     var inspectingWeather by remember { mutableStateOf<PortalWeather?>(null) }
-    val todayKey = remember(state.clockTickMillis / 60_000L) { LocalDate.now().toString() }
+    val todayKey = remember(state.clockTickMillis / 60_000L) {
+        CampusTime.todayAt(state.clockTickMillis).toString()
+    }
     val showClassFocusCard = HomeCourseEmptyCardPolicy.shouldShowCard(
         focus = state.courseFocus,
         prefsLoaded = state.courseEmptyCardPrefsLoaded,
@@ -124,16 +149,35 @@ fun HomeScreen(
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
     }
-    LaunchedEffect(state.globalError) {
-        val err = state.globalError ?: return@LaunchedEffect
-        snackbar.showSnackbar(err)
-        viewModel.consumeGlobalError()
+    LaunchedEffect(viewModel) {
+        // 以稳定 key 持续观察错误，避免 consume 把 globalError 置空时取消仍在展示中的 snackbar。
+        snapshotFlow { state.globalError }.consumeAndShowGlobalErrors(
+            consume = viewModel::consumeGlobalError,
+            show = { snackbar.showSnackbar(it) },
+        )
+    }
+    BackHandler(enabled = state.editingHomeLayout) {
+        viewModel.finishHomeLayoutEditing()
+    }
+    // 编辑态只是首页内的临时模式；切到其他底部页签时自动结束，回来看到的是真实首页而非残留编辑器。
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.finishHomeLayoutEditing() }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        if (state.editingHomeLayout) {
+            HomeLayoutEditorScreen(
+                layout = state.homeLayout,
+                onMove = viewModel::moveHomeSection,
+                onToggleVisibility = viewModel::toggleHomeSectionVisibility,
+                onReset = viewModel::resetHomeLayout,
+                onDone = viewModel::finishHomeLayoutEditing,
+                modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
+            )
+        } else {
         HyperPullToRefreshBox(
             onRefreshJob = {
                 viewModel.syncClock()
@@ -154,7 +198,7 @@ fun HomeScreen(
                     start = AppSpacing.ScreenHorizontal,
                     end = AppSpacing.ScreenHorizontal,
                     top = AppSpacing.PageTop,
-                    bottom = AppSpacing.PageBottom,
+                    bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
             ) {
@@ -167,147 +211,184 @@ fun HomeScreen(
                     )
                 }
 
-                // 2. KernelSU 风格顶部 Hero 状态大卡片：集中展示账号健康度、学籍身份与三端连接状态
-                if (state.authReady) {
-                    item(key = "hero_status") {
-                        CampusHeroStatusCard(
-                            state = state,
-                            onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
-                            onOpenLogin = onOpenLogin,
-                            onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
-                        )
-                    }
-                }
-
-                // 3. 四个高频快捷入口紧随 Hero 状态卡，进入首页即可直接触达
-                item(key = "quick_row") {
-                    MinimalQuickRow(
-                        onSelect = { dest ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenDestination(dest)
-                        },
-                    )
-                }
-
-                // 4. 清爽白底左强调条课程焦点卡（无当前/下一节课的空状态可左右滑动隐藏）
-                if (showClassFocusCard) {
-                    item(key = "class_focus") {
-                        LiveClassHeroCard(
-                            focus = state.courseFocus,
-                            zfConnected = state.zfConnected,
-                            emptyCardDismissedForToday = state.courseEmptyCardDismissedDate == todayKey,
-                            onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
-                            onOpenSchedule = onOpenSchedule,
-                            onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
-                            onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
-                        )
-                    }
-                }
-
-                // 5. 临近考试 / DDL 提醒条（有倒计时时自动置顶提醒）
-                state.nextCountdown?.let { nextCd ->
-                    item(key = "countdown_strip") {
-                        CountdownHighlightStrip(
-                            countdown = nextCd,
-                            totalUpcoming = state.upcomingCountdownsCount,
-                            onClick = { onOpenDestination(AppDestination.Countdown) },
-                        )
-                    }
-                }
-
-                // 6. 校园概览三栏统计卡片（带卡片标题栏与每项顶部图标标签）
-                item(key = "metrics_strip") {
-                    CampusMetricsStrip(
-                        balance = state.effectiveCardBalance,
-                        isWanxiaoBalance = state.wanxiaoCard != null,
-                        borrowed = state.overview.borrowedBooks,
-                        todayClassCount = state.courseFocus.totalTodayCount,
-                        remainingClassCount = state.courseFocus.remainingCount,
-                        updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
-                        onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
-                        onOpenLibrary = { onOpenDestination(AppDestination.Library) },
-                        onOpenSchedule = onOpenSchedule,
-                    )
-                }
-
-                // 6.1 门户数据可能不是最新（部分/全部来源失败，展示的是上次已确认的数据）
-                if (
-                    state.overviewStale &&
-                    !state.requiresCasLogin &&
-                    (state.overview.hasAnyData || state.overviewFailures.isNotEmpty())
-                ) {
-                    item(key = "overview_stale_banner") {
+                val visibleSections = state.homeLayout.visibleOrder()
+                if (visibleSections.isEmpty()) {
+                    item(key = "layout_empty") {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            shape = RoundedCornerShape(AppRadii.Hero),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shadowElevation = AppElevation.Card,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = when {
-                                        !state.overview.hasAnyData -> "校园数据本次未能更新，暂时没有可展示的数据"
-                                        state.overviewPartial -> "部分校园数据本次未更新，已保留上次成功获取的内容"
-                                        else -> "校园数据本次未能更新，当前显示的是上次成功获取的内容"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = "首页卡片已全部收起",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                if (state.overviewFailures.isNotEmpty()) {
-                                    Text(
-                                        text = "未更新：${state.overviewFailures.joinToString("、")} · 下拉可重试",
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
-                                    )
+                                TextButton(onClick = viewModel::startHomeLayoutEditing) {
+                                    Text("重新编辑")
                                 }
                             }
                         }
                     }
                 }
 
-                // 6.5 宿舍剩余电量迷你条（仅在用户已绑定宿舍并有读数时低压展示，未绑定完全隐藏）
-                state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
-                    item(key = "electricity_strip") {
-                        DormElectricityHomeStrip(
-                            snapshot = elecSnap,
-                            onClick = { onOpenDestination(AppDestination.Electricity) },
-                        )
-                    }
-                }
+                // 自定义顺序：顶栏固定，其余区块按用户布局排列，隐藏/无数据时不占位。
+                visibleSections.forEach { section ->
+                    when (section) {
+                        HomeSection.HERO_STATUS -> if (state.authReady) {
+                            item(key = section.key) {
+                                HomeHeroWidgetStack(
+                                    state = state,
+                                    onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
+                                    onOpenLogin = onOpenLogin,
+                                    onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
+                                    onOpenSchedule = onOpenSchedule,
+                                )
+                            }
+                        }
 
-                // 7. 今日课程简洁时间轴（有课时才展示，避免无用空卡片）
-                if (state.courseFocus.todaySessions.isNotEmpty()) {
-                    item(key = "today_timeline") {
-                        TodayTimelineCard(
-                            sessions = state.courseFocus.todaySessions,
-                            clockTickMillis = state.clockTickMillis,
-                            onOpenSchedule = onOpenSchedule,
-                        )
-                    }
-                }
+                        HomeSection.QUICK_ROW -> item(key = section.key) {
+                            MinimalQuickRow(
+                                items = state.quickActions,
+                                onSelect = { dest ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenDestination(dest)
+                                },
+                                onReplace = viewModel::replaceQuickAction,
+                            )
+                        }
 
-                // 8. 最新校园动态（简洁细线列表）
-                val noticesList = state.overview.notices.orEmpty()
-                if (noticesList.isNotEmpty()) {
-                    item(key = "notices") {
-                        MinimalNoticesCard(
-                            notices = noticesList.take(4),
-                            onOpenNotice = { notice ->
-                                if (notice.url.startsWith("http://", true) || notice.url.startsWith("https://", true)) {
-                                    onOpenDestination(AppDestination.NoticeDetail(notice.url, notice.title))
-                                } else {
-                                    onOpenDestination(AppDestination.Notice())
+                        // 只有“下一节”已提升到顶部堆叠且当前没有正在上的课时，才隐藏旧卡；
+                        // 正在上课、未登录和空课表状态仍由下方 LiveClassHeroCard 完整承接。
+                        HomeSection.CLASS_FOCUS -> if (
+                            keepLegacyClassFocusCard(
+                                focus = state.courseFocus,
+                                authReady = state.authReady,
+                                showByPolicy = showClassFocusCard,
+                            )
+                        ) {
+                            item(key = section.key) {
+                                LiveClassHeroCard(
+                                    focus = state.courseFocus,
+                                    zfConnected = state.zfConnected,
+                                    emptyCardDismissedForToday = state.courseEmptyCardDismissedDate == todayKey,
+                                    onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
+                                    onOpenSchedule = onOpenSchedule,
+                                    onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
+                                    onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
+                                )
+                            }
+                        }
+
+                        HomeSection.COUNTDOWN_STRIP -> state.nextCountdown?.let { nextCd ->
+                            item(key = section.key) {
+                                CountdownHighlightStrip(
+                                    countdown = nextCd,
+                                    totalUpcoming = state.upcomingCountdownsCount,
+                                    onClick = { onOpenDestination(AppDestination.Countdown) },
+                                )
+                            }
+                        }
+
+                        HomeSection.METRICS_STRIP -> item(key = section.key) {
+                            CampusMetricsStrip(
+                                balance = state.effectiveCardBalance,
+                                isWanxiaoBalance = state.wanxiaoCard != null,
+                                borrowed = state.overview.borrowedBooks,
+                                todayClassCount = state.courseFocus.totalTodayCount,
+                                remainingClassCount = state.courseFocus.remainingCount,
+                                updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
+                                onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
+                                onOpenLibrary = { onOpenDestination(AppDestination.Library) },
+                                onOpenSchedule = onOpenSchedule,
+                            )
+                        }
+
+                        HomeSection.OVERVIEW_STALE_BANNER -> if (
+                            state.overviewStale &&
+                            !state.requiresCasLogin &&
+                            (state.overview.hasAnyData || state.overviewFailures.isNotEmpty())
+                        ) {
+                            item(key = section.key) {
+                                Surface(
+                                    shape = RoundedCornerShape(AppRadii.Container),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    shadowElevation = AppElevation.Card,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                !state.overview.hasAnyData -> "校园数据本次未能更新，暂时没有可展示的数据"
+                                                state.overviewPartial -> "部分校园数据本次未更新，已保留上次成功获取的内容"
+                                                else -> "校园数据本次未能更新，当前显示的是上次成功获取的内容"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (state.overviewFailures.isNotEmpty()) {
+                                            Text(
+                                                text = "未更新：${state.overviewFailures.joinToString("、")} · 下拉可重试",
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
+                                            )
+                                        }
+                                    }
                                 }
-                            },
-                            onOpenAll = { onOpenDestination(AppDestination.Notice()) },
-                        )
+                            }
+                        }
+
+                        HomeSection.ELECTRICITY_STRIP -> state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
+                            item(key = section.key) {
+                                DormElectricityHomeStrip(
+                                    snapshot = elecSnap,
+                                    onClick = { onOpenDestination(AppDestination.Electricity) },
+                                )
+                            }
+                        }
+
+                        HomeSection.TODAY_TIMELINE -> if (state.courseFocus.todaySessions.isNotEmpty()) {
+                            item(key = section.key) {
+                                TodayTimelineCard(
+                                    sessions = state.courseFocus.todaySessions,
+                                    clockTickMillis = state.clockTickMillis,
+                                    onOpenSchedule = onOpenSchedule,
+                                )
+                            }
+                        }
+
+                        HomeSection.NOTICES -> {
+                            val noticesList = state.overview.notices.orEmpty()
+                            if (noticesList.isNotEmpty()) {
+                                item(key = section.key) {
+                                    MinimalNoticesCard(
+                                        notices = noticesList.take(4),
+                                        onOpenNotice = { notice ->
+                                            if (notice.url.startsWith("http://", true) || notice.url.startsWith("https://", true)) {
+                                                onOpenDestination(AppDestination.NoticeDetail(notice.url, notice.title))
+                                            } else {
+                                                onOpenDestination(AppDestination.Notice())
+                                            }
+                                        },
+                                        onOpenAll = { onOpenDestination(AppDestination.Notice()) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
         }
     }
 
@@ -354,7 +435,9 @@ private fun MinimalTodayHeader(
     onOpenMessages: () -> Unit,
     onInspectWeather: (PortalWeather) -> Unit,
 ) {
-    val today = remember(state.clockTickMillis / 60_000L) { LocalDate.now() }
+    val today = remember(state.clockTickMillis / 60_000L) {
+        CampusTime.todayAt(state.clockTickMillis)
+    }
     val dateText = remember(today) {
         today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE))
     }
@@ -367,7 +450,7 @@ private fun MinimalTodayHeader(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = greetingOfNow(),
+                text = greetingOf(state.clockTickMillis),
                 fontSize = 27.sp,
                 lineHeight = 33.sp,
                 letterSpacing = (-0.4).sp,
@@ -394,7 +477,7 @@ private fun MinimalTodayHeader(
             val bellInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenMessages,
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(AppRadii.Pill),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 interactionSource = bellInteraction,
             ) {
@@ -433,7 +516,7 @@ private fun WeatherMiniPill(
     val temp = weather.temperature?.let { "${it.toInt()}°" } ?: weather.condition.take(2)
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(AppRadii.Pill),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
@@ -459,16 +542,17 @@ private fun WeatherMiniPill(
 
 /**
  * KernelSU 管理器 Miuix 风格顶部醒目状态 Hero 横幅：
- * 大圆角（20dp、无描边无阴影、留白充足），背景按本地时间在晴空白昼、橙粉晚霞与月夜星空之间
+ * 大圆角（20dp、无描边无阴影、留白充足），背景按本地时间在清爽晴空白昼与深蓝星夜之间
  * 平滑切换；状态图标、徽标与三端胶囊同步适配当前时段的前景对比度，登录过期等异常语义由
  * 警告图标与红色状态药丸保留。
  */
 @Composable
-private fun CampusHeroStatusCard(
+internal fun CampusHeroStatusCard(
     state: HomeUiState,
     onOpenAcademic: () -> Unit,
     onOpenLogin: (AuthKind) -> Unit,
     onOpenCampusCard: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val casOk = state.casConnected && !state.requiresCasLogin
     val zfOk = state.zfConnected
@@ -476,8 +560,8 @@ private fun CampusHeroStatusCard(
     val connectedCount = listOf(casOk, zfOk, cardOk).count { it }
     val coreHealthy = casOk && zfOk
 
-    // 与首页时钟同步，每分钟按新的本地时间重新解析；过渡区间颜色连续变化，不整点硬切。
-    val banner = remember(state.clockTickMillis / 60_000L) { HomeTimeTheme.now() }
+    // 与首页时钟同步，每分钟按新的校园时间重新解析；过渡区间颜色连续变化，不整点硬切。
+    val banner = remember(state.clockTickMillis / 60_000L) { HomeTimeTheme.at(state.clockTickMillis) }
     val palette = banner.palette
     val contentColor = palette.content
     val badgeBg = when {
@@ -544,26 +628,29 @@ private fun CampusHeroStatusCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-    Surface(
-        onClick = heroAction,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = Color.Transparent,
-        contentColor = contentColor,
-        interactionSource = interaction,
-        modifier = Modifier
+        Surface(
+            onClick = heroAction,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = Color.Transparent,
+            contentColor = contentColor,
+            tonalElevation = 0.dp,
+            shadowElevation = AppElevation.Card,
+            interactionSource = interaction,
+        modifier = modifier
             .fillMaxWidth()
             .hyperSpringPress(interaction),
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxSize()) {
             HomeTimeBannerBackground(
                 visual = banner,
                 modifier = Modifier.matchParentSize(),
             )
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .heightIn(min = HomeHeroCardMinHeight)
                     .padding(AppSpacing.HeroPadding),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -677,11 +764,16 @@ private fun HeroServiceChip(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(AppRadii.Control),
         color = palette.glass,
         contentColor = if (connected) palette.content else palette.content.copy(alpha = 0.74f),
-        border = BorderStroke(1.dp, palette.glassBorder),
-        modifier = modifier,
+        tonalElevation = 0.dp,
+        // 这三个胶囊本身是半透明玻璃色；再叠投影会在胶囊下方透出一块暗色矩形。
+        // 它们位于大卡片内部，靠玻璃底色和状态圆点表达层级即可，不再单独投影。
+        shadowElevation = 0.dp,
+        modifier = modifier.semantics {
+            stateDescription = if (connected) "已连接" else "未连接"
+        },
     ) {
         Row(
             modifier = Modifier
@@ -730,7 +822,7 @@ private fun LiveClassHeroCard(
             tick++
         }
     }
-    val now = remember(tick) { LocalTime.now() }
+    val now = remember(tick) { CampusTime.localTime() }
     val agenda = remember(focus.todaySessions, now) {
         NextCourseResolver.agendaOfDay(focus.todaySessions, now)
     }
@@ -778,10 +870,11 @@ private fun LiveClassHeroCard(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = AppElevation.Card,
             modifier = Modifier
                 .fillMaxWidth()
                 .hyperSpringPress(heroInteraction)
-                .clip(MaterialTheme.shapes.large)
                 .clickable(interactionSource = heroInteraction, indication = null, onClick = onOpenSchedule),
         ) {
             Row(
@@ -795,7 +888,7 @@ private fun LiveClassHeroCard(
                     modifier = Modifier
                         .width(4.dp)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(AppRadii.Pill))
                         .background(MaterialTheme.colorScheme.primary),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -860,7 +953,7 @@ private fun LiveClassHeroCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
-                                .clip(RoundedCornerShape(999.dp)),
+                                .clip(RoundedCornerShape(AppRadii.Pill)),
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             strokeCap = StrokeCap.Round,
@@ -895,6 +988,7 @@ private fun DismissibleEmptyCourseCard(
     val maxTravelPx = with(density) { 420.dp.toPx() }
     val dragOffset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val reduceMotion = rememberReduceMotion()
     var dismissedLocally by remember { mutableStateOf(false) }
     if (dismissedLocally) return
 
@@ -927,14 +1021,14 @@ private fun DismissibleEmptyCourseCard(
                 if (target != 0f) {
                     dragOffset.animateTo(
                         targetValue = target,
-                        animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
+                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
                     )
                     dismissedLocally = true
                     onDismiss()
                 } else {
                     dragOffset.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 520f),
+                        animationSpec = if (reduceMotion) snap() else AppMotion.settleSpec(),
                     )
                 }
             },
@@ -943,11 +1037,11 @@ private fun DismissibleEmptyCourseCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = AppElevation.Card,
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
             .hyperSpringPress(emptyInteraction)
-            .clip(MaterialTheme.shapes.large)
             .clickable(
                 interactionSource = emptyInteraction,
                 indication = null,
@@ -994,11 +1088,11 @@ private fun DismissibleEmptyCourseCard(
             }
             Spacer(Modifier.width(12.dp))
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AppRadii.Control),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(AppRadii.Control))
                     .clickable(onClick = if (focus.hasAnyCourseInSemester) onOpenFreeRoom else onOpenLogin),
             ) {
                 Text(
@@ -1024,10 +1118,10 @@ private fun CountdownHighlightStrip(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = AppElevation.Card,
         modifier = Modifier
             .fillMaxWidth()
             .hyperSpringPress(cdInteraction)
-            .clip(MaterialTheme.shapes.large)
             .clickable(interactionSource = cdInteraction, indication = null, onClick = onClick),
     ) {
         Row(
@@ -1064,7 +1158,7 @@ private fun CountdownHighlightStrip(
                 )
             }
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(AppRadii.Badge),
                 color = if (urgent) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
                 contentColor = if (urgent) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
@@ -1101,6 +1195,7 @@ private fun CampusMetricsStrip(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
@@ -1181,7 +1276,7 @@ private fun MetricColumn(
     val compactMetricLabel = LocalDensity.current.fontScale >= 1.4f
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(AppRadii.Badge))
             .clickable(interactionSource = colInteraction, indication = null, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1220,94 +1315,17 @@ private fun MetricColumn(
     }
 }
 
-private data class QuickShortcut(
-    val label: String,
-    val icon: MorphGlyph,
-    val destination: AppDestination,
-)
-
-@Composable
-private fun MinimalQuickRow(
-    onSelect: (AppDestination) -> Unit,
-) {
-    val items = remember {
-        listOf(
-            QuickShortcut("空教室", AppIcons.MeetingRoom, AppDestination.FreeRoom),
-            QuickShortcut("查成绩", AppIcons.Grade, AppDestination.Grades),
-            QuickShortcut("请假", AppIcons.EventNote, AppDestination.Leave(0)),
-            QuickShortcut("倒计时", AppIcons.Timer, AppDestination.Countdown),
-        )
-    }
-    val columns = if (LocalDensity.current.fontScale >= 1.5f) 2 else 4
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items.chunked(columns).forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                rowItems.forEach { item -> QuickShortcutTile(item, onSelect, Modifier.weight(1f)) }
-                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickShortcutTile(
-    item: QuickShortcut,
-    onSelect: (AppDestination) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tileInteraction = remember { MutableInteractionSource() }
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .hyperSpringPress(tileInteraction)
-            .clip(MaterialTheme.shapes.large)
-            .clickable(interactionSource = tileInteraction, indication = null) { onSelect(item.destination) },
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                MorphIcon(
-                    icon = item.icon,
-                    contentDescription = item.label,
-                    tint = MaterialTheme.colorScheme.primary,
-                    size = 21.dp,
-                    interactionSource = tileInteraction,
-                )
-            }
-            Text(
-                text = item.label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
 @Composable
 private fun TodayTimelineCard(
     sessions: List<CourseSession>,
     clockTickMillis: Long,
     onOpenSchedule: () -> Unit,
 ) {
-    val now = remember(clockTickMillis / 60_000L) { LocalTime.now() }
+    val now = remember(clockTickMillis / 60_000L) { CampusTime.localTimeAt(clockTickMillis) }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -1341,7 +1359,7 @@ private fun TodayTimelineCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(AppRadii.Badge))
                         .clickable(onClick = onOpenSchedule)
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1424,6 +1442,7 @@ private fun DormElectricityHomeStrip(
         shape = MaterialTheme.shapes.large,
         color = if (low) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = if (low) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+        shadowElevation = AppElevation.Card,
         interactionSource = interactionSource,
         modifier = Modifier
             .fillMaxWidth()
@@ -1435,7 +1454,7 @@ private fun DormElectricityHomeStrip(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(AppRadii.Badge),
                 color = if (low) MaterialTheme.colorScheme.error.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 modifier = Modifier.size(34.dp),
             ) {
@@ -1493,6 +1512,7 @@ private fun MinimalNoticesCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -1523,7 +1543,7 @@ private fun MinimalNoticesCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(AppRadii.Fine))
                         .clickable { onOpenNotice(notice) }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1575,7 +1595,7 @@ private fun CourseSession.timeRangeText(): String {
     return listOf(s, e).filter { it.isNotBlank() }.joinToString("-")
 }
 
-private fun greetingOfNow(): String = when (LocalTime.now().hour) {
+private fun greetingOf(epochMillis: Long): String = when (CampusTime.localTimeAt(epochMillis).hour) {
     in 5..10 -> "早安"
     in 11..13 -> "午安"
     in 14..17 -> "下午好"
@@ -1587,6 +1607,6 @@ private fun weatherIconFor(condition: String): MorphGlyph = when {
     condition.contains("雷") -> AppIcons.Thunderstorm
     condition.contains("雪") -> AppIcons.AcUnit
     condition.contains("雨") -> AppIcons.WaterDrop
-    condition.contains("晴") -> if (LocalTime.now().hour in 6..18) AppIcons.WbSunny else AppIcons.NightsStay
+    condition.contains("晴") -> AppIcons.Wind
     else -> AppIcons.Cloud
 }

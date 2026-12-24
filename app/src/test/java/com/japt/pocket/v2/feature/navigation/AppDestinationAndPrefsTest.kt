@@ -5,12 +5,14 @@ import com.japt.pocket.v2.data.notice.NOTICE_CHANNEL_ALL
 import com.japt.pocket.v2.data.prefs.BlockBorder
 import com.japt.pocket.v2.data.prefs.CourseColorMode
 import com.japt.pocket.v2.data.prefs.CourseTextMode
-import com.japt.pocket.v2.data.prefs.DarkMode
+import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.prefs.GridDensity
-import com.japt.pocket.v2.data.prefs.LabeledEnum
+import com.japt.pocket.v2.core.designsystem.LabeledEnum
+import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.ScheduleViewMode
 import com.japt.pocket.v2.data.prefs.StartTabPref
-import com.japt.pocket.v2.data.prefs.ThemePreset
+import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.domain.auth.AuthKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -20,8 +22,8 @@ class AppDestinationAndPrefsTest {
 
     @Test
     fun loginDestinationRoutesMatchAuthKind() {
-        assertEquals(AppDestination.CasLogin, AppDestination.loginFor(AuthKind.CAS))
-        assertEquals(AppDestination.ZfLogin, AppDestination.loginFor(AuthKind.ZF))
+        assertEquals(AppDestination.CasLogin, loginDestinationFor(AuthKind.CAS))
+        assertEquals(AppDestination.ZfLogin, loginDestinationFor(AuthKind.ZF))
     }
 
     @Test
@@ -44,6 +46,7 @@ class AppDestinationAndPrefsTest {
             CourseTextMode.entries,
             CourseColorMode.entries,
             BlockBorder.entries,
+            NavBarStyle.entries,
         )
         groups.flatten().forEach { item ->
             assertTrue("Label blank for $item", item.labelZh.isNotBlank())

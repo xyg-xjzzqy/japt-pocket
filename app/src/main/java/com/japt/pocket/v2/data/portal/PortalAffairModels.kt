@@ -5,11 +5,18 @@ import com.japt.pocket.v2.core.json.JsonTree
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.data.bpm.BpmClient
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -192,11 +199,56 @@ class PortalAffairRepository @Inject constructor(
     private val portalClient: PortalClient,
     private val bpmClient: BpmClient,
     private val cacheStore: EncryptedCacheStore,
+    private val auth: AuthSessionController,
 ) {
+    // 事务缓存没有额外的账号字段，且 EncryptedCacheStore.put 会切到 IO 调度器挂起。
+    // 串行化提交，并在落盘前后都核对发起请求时的 CAS 账号代次；若写盘途中换号，
+    // 只回滚本次仍未被覆盖的写入，绝不误删新账号随后落盘的数据。
+    private val commitMutex = Mutex()
+    private var lastCommitAtMillis = 0L
+
+    private fun sameEpoch(epoch: Long): Boolean =
+        PortalOverviewPolicy.isSameAccountEpoch(epoch, auth.currentCasAccountEpoch())
+
+    private fun ensureSameEpoch(epoch: Long) {
+        if (!sameEpoch(epoch)) portalAccountChanged()
+    }
+
     fun observe(tab: AffairTab): Flow<CachedSnapshot<PortalAffairSnapshot>?> =
         cacheStore.observe(cacheKey(tab), PortalAffairSnapshot.serializer())
 
+    /**
+     * 仅当前账号代次仍有效时写事务缓存。put 返回后若代次已变化，在提交互斥锁内回滚本次写入，
+     * 然后按旧请求取消处理。新账号的写入只能等本临界区退出后开始，因此不会被旧回滚误删。
+     */
+    private suspend fun commitSnapshot(tab: AffairTab, epoch: Long, items: List<PortalAffairItem>) {
+        commitMutex.withLock {
+            withContext(NonCancellable) {
+                ensureSameEpoch(epoch)
+                val key = cacheKey(tab)
+                val snapshot = PortalAffairSnapshot(items)
+                // 同毫秒内的两次写入也必须有不同时间戳，回滚时才能准确识别“本次写入”。
+                val writtenAt = maxOf(System.currentTimeMillis(), lastCommitAtMillis + 1L)
+                lastCommitAtMillis = writtenAt
+                cacheStore.put(key, AuthKind.CAS, snapshot, PortalAffairSnapshot.serializer(), writtenAt)
+                if (!sameEpoch(epoch)) {
+                    val current = runCatching {
+                        cacheStore.get(key, PortalAffairSnapshot.serializer())
+                    }.getOrNull()
+                    if (current?.updatedAtMillis == writtenAt && current.value == snapshot) {
+                        runCatching { cacheStore.clearKey(key) }
+                    }
+                    portalAccountChanged()
+                }
+            }
+            // 调用方被取消（例如更新的同账号刷新）时不得把旧结果继续交给上层。
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
     suspend fun refresh(tab: AffairTab): List<PortalAffairItem> {
+        val epoch = auth.currentCasAccountEpoch()
+        ensureSameEpoch(epoch)
         val endpoints = when (tab) {
             AffairTab.APPLY -> listOf(
                 "api/uppcard/affairCenter/queryApplyItems",
@@ -220,11 +272,14 @@ class PortalAffairRepository @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: AppError.ReLoginRequired) {
+                    ensureSameEpoch(epoch)
                     throw e
                 } catch (e: Throwable) {
                     lastError = e
+                    ensureSameEpoch(epoch)
                     continue
                 }
+                ensureSameEpoch(epoch)
                 if (env.statusCode == PortalClient.RELOGIN_CODE) {
                     throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
                 }
@@ -238,7 +293,7 @@ class PortalAffairRepository @Inject constructor(
                 }
                 val parsed = PortalAffairParser.parseItemsStrict(env.data, tab)
                 if (parsed != null) {
-                    cacheStore.put(cacheKey(tab), AuthKind.CAS, PortalAffairSnapshot(parsed), PortalAffairSnapshot.serializer())
+                    commitSnapshot(tab, epoch, parsed)
                     return parsed
                 }
                 lastError = AppError.Parse("事务审批返回格式异常")
@@ -251,23 +306,29 @@ class PortalAffairRepository @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: AppError.ReLoginRequired) {
+            ensureSameEpoch(epoch)
             throw e
         } catch (e: Throwable) {
             lastError = lastError ?: e
+            ensureSameEpoch(epoch)
             null
         }
+        ensureSameEpoch(epoch)
         if (bpmData != null && !PortalAffairParser.isBusinessFailure(bpmData)) {
             val parsed = PortalAffairParser.parseItemsStrict(bpmData, tab)
             if (!parsed.isNullOrEmpty()) {
-                cacheStore.put(cacheKey(tab), AuthKind.CAS, PortalAffairSnapshot(parsed), PortalAffairSnapshot.serializer())
+                commitSnapshot(tab, epoch, parsed)
                 return parsed
             }
         }
         // 全部来源失败：保留旧缓存并向上抛错，不再写入空快照冒充“没有待办”。
+        ensureSameEpoch(epoch)
         throw lastError ?: AppError.Server(200, "事务审批服务暂时不可用，请稍后重试")
     }
 
     suspend fun fetchFlowRecord(item: PortalAffairItem): List<PortalFlowStep> {
+        val epoch = auth.currentCasAccountEpoch()
+        ensureSameEpoch(epoch)
         val id = item.orunId.ifBlank { item.id }
         if (id.isBlank()) throw AppError.Parse("审批记录标识缺失")
         val params = buildMap {
@@ -286,11 +347,14 @@ class PortalAffairRepository @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                ensureSameEpoch(epoch)
                 throw e
             } catch (e: Throwable) {
                 lastError = e
+                ensureSameEpoch(epoch)
                 continue
             }
+            ensureSameEpoch(epoch)
             if (env.statusCode == PortalClient.RELOGIN_CODE) {
                 throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
             }
@@ -303,7 +367,10 @@ class PortalAffairRepository @Inject constructor(
                 continue
             }
             val steps = PortalAffairParser.parseFlowRecordStrict(env.data)
-            if (steps != null) return steps
+            if (steps != null) {
+                ensureSameEpoch(epoch)
+                return steps
+            }
             lastError = AppError.Parse("审批进度返回格式异常")
         }
         val bpmHist = try {
@@ -311,15 +378,22 @@ class PortalAffairRepository @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: AppError.ReLoginRequired) {
+            ensureSameEpoch(epoch)
             throw e
         } catch (e: Throwable) {
             lastError = lastError ?: e
+            ensureSameEpoch(epoch)
             null
         }
+        ensureSameEpoch(epoch)
         if (bpmHist != null && !PortalAffairParser.isBusinessFailure(bpmHist)) {
             val strict = PortalAffairParser.parseFlowRecordStrict(bpmHist)
-            if (strict != null) return strict
+            if (strict != null) {
+                ensureSameEpoch(epoch)
+                return strict
+            }
         }
+        ensureSameEpoch(epoch)
         throw lastError ?: AppError.Server(200, "审批进度暂时无法获取，请稍后重试")
     }
 

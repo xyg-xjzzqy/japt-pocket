@@ -2,6 +2,8 @@ package com.japt.pocket.v2.data.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -9,16 +11,16 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.core.designsystem.LabeledEnum
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
+import com.japt.pocket.v2.core.designsystem.ThemePreset
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
-
-interface LabeledEnum {
-    val labelZh: String
-}
 
 enum class CourseTextMode(override val labelZh: String) : LabeledEnum {
     NAME("只显示课名"),
@@ -42,32 +44,30 @@ enum class BlockBorder(override val labelZh: String) : LabeledEnum {
     DASHED("虚线"),
 }
 
-enum class DarkMode(override val labelZh: String) : LabeledEnum {
-    SYSTEM("跟随系统"),
-    LIGHT("浅色"),
-    DARK("深色"),
-}
-
 enum class ScheduleViewMode(override val labelZh: String) : LabeledEnum {
     GRID("网格"),
     TODAY("今日"),
     LIST("列表"),
 }
 
-enum class ThemePreset(val seedArgb: Int?, override val labelZh: String) : LabeledEnum {
-    DYNAMIC(null, "跟随壁纸"),
-    BLUE(0xFF1A73E8.toInt(), "晴空蓝"),
-    TEAL(0xFF00838F.toInt(), "青瓷"),
-    GREEN(0xFF2E7D32.toInt(), "森绿"),
-    PURPLE(0xFF6750A4.toInt(), "鸢尾紫"),
-    AMBER(0xFFE8710A.toInt(), "暖杏橙"),
-    PINK(0xFFD81B60.toInt(), "山茶粉"),
-    GRAPHITE(0xFF546E7A.toInt(), "石墨灰"),
-}
-
 enum class StartTabPref(override val labelZh: String) : LabeledEnum {
     HOME("今日"),
     SCHEDULE("课表"),
+}
+
+enum class NavBarStyle(override val labelZh: String) : LabeledEnum {
+    CLASSIC("经典"),
+    FLOATING("悬浮"),
+}
+
+/**
+ * 只提供经典与悬浮两种样式。
+ * 旧版本曾保存的 LIQUID_GLASS 迁移为普通悬浮导航，不再恢复玻璃外观；
+ * 其他未知值仍回落到经典样式，避免升级后意外改变导航外观。
+ */
+internal fun navBarStyleOrDefault(raw: String?): NavBarStyle = when (raw) {
+    NavBarStyle.FLOATING.name, "LIQUID_GLASS" -> NavBarStyle.FLOATING
+    else -> NavBarStyle.CLASSIC
 }
 
 data class UiPrefs(
@@ -94,6 +94,17 @@ data class UiPrefs(
     val firstDayOfWeek: Int = 1,
     /** ISO 日期（yyyy-MM-dd）：首页“今日无课”空状态卡被滑掉后，当天不再显示。 */
     val homeCourseEmptyDismissedDate: String? = null,
+    /** 首页 Hero 下方四个快捷入口的稳定 key，逗号分隔；null 表示使用默认布局。 */
+    val homeQuickActionIds: String? = null,
+    /** 首页卡片区块的排列顺序（稳定 key，逗号分隔）；null 表示默认顺序。 */
+    val homeLayoutOrder: String? = null,
+    /** 首页被用户隐藏的卡片区块（稳定 key，逗号分隔）；null 表示全部显示。 */
+    val homeLayoutHidden: String? = null,
+    val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
+    /** 默认关闭，避免旧版本保存的 themePreset / schemeVariant 在升级后突然改变原有固定配色。 */
+    val accentEnabled: Boolean = false,
+    /** 校园聊天默认关闭；只有在设置中用聊天密码开启后才在工具页显示入口。 */
+    val chatEnabled: Boolean = false,
 ) {
     val dayCount: Int get() = if (showWeekend) 7 else 5
 
@@ -125,7 +136,10 @@ data class UiPrefs(
         }
 }
 
-private val Context.uiPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "ui_prefs_v2")
+private val Context.uiPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "ui_prefs_v2",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 @Singleton
 class UiPrefsStore @Inject constructor(
@@ -133,7 +147,11 @@ class UiPrefsStore @Inject constructor(
 ) {
     private val store = context.uiPrefsDataStore
 
-    val flow: Flow<UiPrefs> = store.data.map { p ->
+    val flow: Flow<UiPrefs> = store.data
+        // 主界面等首个配置才能构图；单个损坏/不可读的偏好文件不应让应用永远白屏。
+        // 文件损坏由 ReplaceFileCorruptionHandler 修复，这里再兜底瞬时 IO 失败并回落到安全默认值。
+        .catch { emit(emptyPreferences()) }
+        .map { p ->
         UiPrefs(
             themePreset = enumOrDefault(p[KEY_THEME_PRESET], ThemePreset.BLUE),
             schemeVariant = enumOrDefault(p[KEY_SCHEME_VARIANT], SchemeVariant.TONAL_SPOT),
@@ -157,6 +175,12 @@ class UiPrefsStore @Inject constructor(
             blockAlpha = p[KEY_BLOCK_ALPHA] ?: 1f,
             firstDayOfWeek = p[KEY_FIRST_DAY] ?: 1,
             homeCourseEmptyDismissedDate = p[KEY_HOME_COURSE_EMPTY_DISMISSED_DATE],
+            homeQuickActionIds = p[KEY_HOME_QUICK_ACTION_IDS],
+            homeLayoutOrder = p[KEY_HOME_LAYOUT_ORDER],
+            homeLayoutHidden = p[KEY_HOME_LAYOUT_HIDDEN],
+            navBarStyle = navBarStyleOrDefault(p[KEY_NAV_BAR_STYLE]),
+            accentEnabled = p[KEY_ACCENT_ENABLED] ?: false,
+            chatEnabled = p[KEY_CHAT_ENABLED] ?: false,
         )
     }
 
@@ -164,6 +188,9 @@ class UiPrefsStore @Inject constructor(
     suspend fun setSchemeVariant(v: SchemeVariant) = store.edit { it[KEY_SCHEME_VARIANT] = v.name }
     suspend fun setDarkMode(v: DarkMode) = store.edit { it[KEY_DARK_MODE] = v.name }
     suspend fun setStartTab(v: StartTabPref) = store.edit { it[KEY_START_TAB] = v.name }
+    suspend fun setNavBarStyle(v: NavBarStyle) = store.edit { it[KEY_NAV_BAR_STYLE] = v.name }
+    suspend fun setAccentEnabled(v: Boolean) = store.edit { it[KEY_ACCENT_ENABLED] = v }
+    suspend fun setChatEnabled(v: Boolean) = store.edit { it[KEY_CHAT_ENABLED] = v }
     suspend fun setShowWeekend(v: Boolean) = store.edit { it[KEY_SHOW_WEEKEND] = v }
     suspend fun setBlockBorder(v: BlockBorder) = store.edit { it[KEY_BLOCK_BORDER] = v.name }
     suspend fun setCourseTextMode(v: CourseTextMode) = store.edit { it[KEY_TEXT_MODE] = v.name }
@@ -178,6 +205,13 @@ class UiPrefsStore @Inject constructor(
     suspend fun setFirstDayOfWeek(v: Int) = store.edit { it[KEY_FIRST_DAY] = v.coerceIn(1, 7) }
     suspend fun setHomeCourseEmptyDismissedDate(date: String) = store.edit {
         it[KEY_HOME_COURSE_EMPTY_DISMISSED_DATE] = date
+    }
+    suspend fun setHomeQuickActionIds(ids: String) = store.edit {
+        it[KEY_HOME_QUICK_ACTION_IDS] = ids
+    }
+    suspend fun setHomeLayoutConfig(order: String, hidden: String) = store.edit {
+        it[KEY_HOME_LAYOUT_ORDER] = order
+        it[KEY_HOME_LAYOUT_HIDDEN] = hidden
     }
 
     suspend fun setBackground(path: String) = store.edit { p ->
@@ -205,6 +239,9 @@ class UiPrefsStore @Inject constructor(
         val KEY_SCHEME_VARIANT = stringPreferencesKey("scheme_variant")
         val KEY_DARK_MODE = stringPreferencesKey("dark_mode")
         val KEY_START_TAB = stringPreferencesKey("start_tab")
+        val KEY_NAV_BAR_STYLE = stringPreferencesKey("nav_bar_style")
+        val KEY_ACCENT_ENABLED = booleanPreferencesKey("accent_enabled")
+        val KEY_CHAT_ENABLED = booleanPreferencesKey("chat_enabled")
         val KEY_SHOW_WEEKEND = booleanPreferencesKey("show_weekend")
         val KEY_BLOCK_BORDER = stringPreferencesKey("block_border")
         val KEY_TEXT_MODE = stringPreferencesKey("course_text_mode")
@@ -223,5 +260,8 @@ class UiPrefsStore @Inject constructor(
         val KEY_BLOCK_ALPHA = floatPreferencesKey("block_alpha")
         val KEY_FIRST_DAY = intPreferencesKey("first_day_of_week")
         val KEY_HOME_COURSE_EMPTY_DISMISSED_DATE = stringPreferencesKey("home_course_empty_dismissed_date")
+        val KEY_HOME_QUICK_ACTION_IDS = stringPreferencesKey("home_quick_action_ids")
+        val KEY_HOME_LAYOUT_ORDER = stringPreferencesKey("home_layout_order")
+        val KEY_HOME_LAYOUT_HIDDEN = stringPreferencesKey("home_layout_hidden")
     }
 }

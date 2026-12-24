@@ -1,11 +1,15 @@
 package com.japt.pocket.v2.data.zf
 
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.time.CampusTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.TimeZone
 
 class ZfParsersStrictTest {
 
@@ -252,6 +256,26 @@ class ZfParsersStrictTest {
         }
         expectThrows<AppError.Parse> {
             ZfAcademicParser.parseAcademicWarnings("""{"success":true,"rows":[{"foo":"bar"}]}""")
+        }
+    }
+
+    @Test
+    fun gradeSemesterDefaultsUseShanghaiCampusDateNotDeviceDefaultTimeZone() {
+        val shanghai = CampusTime.today()
+        // 选取一个此刻日期与上海不同的时区作为“设备时区”，验证无参默认值不随之漂移。
+        val foreign = ZoneId.getAvailableZoneIds()
+            .map(ZoneId::of)
+            .firstOrNull { LocalDate.now(it) != shanghai }
+            ?: error("需要找到与上海日期不同的时区")
+
+        val original = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone(foreign))
+        try {
+            assertEquals(ZfGradeParser.fallbackSemesters(shanghai), ZfGradeParser.fallbackSemesters())
+            assertEquals(ZfGradeParser.currentSemester(shanghai), ZfGradeParser.currentSemester())
+            assertEquals(ZfGradeParser.currentAcademicYear(shanghai), ZfGradeParser.currentAcademicYear())
+        } finally {
+            TimeZone.setDefault(original)
         }
     }
 }

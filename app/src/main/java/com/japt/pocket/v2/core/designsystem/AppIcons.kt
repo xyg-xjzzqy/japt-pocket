@@ -558,6 +558,13 @@ object AppIcons {
         line(7f, 2f, 7f, 22f),
         p("M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"),
     )
+    val Plug = glyph(
+        "Plug",
+        p("M9 7V3"),
+        p("M15 7V3"),
+        p("M6 7h12v4a6 6 0 0 1-12 0V7Z", fillable = true),
+        p("M12 17v4"),
+    )
     val Bolt = glyph(
         "Bolt",
         p(
@@ -622,17 +629,12 @@ object AppIcons {
     )
 
     // ── 天气图标 ──────────────────────────────────────────────────────────────
-    val WbSunny = glyph(
-        "WbSunny",
-        circle(12f, 12f, 4f, fillable = true),
-        line(12f, 2f, 12f, 4f),
-        line(12f, 20f, 12f, 22f),
-        line(4.93f, 4.93f, 6.34f, 6.34f),
-        line(17.66f, 17.66f, 19.07f, 19.07f),
-        line(2f, 12f, 4f, 12f),
-        line(20f, 12f, 22f, 12f),
-        line(6.34f, 17.66f, 4.93f, 19.07f),
-        line(19.07f, 4.93f, 17.66f, 6.34f),
+    /** 晴天的中性风线图标，不使用太阳或月亮造型。 */
+    val Wind = glyph(
+        "Wind",
+        p("M3 8h11a3 3 0 1 0-3-3"),
+        p("M3 12h16a3 3 0 1 1-3 3"),
+        p("M3 16h7"),
     )
     val Cloud = glyph(
         "Cloud",
@@ -656,9 +658,46 @@ object AppIcons {
         p("M16 4l-4 4-4-4"),
         p("M8 20l4-4 4 4"),
     )
-    val NightsStay = glyph(
-        "NightsStay",
-        p("M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z", fillable = true),
+    /** 取快递入口（Lucide package 风格，保持同一描边网格）。 */
+    val Parcel = glyph(
+        "Parcel",
+        p("M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"),
+        p("m3.3 7 8.7 5 8.7-5"),
+        p("M12 22V12"),
+        p("m7.5 4.27 9 5.15"),
+    )
+
+    // ── 交通出行 ──────────────────────────────────────────────────────────────
+    /** 12306 列车查询入口：正面列车 + 车灯与轨道。 */
+    val TrainFront = glyph(
+        "TrainFront",
+        rect(5f, 3f, 14f, 15f, rx = 4f, fillable = true),
+        line(5f, 10f, 19f, 10f),
+        circle(9f, 14f, 1f),
+        circle(15f, 14f, 1f),
+        p("M8 18l-2 3"),
+        p("M16 18l2 3"),
+    )
+
+    /** 公交查询占位入口：保持与列车图标一致的圆角线性网格。 */
+    val BusFront = glyph(
+        "BusFront",
+        rect(4f, 3f, 16f, 16f, rx = 3f, fillable = true),
+        line(4f, 10f, 20f, 10f),
+        line(12f, 3f, 12f, 10f),
+        circle(8f, 15.5f, 1f),
+        circle(16f, 15.5f, 1f),
+        line(8f, 19f, 6f, 22f),
+        line(16f, 19f, 18f, 22f),
+    )
+
+    /** 火车票查询：交换出发站与到达站。 */
+    val SwapVert = glyph(
+        "SwapVert",
+        p("M8 3v18"),
+        p("M4 7l4-4 4 4"),
+        p("M16 21V3"),
+        p("M12 17l4 4 4-4"),
     )
 
     /** 全量图标索引（用于单测验证每个图标都合法解析且处于 24×24 视口内）。 */
@@ -681,7 +720,8 @@ object AppIcons {
             VolunteerHeart, HallService, FindLost, MarkEmailUnread,
             Restaurant, Bolt, ShoppingBag, ReceiptLong,
             TrendingUp, Calculate, BookmarkBorder, Bookmark, AutoAwesome,
-            WbSunny, Cloud, WaterDrop, Thunderstorm, AcUnit, NightsStay,
+            Wind, Cloud, WaterDrop, Thunderstorm, AcUnit, Parcel,
+            TrainFront, BusFront, SwapVert,
         )
     }
 }

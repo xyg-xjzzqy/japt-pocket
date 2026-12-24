@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.countdown.CountdownRepository
@@ -11,6 +12,7 @@ import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.portal.PortalOverviewSnapshot
 import com.japt.pocket.v2.data.portal.PortalRepository
+import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
@@ -38,8 +40,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.LocalTime
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Clock
 import javax.inject.Inject
 
 data class HomeCourseFocus(
@@ -75,6 +78,12 @@ data class HomeUiState(
     val courseEmptyCardPrefsLoaded: Boolean = false,
     /** “今日无课”空状态卡最近一次被滑掉的本地日期（ISO yyyy-MM-dd）；仅当天隐藏，次日自动恢复。 */
     val courseEmptyCardDismissedDate: String? = null,
+    /** 首页 Hero 下方四个快捷入口；始终为四个不重复的已知功能。 */
+    val quickActions: List<HomeQuickAction> = HomeQuickActions.default,
+    /** 首页卡片区块的完整顺序与隐藏项，修改后立即生效并异步落盘。 */
+    val homeLayout: HomeLayout = HomeLayout(),
+    /** 是否由“主题与导航”进入首页布局编辑模式。 */
+    val editingHomeLayout: Boolean = false,
     val electricity: ElectricitySnapshot? = null,
     val wanxiaoCard: WanxiaoCardSnapshot? = null,
     val wanxiaoCardUpdatedAt: Long = 0L,
@@ -105,6 +114,17 @@ private data class HomeCourseUiData(
     val focus: HomeCourseFocus,
     val clockTickMillis: Long,
     val dismissedDate: String?,
+    val quickActions: List<HomeQuickAction>,
+)
+
+private data class HomeLayoutUiData(
+    val layout: HomeLayout,
+    val editing: Boolean,
+)
+
+private data class HomePresentationUiData(
+    val course: HomeCourseUiData,
+    val layout: HomeLayoutUiData,
 )
 
 @HiltViewModel
@@ -117,12 +137,20 @@ class HomeViewModel @Inject constructor(
     countdownRepository: CountdownRepository,
     private val electricityRepository: ElectricityRepository,
     private val uiPrefsStore: UiPrefsStore,
+    private val homeLayoutEditCoordinator: HomeLayoutEditCoordinator,
+    private val clock: Clock = Clock.system(CampusTime.ZONE),
 ) : ViewModel() {
 
     private val refreshStatus = MutableStateFlow(HomeRefreshStatus())
-    private val clockTick = MutableStateFlow(System.currentTimeMillis())
+    private val clockTick = MutableStateFlow(clock.millis())
     /** 滑动后的即时隐藏值；持久化写入是异步的，先覆盖旧偏好避免卡片回弹。 */
     private val dismissedCourseEmptyDateOverride = MutableStateFlow<String?>(null)
+    /** 替换快捷入口后的即时值；写入失败时回落为本地已保存的配置。 */
+    private val quickActionsOverride = MutableStateFlow<List<HomeQuickAction>?>(null)
+    private val quickActionsSaveMutex = Mutex()
+    /** 拖动/显隐后的即时布局；先覆盖旧偏好避免回弹，持久化失败时再回落。 */
+    private val homeLayoutOverride = MutableStateFlow<HomeLayout?>(null)
+    private val homeLayoutSaveMutex = Mutex()
     private var refreshJob: Job? = null
     private var healingJob: Job? = null
     /** 每次重开刷新或退出/换号都会递增；旧协程的迟到结果/异常/finally 一律不得再写状态。 */
@@ -141,9 +169,10 @@ class HomeViewModel @Inject constructor(
         if (semester == null) {
             HomeCourseFocus()
         } else {
-            val today = LocalDate.now()
+            val campusNow = CampusTime.now(clock)
+            val today = campusNow.toLocalDate()
             val tomorrow = today.plusDays(1)
-            val now = LocalTime.now()
+            val now = campusNow.toLocalTime()
             val ttToday = TimeTableResolver.resolve(tables, today)
             val ttTomorrow = TimeTableResolver.resolve(tables, tomorrow)
             val todaySessions = SessionExpander.sessionsOn(courses, semester, today, ttToday)
@@ -196,21 +225,41 @@ class HomeViewModel @Inject constructor(
         clockTick,
         uiPrefsStore.flow,
         dismissedCourseEmptyDateOverride,
-    ) { focus, tick, prefs, dismissedOverride ->
+        quickActionsOverride,
+    ) { focus, tick, prefs, dismissedOverride, quickOverride ->
         HomeCourseUiData(
             focus = focus,
             clockTickMillis = tick,
             dismissedDate = dismissedOverride ?: prefs.homeCourseEmptyDismissedDate,
+            quickActions = quickOverride ?: HomeQuickActions.decode(prefs.homeQuickActionIds),
         )
     }
+
+    private val homeLayoutUiFlow = combine(
+        uiPrefsStore.flow,
+        homeLayoutOverride,
+        homeLayoutEditCoordinator.editing,
+    ) { prefs, layoutOverride, editing ->
+        HomeLayoutUiData(
+            layout = layoutOverride ?: HomeLayout.decode(prefs.homeLayoutOrder, prefs.homeLayoutHidden),
+            editing = editing,
+        )
+    }
+
+    private val presentationUiFlow = combine(
+        courseUiFlow,
+        homeLayoutUiFlow,
+    ) { course, layout -> HomePresentationUiData(course, layout) }
 
     val state: StateFlow<HomeUiState> = combine(
         authSession.accountInfo,
         portalRepository.observeOverview(),
         zfAndCountdownFlow,
-        courseUiFlow,
+        presentationUiFlow,
         refreshStatus,
-    ) { account, cachedOverview, extra, courseUi, status ->
+    ) { account, cachedOverview, extra, presentation, status ->
+        val courseUi = presentation.course
+        val layoutUi = presentation.layout
         HomeUiState(
             authReady = account.initialized,
             connectedKinds = account.connectedKinds,
@@ -230,6 +279,9 @@ class HomeViewModel @Inject constructor(
             upcomingCountdownsCount = extra.upcomingCountdownsCount,
             courseEmptyCardPrefsLoaded = true,
             courseEmptyCardDismissedDate = courseUi.dismissedDate,
+            quickActions = courseUi.quickActions,
+            homeLayout = layoutUi.layout,
+            editingHomeLayout = layoutUi.editing,
             electricity = extra.electricity,
             wanxiaoCard = extra.wanxiaoCard,
             wanxiaoCardUpdatedAt = extra.wanxiaoCardUpdatedAt,
@@ -250,9 +302,14 @@ class HomeViewModel @Inject constructor(
             runCatching { scheduleRepository.ensureBootstrap() }
         }
         viewModelScope.launch {
+            // 完美校园会话改为在 IO 上恢复；恢复完成或新登录后，再按既有新鲜度策略加载首页卡片。
+            wanxiaoCardRepository.sessionConnected
+                .collect { connected -> if (connected) ensureLoaded() }
+        }
+        viewModelScope.launch {
             while (true) {
                 delay(60_000L)
-                clockTick.value = System.currentTimeMillis()
+                clockTick.value = clock.millis()
             }
         }
         viewModelScope.launch {
@@ -305,7 +362,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun syncClock() {
-        clockTick.value = System.currentTimeMillis()
+        clockTick.value = clock.millis()
     }
 
     fun consumeGlobalError() {
@@ -314,7 +371,7 @@ class HomeViewModel @Inject constructor(
 
     /** 用户把“今日无课”空状态卡滑出屏幕后调用；仅记住当天，次日自动重新展示。 */
     fun dismissEmptyCourseCard() {
-        val today = LocalDate.now().toString()
+        val today = CampusTime.today(clock).toString()
         dismissedCourseEmptyDateOverride.value = today
         viewModelScope.launch {
             try {
@@ -327,19 +384,86 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /** 将首页第 [index] 个快捷入口替换为 [action]；已存在于其他位置时两者互换。 */
+    fun replaceQuickAction(index: Int, action: HomeQuickAction) {
+        val updated = HomeQuickActions.replace(state.value.quickActions, index, action)
+        if (updated == state.value.quickActions) return
+        quickActionsOverride.value = updated
+        viewModelScope.launch {
+            quickActionsSaveMutex.withLock {
+                // 连续替换时总是落盘锁定瞬间的最新布局，避免较早的写入覆盖较新的选择。
+                val latest = quickActionsOverride.value ?: return@withLock
+                try {
+                    uiPrefsStore.setHomeQuickActionIds(HomeQuickActions.encode(latest))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 本次写入失败时恢复为持久化值，避免界面展示未真正保存的布局。
+                    if (quickActionsOverride.value == latest) quickActionsOverride.value = null
+                }
+            }
+        }
+    }
+
+    fun startHomeLayoutEditing() {
+        homeLayoutEditCoordinator.begin()
+    }
+
+    fun finishHomeLayoutEditing() {
+        homeLayoutEditCoordinator.finish()
+    }
+
+    fun moveHomeSection(section: HomeSection, toIndex: Int) {
+        updateHomeLayout { it.move(section, toIndex) }
+    }
+
+    fun toggleHomeSectionVisibility(section: HomeSection) {
+        updateHomeLayout { it.toggleHidden(section) }
+    }
+
+    fun resetHomeLayout() {
+        updateHomeLayout { HomeLayout() }
+    }
+
+    private fun updateHomeLayout(transform: (HomeLayout) -> HomeLayout) {
+        val current = homeLayoutOverride.value ?: state.value.homeLayout
+        val updated = transform(current).normalized()
+        if (updated == current) return
+        homeLayoutOverride.value = updated
+        viewModelScope.launch {
+            homeLayoutSaveMutex.withLock {
+                // 连续拖动/显隐时总是落盘锁定瞬间的最新布局，避免旧写入覆盖新顺序。
+                val latest = homeLayoutOverride.value ?: return@withLock
+                try {
+                    uiPrefsStore.setHomeLayoutConfig(latest.encodeOrder(), latest.encodeHidden())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 写入失败时回到持久化值，避免界面展示并未真正保存的布局。
+                    if (homeLayoutOverride.value == latest) homeLayoutOverride.value = null
+                }
+            }
+        }
+    }
+
     fun ensureLoaded(maxAgeMs: Long = 5 * 60_000L) {
+        val current = state.value
         val casOk = authSession.isConnected(AuthKind.CAS)
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
-        val elecConfigured = state.value.electricity?.config?.isConfigured == true
+        val elecConfigured = current.electricity?.config?.isConfigured == true
         if (!casOk && !wanxiaoOk && !elecConfigured) return
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         if (refreshJob?.isActive == true) return
-        val overviewAge = if (casOk) now - state.value.overviewUpdatedAt else 0L
-        val cardAge = if (wanxiaoOk) now - state.value.wanxiaoCardUpdatedAt else 0L
-        val stale = lastAutoRefreshAt == 0L || overviewAge > maxAgeMs || cardAge > maxAgeMs
+        val overviewAge = if (casOk) now - current.overviewUpdatedAt else 0L
+        val cardAge = if (wanxiaoOk) now - current.wanxiaoCardUpdatedAt else 0L
+        // 电费快照自带抓取成功时间；缺失时间戳的旧缓存无法证明新鲜，按过期处理。
+        val electricityUpdatedAt = current.electricity?.updatedAtMillis ?: 0L
+        val electricityStale = elecConfigured &&
+            (electricityUpdatedAt <= 0L || now - electricityUpdatedAt > maxAgeMs)
+        val stale = lastAutoRefreshAt == 0L || overviewAge > maxAgeMs || cardAge > maxAgeMs || electricityStale
         if (stale) {
             lastAutoRefreshAt = now
-            refreshOverview(silent = state.value.overview.hasAnyData || state.value.wanxiaoCard != null || state.value.electricity?.latest != null)
+            refreshOverview(silent = current.overview.hasAnyData || current.wanxiaoCard != null || current.electricity?.latest != null)
         }
     }
 

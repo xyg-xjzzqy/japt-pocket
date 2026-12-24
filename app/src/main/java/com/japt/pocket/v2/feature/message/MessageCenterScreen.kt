@@ -54,6 +54,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -209,14 +210,22 @@ class MessageCenterViewModel @Inject constructor(
         val affairToken = ++affairSeq
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            if (!silent) {
-                _state.update { cur ->
-                    if (!isCurrentRefresh(seq, epoch)) cur else cur.copy(
-                        loading = true,
-                        messageError = null,
-                        todoError = null,
-                        affairsError = null,
-                    )
+            _state.update { cur ->
+                if (!isCurrentRefresh(seq, epoch)) {
+                    cur
+                } else {
+                    // 本次刷新已抢占 affairSeq：旧 tab 请求的结果会被丢弃，必须同时结束它留下的 loading。
+                    val cleared = cur.copy(affairLoading = false)
+                    if (silent) {
+                        cleared
+                    } else {
+                        cleared.copy(
+                            loading = true,
+                            messageError = null,
+                            todoError = null,
+                            affairsError = null,
+                        )
+                    }
                 }
             }
             try {
@@ -792,6 +801,7 @@ private fun TodosAndAffairsPane(
         if (affairCounts.hasAny) {
             item(key = "affair_counts") {
                 Surface(
+                    shadowElevation = AppElevation.Card,
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -995,6 +1005,7 @@ private fun TodosAndAffairsPane(
 @Composable
 private fun SectionErrorNotice(title: String, message: String) {
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,

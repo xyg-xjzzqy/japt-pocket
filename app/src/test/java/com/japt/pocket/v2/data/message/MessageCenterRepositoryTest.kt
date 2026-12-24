@@ -135,6 +135,140 @@ class MessageCenterRepositoryTest {
     }
 
     @Test
+    fun markAllReadGatewayBusinessFailureDoesNotTouchLocalUnreadState() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery { portal.post("api/uppmessage/message/quickMarkRead", MessageCenterRepository.MARK_ALL_READ_BODY) } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject {
+                put("success", false)
+                put("code", 500)
+                put("message", "内部业务失败")
+            },
+            httpCode = 200,
+        )
+
+        val error = expectFailure<AppError.Server> {
+            repo(portal, cache, auth).markAllMessagesRead()
+        }
+
+        assertTrue(error.message!!.contains("全部标记已读失败"))
+        coVerify(exactly = 0) {
+            cache.put(any<String>(), any(), any<MessageCenterSnapshot>(), any(), any<Long>())
+        }
+    }
+
+    @Test
+    fun markAllReadExplicitSuccessObjectStillMarksMessagesRead() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        val snapshot = MessageCenterSnapshot(
+            messages = listOf(PortalMessageItem(id = "m1", title = "未读", isRead = false)),
+            todos = listOf(UnifiedTodoItem(id = "t1", title = "待办", isRead = false)),
+        )
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery { portal.post("api/uppmessage/message/quickMarkRead", MessageCenterRepository.MARK_ALL_READ_BODY) } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject {
+                put("success", true)
+                put("code", 200)
+            },
+        )
+        coEvery { cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer()) } returns
+            CachedSnapshot(snapshot, 1L)
+        val written = slot<MessageCenterSnapshot>()
+        coEvery {
+            cache.put(MessageCenterRepository.CACHE_KEY, AuthKind.CAS, capture(written), any(), any())
+        } just Runs
+
+        val message = repo(portal, cache, auth).markAllMessagesRead()
+
+        assertEquals("ok", message)
+        assertTrue(written.isCaptured)
+        assertTrue(written.captured.messages.all { it.isRead })
+        assertFalse(written.captured.todos.single().isRead)
+    }
+
+    @Test
+    fun markTodoReadGatewayBusinessFailureDoesNotTouchCache() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery {
+            portal.get(
+                "api/uppcard/unifiedtodo/readItem",
+                mapOf("itemId" to "t1", "id" to "t1"),
+            )
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject {
+                put("success", false)
+                put("code", 500)
+                put("message", "待办服务异常")
+            },
+            httpCode = 200,
+        )
+
+        val error = expectFailure<AppError.Server> {
+            repo(portal, cache, auth).markTodoRead("t1")
+        }
+
+        assertTrue(error.message!!.contains("待办标记已读失败"))
+        coVerify(exactly = 0) {
+            cache.put(any<String>(), any(), any<MessageCenterSnapshot>(), any(), any<Long>())
+        }
+    }
+
+    @Test
+    fun markTodoReadNullDataSuccessStillUpdatesOnlyMatchingTodo() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        val snapshot = MessageCenterSnapshot(
+            messages = listOf(PortalMessageItem(id = "m1", title = "消息", isRead = false)),
+            todos = listOf(
+                UnifiedTodoItem(id = "t1", title = "待办一", isRead = false),
+                UnifiedTodoItem(id = "t2", title = "待办二", isRead = false),
+            ),
+        )
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery {
+            portal.get(
+                "api/uppcard/unifiedtodo/readItem",
+                mapOf("itemId" to "t1", "id" to "t1"),
+            )
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = null,
+        )
+        coEvery { cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer()) } returns
+            CachedSnapshot(snapshot, 1L)
+        val written = slot<MessageCenterSnapshot>()
+        coEvery {
+            cache.put(MessageCenterRepository.CACHE_KEY, AuthKind.CAS, capture(written), any(), any())
+        } just Runs
+
+        repo(portal, cache, auth).markTodoRead("t1")
+
+        assertTrue(written.isCaptured)
+        assertTrue(written.captured.todos.first { it.id == "t1" }.isRead)
+        assertFalse(written.captured.todos.first { it.id == "t2" }.isRead)
+        assertFalse(written.captured.messages.single().isRead)
+    }
+
+    @Test
     fun messagePageParamsCarryPortalSortAndReadFilters() {
         val params = MessageCenterRepository.messagePageParams(pageNum = 2, pageSize = 30)
         assertEquals("", params["sorter"])
@@ -417,5 +551,17 @@ class MessageCenterRepositoryTest {
         coVerify(exactly = MessageCenterRepository.MESSAGE_QUERY_VARIANTS.size) {
             portal.get("api/uppmessage/message/queryUserMessagePage", any())
         }
+    }
+
+    private suspend inline fun <reified T : Throwable> expectFailure(
+        crossinline block: suspend () -> Unit,
+    ): T {
+        try {
+            block()
+        } catch (error: Throwable) {
+            if (error is T) return error
+            throw error
+        }
+        throw AssertionError("Expected ${T::class.java.simpleName} but the call succeeded")
     }
 }

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.tools
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +44,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
@@ -50,34 +54,43 @@ import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.countdown.CountdownRepository
+import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.domain.auth.AuthKind
-import com.japt.pocket.v2.feature.navigation.AppDestination
+import com.japt.pocket.v2.core.navigation.AppDestination
+import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import javax.inject.Inject
 
 data class ToolsUiState(
     val casConnected: Boolean = false,
     val zfConnected: Boolean = false,
     val upcomingCountdownCount: Int = 0,
+    val chatEnabled: Boolean = false,
 )
 
 @HiltViewModel
 class ToolsViewModel @Inject constructor(
     authSession: AuthSessionController,
     countdownRepo: CountdownRepository,
+    uiPrefsStore: UiPrefsStore,
 ) : ViewModel() {
     val state: StateFlow<ToolsUiState> = combine(
         authSession.connectedKinds,
         countdownRepo.observeAll(),
-    ) { kinds, countdowns ->
+        uiPrefsStore.flow,
+        minuteTicker(),
+    ) { kinds, countdowns, prefs, _ ->
         ToolsUiState(
             casConnected = AuthKind.CAS in kinds,
             zfConnected = AuthKind.ZF in kinds,
             upcomingCountdownCount = countdowns.count { !it.isPast },
+            chatEnabled = prefs.chatEnabled,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -86,11 +99,20 @@ class ToolsViewModel @Inject constructor(
     )
 }
 
+/** 让“即将到来”的倒计时数量在跨午夜后自动重算，而不是等下一次缓存写入。 */
+private fun minuteTicker() = flow {
+    while (true) {
+        emit(Unit)
+        delay(60_000)
+    }
+}
+
 private data class ToolEntry(
     val title: String,
     val icon: MorphGlyph,
-    val destination: AppDestination,
+    val destination: AppDestination? = null,
     val badge: String? = null,
+    val enabled: Boolean = true,
 )
 
 private data class ToolSection(
@@ -107,14 +129,17 @@ fun ToolsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val columns = toolGridColumns(LocalDensity.current.fontScale)
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
     }
 
-    val sections = remember(state.upcomingCountdownCount) {
-        listOf(
+    val sections = remember(state.upcomingCountdownCount, state.chatEnabled) {
+        buildList {
+            addAll(
+                listOf(
             ToolSection(
                 title = "学业",
                 entries = listOf(
@@ -132,7 +157,9 @@ fun ToolsScreen(
             ToolSection(
                 title = "生活",
                 entries = listOf(
+                    ToolEntry("取快递", AppIcons.Parcel, AppDestination.Parcel),
                     ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity),
+                    ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging),
                     ToolEntry("趣智热水", AppIcons.Shower, AppDestination.QzxyWater),
                     ToolEntry("胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife),
                     ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard),
@@ -140,6 +167,13 @@ fun ToolsScreen(
                     ToolEntry("失物二手", AppIcons.Storefront, AppDestination.Logistics(2)),
                     ToolEntry("图书馆", AppIcons.MenuBook, AppDestination.Library),
                     ToolEntry("校园指南", AppIcons.Explore, AppDestination.CampusGuide),
+                ),
+            ),
+            ToolSection(
+                title = "交通",
+                entries = listOf(
+                    ToolEntry("火车票查询", AppIcons.TrainFront, AppDestination.TrainTickets),
+                    ToolEntry("公交查询", AppIcons.BusFront, AppDestination.BusQuery),
                 ),
             ),
             ToolSection(
@@ -152,7 +186,19 @@ fun ToolsScreen(
                     ToolEntry("通知公告", AppIcons.Campaign, AppDestination.Notice()),
                 ),
             ),
-        )
+                ),
+            )
+            if (state.chatEnabled) {
+                add(
+                    ToolSection(
+                        title = "交流",
+                        entries = listOf(
+                            ToolEntry("聊天", AppIcons.Forum, AppDestination.Chat),
+                        ),
+                    ),
+                )
+            }
+        }
     }
 
     Scaffold(
@@ -168,7 +214,7 @@ fun ToolsScreen(
                 start = AppSpacing.ScreenHorizontal,
                 end = AppSpacing.ScreenHorizontal,
                 top = AppSpacing.PageTop,
-                bottom = AppSpacing.PageBottom,
+                bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current,
             ),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
@@ -185,6 +231,7 @@ fun ToolsScreen(
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         Surface(
+                            shadowElevation = AppElevation.Card,
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth(),
@@ -205,7 +252,16 @@ fun ToolsScreen(
                                                 entry = entry,
                                                 onClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onOpenDestination(entry.destination)
+                                                    val destination = entry.destination
+                                                    if (entry.enabled && destination != null) {
+                                                        onOpenDestination(destination)
+                                                    } else {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "公交查询正在准备中，敬请期待",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
                                                 },
                                                 modifier = Modifier.weight(1f),
                                             )
@@ -244,7 +300,7 @@ private fun ToolGridItem(
     Column(
         modifier = modifier
             .hyperSpringPress(interaction)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(AppRadii.Badge))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -254,14 +310,25 @@ private fun ToolGridItem(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .clip(RoundedCornerShape(AppRadii.Nested))
+                    .background(
+                        if (entry.enabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 MorphIcon(
                     icon = entry.icon,
-                    contentDescription = entry.title,
-                    tint = MaterialTheme.colorScheme.primary,
+                    // 入口标题与角标由同一个可点击项朗读，图标不再重复提供名称。
+                    contentDescription = null,
+                    tint = if (entry.enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                    },
                     size = 22.dp,
                     active = false,
                     interactionSource = interaction,
@@ -269,18 +336,29 @@ private fun ToolGridItem(
             }
             if (!entry.badge.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(AppRadii.Pill),
+                    color = if (entry.enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (entry.enabled) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.offset(x = 5.dp, y = (-5).dp),
                 ) {
                     Text(
                         text = entry.badge,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
+                        fontSize = if (entry.enabled) 10.sp else 9.sp,
+                        lineHeight = if (entry.enabled) 12.sp else 11.sp,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (entry.enabled) 5.dp else 4.dp,
+                            vertical = 1.dp,
+                        ),
                     )
                 }
             }
@@ -289,7 +367,11 @@ private fun ToolGridItem(
             text = entry.title,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (entry.enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+            },
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

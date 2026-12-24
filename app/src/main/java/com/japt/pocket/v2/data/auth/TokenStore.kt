@@ -21,40 +21,28 @@ import javax.inject.Singleton
  * - 默认开启本地加密凭据保活，支持在「我的」中随时关闭并一键擦除。
  */
 @Singleton
-class TokenStore @Inject constructor(
-    @ApplicationContext private val context: Context,
+class TokenStore private constructor(
+    prefsProvider: Lazy<SharedPreferences>,
+    private val ioScope: CoroutineScope,
 ) {
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        prefsProvider = lazy { createEncryptedPrefs(context) },
+        ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    )
 
-    private val prefs: SharedPreferences by lazy {
-        createEncryptedPrefs(context)
-    }
+    /** 仅用于进程内单元测试注入内存实现；生产环境始终使用硬件加密的 [createEncryptedPrefs]。 */
+    internal constructor(prefs: SharedPreferences) : this(
+        prefsProvider = lazyOf(prefs),
+        ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    )
+
+    private val prefs: SharedPreferences by prefsProvider
+    private val secretLock = Any()
 
     /** 在 Application 启动时于后台线程提前完成 Keystore + Tink 密钥集初始化，消除首帧卡顿。 */
     fun prewarmAsync() {
         ioScope.launch { runCatching { prefs } }
-    }
-
-    private fun createEncryptedPrefs(context: Context): SharedPreferences {
-        fun open(): SharedPreferences {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            return EncryptedSharedPreferences.create(
-                context,
-                FILE_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        }
-        return runCatching { open() }.getOrElse {
-            runCatching { context.deleteSharedPreferences(FILE_NAME) }
-            runCatching { open() }.getOrElse {
-                // 安全降级：Keystore/Tink 不可用时只保留进程内临时存储，绝不把 TGT、密码、Cookie 明文落盘。
-                MemorySharedPreferences()
-            }
-        }
     }
 
     var autoReloginEnabled: Boolean
@@ -98,6 +86,23 @@ class TokenStore @Inject constructor(
         get() = prefs.getString(KEY_ZF_COOKIES, null)
         set(value) = putOrRemove(KEY_ZF_COOKIES, value)
 
+    /** 校园聊天的独立设备身份与会话；只保存硬件加密后的 token，绝不复用校园账号 Cookie。 */
+    var chatDeviceId: String?
+        get() = prefs.getString(KEY_CHAT_DEVICE_ID, null)
+        set(value) = putOrRemove(KEY_CHAT_DEVICE_ID, value)
+
+    var chatToken: String?
+        get() = prefs.getString(KEY_CHAT_TOKEN, null)
+        set(value) = putOrRemove(KEY_CHAT_TOKEN, value)
+
+    var chatUserId: String?
+        get() = prefs.getString(KEY_CHAT_USER_ID, null)
+        set(value) = putOrRemove(KEY_CHAT_USER_ID, value)
+
+    var chatNickname: String?
+        get() = prefs.getString(KEY_CHAT_NICKNAME, null)
+        set(value) = putOrRemove(KEY_CHAT_NICKNAME, value)
+
     var portalCookiesJson: String?
         get() = prefs.getString(KEY_PORTAL_COOKIES, null)
         set(value) = putOrRemove(KEY_PORTAL_COOKIES, value)
@@ -111,9 +116,31 @@ class TokenStore @Inject constructor(
         set(value) = putOrRemove(KEY_BPM_COOKIES, value)
 
     /** 供宿舍电费、趣智热水、胖乖生活等模块复用的硬件加密键值读写（绝不落明文）。 */
-    fun getSecret(key: String): String? = prefs.getString("ext_$key", null)
+    fun getSecret(key: String): String? = synchronized(secretLock) {
+        prefs.getString("ext_$key", null)
+    }
 
-    fun putSecret(key: String, value: String?) = putOrRemove("ext_$key", value)
+    fun putSecret(key: String, value: String?) = synchronized(secretLock) {
+        putOrRemove("ext_$key", value)
+    }
+
+    /**
+     * 原子条件写：仅当 [tokenKey] 当前值仍严格等于 [expectedToken] 时，才写入或清除 [key]。
+     * 令牌校验与写入在同一临界区完成，并与 [putSecret] 串行，换号或退出后的迟到响应无法覆盖新账号数据。
+     *
+     * @return 是否实际写入；令牌已变化或为空时返回 false 且不触碰 [key]。
+     */
+    fun commitSecretIfToken(
+        expectedToken: String,
+        key: String,
+        value: String?,
+        tokenKey: String = CHARGING_TOKEN_KEY,
+    ): Boolean = synchronized(secretLock) {
+        if (expectedToken.isBlank()) return@synchronized false
+        if (prefs.getString("ext_$tokenKey", null) != expectedToken) return@synchronized false
+        putOrRemove("ext_$key", value)
+        true
+    }
 
     fun hasSavedCredentials(): Boolean =
         (!casAccountHint.isNullOrBlank() && !casSavedPassword.isNullOrBlank()) ||
@@ -148,6 +175,14 @@ class TokenStore @Inject constructor(
             .apply()
     }
 
+    fun clearChatSession() {
+        prefs.edit()
+            .remove(KEY_CHAT_TOKEN)
+            .remove(KEY_CHAT_USER_ID)
+            .remove(KEY_CHAT_NICKNAME)
+            .apply()
+    }
+
     private fun putOrRemove(key: String, value: String?) {
         if (value.isNullOrBlank()) {
             prefs.edit().remove(key).apply()
@@ -156,21 +191,50 @@ class TokenStore @Inject constructor(
         }
     }
 
-    private companion object {
-        const val FILE_NAME = "secure_prefs_v2"
-        const val KEY_AUTO_RELOGIN = "auto_relogin_enabled"
-        const val KEY_CAS_TGT = "cas_tgt"
-        const val KEY_CAS_TGT_AT = "cas_tgt_at"
-        const val KEY_CAS_ACCOUNT = "cas_account_hint"
-        const val KEY_CAS_SECRET = "cas_secret_enc"
-        const val KEY_ZF_LOGGED_IN = "zf_logged_in"
-        const val KEY_ZF_LOGIN_AT = "zf_login_at"
-        const val KEY_ZF_ACCOUNT = "zf_account_hint"
-        const val KEY_ZF_SECRET = "zf_secret_enc"
-        const val KEY_ZF_COOKIES = "zf_cookies_json"
-        const val KEY_PORTAL_COOKIES = "portal_cookies_json"
-        const val KEY_LIB_COOKIES = "lib_cookies_json"
-        const val KEY_BPM_COOKIES = "bpm_cookies_json"
+    companion object {
+        /** 闪开充电访问令牌在 [getSecret]/[putSecret] 中使用的键名。 */
+        const val CHARGING_TOKEN_KEY = "issks_charge_token"
+
+        private const val FILE_NAME = "secure_prefs_v2"
+        private const val KEY_AUTO_RELOGIN = "auto_relogin_enabled"
+        private const val KEY_CAS_TGT = "cas_tgt"
+        private const val KEY_CAS_TGT_AT = "cas_tgt_at"
+        private const val KEY_CAS_ACCOUNT = "cas_account_hint"
+        private const val KEY_CAS_SECRET = "cas_secret_enc"
+        private const val KEY_ZF_LOGGED_IN = "zf_logged_in"
+        private const val KEY_ZF_LOGIN_AT = "zf_login_at"
+        private const val KEY_ZF_ACCOUNT = "zf_account_hint"
+        private const val KEY_ZF_SECRET = "zf_secret_enc"
+        private const val KEY_ZF_COOKIES = "zf_cookies_json"
+        private const val KEY_PORTAL_COOKIES = "portal_cookies_json"
+        private const val KEY_LIB_COOKIES = "lib_cookies_json"
+        private const val KEY_BPM_COOKIES = "bpm_cookies_json"
+        private const val KEY_CHAT_DEVICE_ID = "chat_device_id"
+        private const val KEY_CHAT_TOKEN = "chat_token_enc"
+        private const val KEY_CHAT_USER_ID = "chat_user_id"
+        private const val KEY_CHAT_NICKNAME = "chat_nickname"
+
+        private fun createEncryptedPrefs(context: Context): SharedPreferences {
+            fun open(): SharedPreferences {
+                val masterKey = MasterKey.Builder(context)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                return EncryptedSharedPreferences.create(
+                    context,
+                    FILE_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+                )
+            }
+            return runCatching { open() }.getOrElse {
+                runCatching { context.deleteSharedPreferences(FILE_NAME) }
+                runCatching { open() }.getOrElse {
+                    // 安全降级：Keystore/Tink 不可用时只保留进程内临时存储，绝不把 TGT、密码、Cookie 明文落盘。
+                    MemorySharedPreferences()
+                }
+            }
+        }
     }
 }
 

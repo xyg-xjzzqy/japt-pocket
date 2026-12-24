@@ -6,6 +6,7 @@ import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.PortalCookies
 import com.japt.pocket.v2.core.network.PortalHttp
 import com.japt.pocket.v2.core.network.PortalProbeHttp
+import com.japt.pocket.v2.core.network.PortalWire
 import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.AppUserAgent
 import com.japt.pocket.v2.core.network.networkErrorOf

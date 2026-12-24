@@ -18,8 +18,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -95,7 +95,7 @@ fun ScheduleSettingsScreen(
                     Text(sem.label, style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
+                        HyperTextField(
                             value = startDate,
                             onValueChange = { startDate = it },
                             label = { Text("开学日期 (yyyy-MM-dd)") },
@@ -104,7 +104,7 @@ fun ScheduleSettingsScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1.4f),
                         )
-                        OutlinedTextField(
+                        HyperTextField(
                             value = totalWeeks,
                             onValueChange = { totalWeeks = it.filter(Char::isDigit) },
                             label = { Text("总周数") },
@@ -150,7 +150,7 @@ fun ScheduleSettingsScreen(
                 }
                 if (state.timeTables.none { it.name.contains("夏季") }) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(
+                    HyperSecondaryButton(
                         onClick = viewModel::addSummerTimeTable,
                         modifier = Modifier.fillMaxWidth(),
                     ) {

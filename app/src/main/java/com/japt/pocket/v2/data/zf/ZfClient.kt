@@ -15,8 +15,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.FormBody
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -210,6 +212,70 @@ class ZfClient @Inject constructor(
         return ZfAcademicParser.parseRoomOptionsHtml(html)
     }
 
+    /** 读取官方教室预约申请表（N211205）中的当前学期、校区、申请人及表单默认值；结果仅驻留内存。 */
+    suspend fun fetchClassroomBookingContext(): ZfClassroomBookingContext {
+        val html = fetchAuthorizedPageHtml(SchoolConfig.ZF_CLASSROOM_BOOKING_URL)
+            ?: throw AppError.Parse("无法读取教室预约页，请重新连接教务系统后再试")
+        return ZfClassroomBookingParser.parseContext(html)
+            ?: throw AppError.Parse("教室预约页格式异常，无法确认预约所需的账号信息")
+    }
+
+    /**
+     * 在用户核对并点击确认后提交一次场地预约申请。
+     * 与官方 `yyCd(1)` 相同走 `/cdjy/cdjy_tjKxcd.html`，不做自动重放，避免重复提交申请。
+     */
+    suspend fun submitClassroomBooking(
+        context: ZfClassroomBookingContext,
+        request: ZfClassroomBookingRequest,
+    ): String {
+        val fields = try {
+            ZfClassroomBookingParser.buildSubmitFields(context, request)
+        } catch (e: IllegalArgumentException) {
+            throw AppError.Parse(e.message ?: "预约信息不完整")
+        }
+        // 先确保会话可用（只探活，不发预约表单），再只发送一次非幂等 POST。
+        val requestVersion = ensureSession(force = false, probeUrl = SchoolConfig.ZF_CLASSROOM_BOOKING_URL)
+        val (code, raw) = try {
+            postForm(
+                endpoint = SchoolConfig.ZF_CLASSROOM_BOOKING_SUBMIT_PATH,
+                gnmkdm = SchoolConfig.ZF_CLASSROOM_BOOKING_GNMKDM,
+                referer = SchoolConfig.ZF_CLASSROOM_BOOKING_URL,
+                fields = fields,
+                asMultipart = true,
+            )
+        } catch (e: AppError.Network) {
+            // 连接中断时请求可能已经被学校受理；不得自动重放，也不能把超时/断线说成预约失败。
+            throw AppError.OutcomeUnknown(
+                "预约请求可能已送达学校，但尚未收到确认结果。请先到教务系统“场地预约”记录中核实是否已受理，切勿重复提交。",
+                e,
+            )
+        }
+        if (code == 910) {
+            throw AppError.Business("学校教务系统未开放教室预约权限")
+        }
+        if (isSessionReject(code, raw)) {
+            // 明确的登录拒绝没有形成预约，但也不能用旧表单静默续签后重放；让用户重新登录并确认后手动再发。
+            authSession.markZfSessionLost(requestVersion)
+            throw AppError.ReLoginRequired("教务登录状态已失效，本次预约未提交；请重新连接后核对信息再提交")
+        }
+        if (code !in 200..299) {
+            if (ZfClassroomBookingParser.classifyResponse(raw) == ZfBookingOutcome.REJECTED) {
+                throw AppError.Business(ZfClassroomBookingParser.responseMessage(raw))
+            }
+            throw AppError.OutcomeUnknown(
+                "学校服务尚未给出明确的预约结果（HTTP $code）。请先到教务系统预约记录中核实，切勿重复提交。",
+            )
+        }
+        authSession.markZfSessionAlive(requestVersion)
+        return when (ZfClassroomBookingParser.classifyResponse(raw)) {
+            ZfBookingOutcome.ACCEPTED -> ZfClassroomBookingParser.responseMessage(raw)
+            ZfBookingOutcome.REJECTED -> throw AppError.Business(ZfClassroomBookingParser.responseMessage(raw))
+            ZfBookingOutcome.UNKNOWN -> throw AppError.OutcomeUnknown(
+                "学校尚未返回可确认的预约回执，申请可能已被受理。请先到教务系统预约记录中核实，切勿重复提交。",
+            )
+        }
+    }
+
     /** 直连正方 `N255010` 选课名单 JSON 接口，返回本学期全部已选课程、学分、教师与教学班。 */
     suspend fun fetchEnrolledCourses(xnm: String, xqm: String): List<ZfEnrolledCourse> {
         val fields = linkedMapOf(
@@ -362,9 +428,10 @@ class ZfClient @Inject constructor(
         referer: String,
         fields: Map<String, String>,
         extraQuery: String = "",
+        asMultipart: Boolean = false,
     ): String {
         val requestVersion = ensureSession(force = false, probeUrl = referer)
-        val (code1, body1) = postForm(endpoint, gnmkdm, referer, fields, extraQuery)
+        val (code1, body1) = postForm(endpoint, gnmkdm, referer, fields, extraQuery, asMultipart)
         if (code1 == 910) {
             throw AppError.Server(910, "学校教务系统未对学生端开放该功能权限")
         }
@@ -376,7 +443,7 @@ class ZfClient @Inject constructor(
         authSession.trySilentReloginZf()
         // 上面已完成一次续签尝试（CAS 票据优先，本地密码兜底）；这里只重新探测，不重复静默尝试
         val retryVersion = ensureSession(force = true, probeUrl = referer, allowSilentRelogin = false)
-        val (code2, body2) = postForm(endpoint, gnmkdm, referer, fields, extraQuery)
+        val (code2, body2) = postForm(endpoint, gnmkdm, referer, fields, extraQuery, asMultipart)
         if (code2 == 910) {
             throw AppError.Server(910, "学校教务系统未对学生端开放该功能权限")
         }
@@ -416,8 +483,15 @@ class ZfClient @Inject constructor(
         referer: String,
         fields: Map<String, String>,
         extraQuery: String = "",
+        asMultipart: Boolean = false,
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
-        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+        val form: RequestBody = if (asMultipart) {
+            MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+                fields.forEach { (k, v) -> addFormDataPart(k, v) }
+            }.build()
+        } else {
+            FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+        }
         val prefix = if (extraQuery.isBlank()) "" else "$extraQuery&"
         try {
             http.newCall(

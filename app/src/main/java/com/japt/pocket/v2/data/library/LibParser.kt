@@ -1,10 +1,12 @@
 package com.japt.pocket.v2.data.library
 
+import com.japt.pocket.v2.core.security.RequestOriginPolicy
+
 import com.japt.pocket.v2.core.json.JsonTree
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.textOf
-import com.japt.pocket.v2.domain.auth.casServiceFromCasLocation
-import com.japt.pocket.v2.domain.auth.looksLikeCasLoginUrl
+import com.japt.pocket.v2.core.network.casServiceFromCasLocation
+import com.japt.pocket.v2.core.network.looksLikeCasLoginUrl
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject

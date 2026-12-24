@@ -133,6 +133,34 @@ class QiekjOperationLogicTest {
     }
 
     @Test
+    fun activeAfterpayRunBlocksEveryAfterpayStartButNotPrepay() {
+        val running = QiekjDevice(goodsId = "running", goodsName = "运行中的淋浴", categoryCode = "08")
+        val active = QiekjActiveRun(device = running, skuId = "sku-1", orderNo = "order-1")
+
+        assertFalse(QiekjOperationLogic.blocksAfterpayStart(null, running))
+        assertTrue(QiekjOperationLogic.blocksAfterpayStart(active, running))
+        assertTrue(
+            QiekjOperationLogic.blocksAfterpayStart(
+                active,
+                QiekjDevice(goodsId = "other-water", goodsName = "另一台饮水机", categoryCode = "04"),
+            ),
+        )
+        assertTrue(
+            QiekjOperationLogic.blocksAfterpayStart(
+                active,
+                QiekjDevice(goodsId = "unknown", goodsName = "其他后付设备", categoryCode = "99"),
+            ),
+        )
+
+        val prepayCategories = listOf("00", "01", "02", "03", "05")
+        for (code in prepayCategories) {
+            val prepay = QiekjDevice(goodsId = "prepay-$code", goodsName = "预付设备", categoryCode = code)
+            assertTrue(prepay.category.isPrepay)
+            assertFalse("category=$code", QiekjOperationLogic.blocksAfterpayStart(active, prepay))
+        }
+    }
+
+    @Test
     fun accountFingerprintIsStableAndDoesNotExposeToken() {
         val token = "secret-token-value"
         val first = QiekjOperationLogic.accountFingerprint(token)

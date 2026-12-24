@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.library
 
+import com.japt.pocket.v2.core.security.RequestOriginPolicy
+
 data class LibRenewPlan(
     val method: String,
     val url: String,

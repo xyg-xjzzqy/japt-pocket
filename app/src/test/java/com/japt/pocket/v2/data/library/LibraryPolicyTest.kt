@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.library
 
+import com.japt.pocket.v2.core.security.RequestOriginPolicy
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

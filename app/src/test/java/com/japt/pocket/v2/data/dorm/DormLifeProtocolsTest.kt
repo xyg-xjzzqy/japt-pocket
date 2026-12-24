@@ -8,7 +8,7 @@ import com.japt.pocket.v2.data.electricity.ElectricityReading
 import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.electricity.WanxiaoConfig
-import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
 import com.japt.pocket.v2.data.qiekj.QiekjActiveRun
 import com.japt.pocket.v2.data.qiekj.QiekjCategory
 import com.japt.pocket.v2.data.qiekj.QiekjDevice

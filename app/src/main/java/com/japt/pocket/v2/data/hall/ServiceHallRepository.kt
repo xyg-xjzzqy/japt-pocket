@@ -12,9 +12,11 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.swzx.SwzxAppClient
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -66,7 +68,13 @@ class ServiceHallRepository @Inject constructor(
             fallbackLcid = SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID,
         )
         if (outcome is ServiceHallRefreshOutcome.Complete && epoch == authSession.currentCasAccountEpoch()) {
-            cacheStore.put(CACHE_KEY, AuthKind.CAS, outcome.snapshot, ServiceHallSnapshot.serializer())
+            // 与换号/退出共用提交锁：不能只做锁外代次检查，否则清缓存后可被在途结果重新写回。
+            // 拿到锁后把写入放入 NonCancellable，避免调用方取消时留下写到一半或未发布的结果。
+            authSession.commitCasCacheIfCurrent(epoch) {
+                withContext(NonCancellable) {
+                    cacheStore.put(CACHE_KEY, AuthKind.CAS, outcome.snapshot, ServiceHallSnapshot.serializer())
+                }
+            }
         }
         outcome
     }

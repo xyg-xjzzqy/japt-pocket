@@ -1,11 +1,11 @@
 package com.japt.pocket.v2.feature.academic
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,9 +24,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -54,6 +57,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -243,6 +247,7 @@ fun AcademicScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val reduceMotion = rememberReduceMotion()
 
     Scaffold(
         topBar = {
@@ -297,7 +302,13 @@ fun AcademicScreen(
                 } else {
                     AnimatedContent(
                         targetState = tabIndex,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        transitionSpec = {
+                            fadeIn(
+                                animationSpec = if (reduceMotion) snap<Float>() else AppMotion.enterSpec<Float>(),
+                            ) togetherWith fadeOut(
+                                animationSpec = if (reduceMotion) snap<Float>() else AppMotion.exitSpec<Float>(),
+                            )
+                        },
                         label = "academic_tab",
                     ) { activeTab ->
                         when (activeTab) {
@@ -400,6 +411,7 @@ private fun EnrolledCoursesTab(
     val totalCredits = remember(visibleCourses) {
         Math.round(visibleCourses.sumOf { it.creditValue } * 10.0) / 10.0
     }
+    val reduceMotion = rememberReduceMotion()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -480,7 +492,17 @@ private fun EnrolledCoursesTab(
                 items = visibleCourses,
                 key = { idx, c -> "${idx}_${c.courseCode}_${c.courseName}" },
             ) { _, course ->
-                BentoCard(modifier = Modifier.fillMaxWidth().animateItem()) {
+                // 选课条目：入场常规 300ms，排序/移位落位使用 AppMotion.settleSpec；系统“移除动画”时全部关闭。
+                val itemMotion = if (reduceMotion) {
+                    Modifier
+                } else {
+                    Modifier.animateItem(
+                        fadeInSpec = AppMotion.enterSpec<Float>(),
+                        placementSpec = AppMotion.settleSpec<IntOffset>(),
+                        fadeOutSpec = AppMotion.exitSpec<Float>(),
+                    )
+                }
+                BentoCard(modifier = Modifier.fillMaxWidth().then(itemMotion)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
@@ -720,6 +742,7 @@ private fun CalendarHeroCard(
     val progress = (curWeek.toFloat() / calendar.totalWeeks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -732,7 +755,7 @@ private fun CalendarHeroCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppRadii.Control),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(36.dp),
@@ -777,7 +800,7 @@ private fun CalendarHeroCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .clip(RoundedCornerShape(999.dp)),
+                    .clip(RoundedCornerShape(AppRadii.Pill)),
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.primaryContainer,
                 strokeCap = StrokeCap.Round,
@@ -844,7 +867,7 @@ private fun SemesterWeeksCard(
                     0
                 }
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(AppRadii.Nested),
                     color = if (isCurrent) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -951,7 +974,7 @@ private fun AcademicProfileCard(profile: ZfStudentProfile) {
                     ) {
                         pair.forEach { (label, value) ->
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(AppRadii.Nested),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                                 modifier = Modifier.weight(1f),
                             ) {

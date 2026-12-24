@@ -1,9 +1,9 @@
 package com.japt.pocket.v2.feature.electricity
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +29,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -70,6 +70,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.AppIcons
@@ -81,6 +82,7 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
+import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -92,7 +94,7 @@ import com.japt.pocket.v2.data.electricity.ElectricityReading
 import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.electricity.WanxiaoCloudLoginResult
-import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
 import com.japt.pocket.v2.data.electricity.WanxiaoRoomNode
 import com.japt.pocket.v2.data.wanxiao.SmsCooldown
 import com.japt.pocket.v2.data.wanxiao.StaleSessionException
@@ -787,7 +789,7 @@ fun ElectricityScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
+                            HyperTextField(
                                 value = schoolCode,
                                 onValueChange = { schoolCode = it.filter(Char::isDigit) },
                                 label = { Text("学校编码 (customercode) *") },
@@ -801,7 +803,7 @@ fun ElectricityScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
+                            HyperTextField(
                                 value = studentAccount,
                                 onValueChange = { studentAccount = it.trim() },
                                 label = { Text("学号 (account) *") },
@@ -840,7 +842,7 @@ fun ElectricityScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = pasteLink,
                                         onValueChange = { next ->
                                             pasteLink = next
@@ -858,7 +860,7 @@ fun ElectricityScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
+                                HyperTextField(
                                     value = roomVerify,
                                     onValueChange = { roomVerify = it },
                                     label = { Text("指定房间内部编码 roomverify（留空自动查绑定宿舍）") },
@@ -867,14 +869,14 @@ fun ElectricityScreen(
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = roomDisplayName,
                                         onValueChange = { roomDisplayName = it },
                                         label = { Text("宿舍昵称（可选）") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = thresholdText,
                                         onValueChange = { thresholdText = it.filter(Char::isDigit) },
                                         label = { Text("低电预警(度)") },
@@ -919,8 +921,11 @@ fun ElectricityScreen(
                 } else {
                     item(key = "cloud_tip") {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            shadowElevation = AppElevation.Card,
+                            shape = RoundedCornerShape(AppRadii.Nested),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                                .copy(alpha = 0.65f)
+                                .opaqueCardColor(MaterialTheme.colorScheme.surface),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -948,7 +953,7 @@ fun ElectricityScreen(
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                OutlinedTextField(
+                                HyperTextField(
                                     value = phone,
                                     onValueChange = { phone = it.filter(Char::isDigit).take(11) },
                                     label = { Text("11 位完美校园手机号") },
@@ -964,7 +969,7 @@ fun ElectricityScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        OutlinedTextField(
+                                        HyperTextField(
                                             value = smsCode,
                                             onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
                                             label = { Text("短信验证码") },
@@ -972,7 +977,7 @@ fun ElectricityScreen(
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                             modifier = Modifier.weight(1f),
                                         )
-                                        OutlinedButton(
+                                        HyperSecondaryButton(
                                             onClick = {
                                                 viewModel.sendWanxiaoSms(phone) {
                                                     smsCooldownDeadline = SmsCooldown.deadlineAfter(System.currentTimeMillis())
@@ -988,7 +993,7 @@ fun ElectricityScreen(
                                         }
                                     }
                                 } else {
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = password,
                                         onValueChange = { password = it },
                                         label = { Text("完美校园密码") },
@@ -1074,7 +1079,7 @@ fun ElectricityScreen(
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = schoolCode,
                                         onValueChange = { schoolCode = it.filter(Char::isDigit) },
                                         label = { Text("学校编码") },
@@ -1082,7 +1087,7 @@ fun ElectricityScreen(
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         modifier = Modifier.weight(1f),
                                     )
-                                    OutlinedTextField(
+                                    HyperTextField(
                                         value = payProId,
                                         onValueChange = { payProId = it.filter(Char::isDigit) },
                                         label = { Text("电费项目 ID") },
@@ -1093,7 +1098,7 @@ fun ElectricityScreen(
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
+                                    HyperSecondaryButton(
                                         onClick = {
                                             tab = ElectricityMode.DIRECT_ROOM
                                         },
@@ -1130,13 +1135,16 @@ fun ElectricityScreen(
                             }
                             items(state.historyRooms, key = { "hr_${it.id}" }) { hr ->
                                 Surface(
+                                    shadowElevation = AppElevation.Card,
                                     onClick = {
                                         viewModel.bindCloudRoom(schoolCode, payProId, "", hr) {
                                             editingConfig = false
                                         }
                                     },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(AppRadii.Nested),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                        .copy(alpha = 0.65f)
+                                        .opaqueCardColor(MaterialTheme.colorScheme.surface),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
@@ -1408,21 +1416,15 @@ private fun ElectricityModeTile(
     modifier: Modifier = Modifier,
 ) {
     Surface(
+        shadowElevation = if (selected) AppElevation.ControlFocused else AppElevation.Card,
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppRadii.Nested),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 0.8.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            },
-        ),
+        tonalElevation = 0.dp,
         modifier = modifier.height(58.dp),
     ) {
         Column(
@@ -1470,7 +1472,7 @@ private fun NodePickRow(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppRadii.Nested),
         color = if (picked) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -1496,10 +1498,13 @@ private fun BoundMeterRow(
 ) {
     val low = (meter.remainingKwh ?: Double.MAX_VALUE) <= lowThreshold
     Surface(
+        shadowElevation = AppElevation.Card,
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(AppRadii.Container),
         color = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            selected -> MaterialTheme.colorScheme.primaryContainer
+                .copy(alpha = 0.72f)
+                .opaqueCardColor(MaterialTheme.colorScheme.surface)
             else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
         modifier = Modifier.fillMaxWidth(),
@@ -1578,7 +1583,7 @@ private fun ElectricityHeroCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AppRadii.Control),
                 color = if (low) MaterialTheme.colorScheme.error.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 modifier = Modifier.size(38.dp),
             ) {
@@ -1742,7 +1747,7 @@ private fun DormWaterMeterCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AppRadii.Control),
                 color = waterTint.copy(alpha = 0.12f),
                 modifier = Modifier.size(38.dp),
             ) {
@@ -1800,7 +1805,7 @@ private fun DormWaterMeterCard(
                 )
             }
             Spacer(Modifier.weight(1f))
-            OutlinedButton(
+            HyperSecondaryButton(
                 onClick = onRecharge,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {

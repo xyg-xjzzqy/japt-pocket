@@ -77,7 +77,7 @@ class AppUpdateProtocolTest {
         val payload = """
             {
               "tag_name": "v2.1.0",
-              "name": "吉职口袋 v2.1.0",
+              "name": "吉通 v2.1.0",
               "body": "1. 新增设置与关于页\n2. 支持双通道软件更新",
               "published_at": "2026-04-01T08:30:00Z",
               "html_url": "https://github.com/octocat/japt-pocket/releases/tag/v2.1.0",

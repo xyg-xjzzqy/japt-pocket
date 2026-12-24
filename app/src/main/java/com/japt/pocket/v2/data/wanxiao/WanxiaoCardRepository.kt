@@ -8,7 +8,7 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
-import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -96,10 +96,25 @@ class WanxiaoCardRepository @Inject constructor(
     @Volatile
     private var knownCasEpoch: Long = authSession.currentCasAccountEpoch()
 
-    private val activeCacheTag = MutableStateFlow(initialActiveTag())
+    private val activeCacheTag = MutableStateFlow<String?>(null)
 
-    private val _connected = MutableStateFlow(computeHasSession())
+    private val _connected = MutableStateFlow(false)
     val sessionConnected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    init {
+        // 加密偏好的首次解密可能在 Keystore/Tink 上耗时，不放在 Hilt 构造首页 ViewModel 的主线程。
+        val genAtStart = generation
+        cleanupScope.launch {
+            val tag = initialActiveTag()
+            val connected = computeHasSession()
+            synchronized(stateLock) {
+                if (generation == genAtStart && knownCasEpoch == authSession.currentCasAccountEpoch()) {
+                    activeCacheTag.value = tag
+                    _connected.value = connected
+                }
+            }
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSnapshot(): Flow<CachedSnapshot<WanxiaoCardSnapshot>?> =
@@ -124,9 +139,7 @@ class WanxiaoCardRepository @Inject constructor(
 
     fun hasLoginSession(): Boolean {
         syncCasEpoch()
-        val active = computeHasSession()
-        if (_connected.value != active) _connected.value = active
-        return active
+        return _connected.value
     }
 
     fun savedPhoneHint(): String = tokenStore.getSecret(SEC_WANXIAO_PHONE).orEmpty()
@@ -411,26 +424,21 @@ class WanxiaoCardRepository @Inject constructor(
         )
         val collected = mutableListOf<WanxiaoCardTransaction>()
         for ((begin, end) in ranges) {
-            if (!lease.isValid()) throw StaleSessionException()
-            val param = buildJsonObject {
-                put("beginDate", begin)
-                put("endDate", end)
-                put("beginIndex", 0)
-                put("count", 30)
-            }.toString()
-            val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
-            if (!lease.isValid()) throw StaleSessionException()
-            if (isAuthExpiredResponse(raw)) {
-                throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
+            val result = collectTradePages { beginIndex, count ->
+                if (!lease.isValid()) throw StaleSessionException()
+                val param = buildTradeDetailParam(begin, end, beginIndex, count)
+                val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
+                if (!lease.isValid()) throw StaleSessionException()
+                if (isAuthExpiredResponse(raw)) {
+                    throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
+                }
+                parseTradeDetail(raw)
             }
-            val items = parseTradeDetail(raw)
-            collected += items
-            diag += "XYK_TRADE_DETAIL($begin~$end)：${items.size} 笔"
+            collected += result.items
+            val limitNote = if (result.reachedPageLimit) "，已达 $TRADE_DETAIL_MAX_PAGES 页上限" else ""
+            diag += "XYK_TRADE_DETAIL($begin~$end)：${result.items.size} 笔（${result.pagesFetched} 页$limitNote）"
         }
-        return collected
-            .distinctBy { it.id }
-            .sortedByDescending { it.timeText }
-            .take(50)
+        return mergeRecentTrades(collected)
     }
 
     private fun postXyk(token: String, method: String, paramJson: String): String {
@@ -770,6 +778,80 @@ class WanxiaoCardRepository @Inject constructor(
         private const val WANXIAO_VERSION = 10583101
         private const val WANXIAO_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/127.0.0.0 Mobile Safari/537.36 Wanxiao/5.8.6"
+        /** 完美校园流水接口的既有分页参数：beginIndex=0,count=30；按 0 基偏移量顺序翻页。 */
+        internal const val TRADE_DETAIL_PAGE_SIZE = 30
+        /** 每个月份区间最多翻 10 页（300 笔），防止服务端分页异常时无界请求。 */
+        internal const val TRADE_DETAIL_MAX_PAGES = 10
+
+        internal data class TradePagingResult(
+            val items: List<WanxiaoCardTransaction>,
+            val pagesFetched: Int,
+            val reachedPageLimit: Boolean,
+        )
+
+        internal fun buildTradeDetailParam(
+            beginDate: String,
+            endDate: String,
+            beginIndex: Int,
+            count: Int,
+        ): String = buildJsonObject {
+            put("beginDate", beginDate)
+            put("endDate", endDate)
+            put("beginIndex", beginIndex)
+            put("count", count)
+        }.toString()
+
+        /**
+         * 有界顺序翻页（纯逻辑，便于单测）：
+         * - 首次 beginIndex=0，之后按服务端已返回的原始条数递增；
+         * - 空页、返回少于 pageSize 的短页、重复页（整页 id 序列重复或整页均无新 id）立即停止；
+         * - 最多请求 maxPages 页，达到上限后标记 reachedPageLimit，供诊断显式暴露截断风险。
+         *
+         * 依据：现有请求固定发送 beginIndex=0,count=30，响应只有 body._result 与 data/list，
+         * 现有样本与解析器均未暴露可靠的总数字段，因此仅以页大小/空页/重复页/页数上限作为停止信号，
+         * 不猜测未证实的总数或越界参数。
+         */
+        internal fun collectTradePages(
+            pageSize: Int = TRADE_DETAIL_PAGE_SIZE,
+            maxPages: Int = TRADE_DETAIL_MAX_PAGES,
+            fetchPage: (beginIndex: Int, count: Int) -> List<WanxiaoCardTransaction>,
+        ): TradePagingResult {
+            require(pageSize > 0) { "pageSize must be positive" }
+            require(maxPages > 0) { "maxPages must be positive" }
+            val items = mutableListOf<WanxiaoCardTransaction>()
+            val seenIds = HashSet<String>()
+            val seenPages = HashSet<List<String>>()
+            var beginIndex = 0
+            var pages = 0
+            var reachedLimit = false
+            while (pages < maxPages) {
+                val page = fetchPage(beginIndex, pageSize)
+                pages += 1
+                if (page.isEmpty()) break
+                val pageIds = page.map { it.id }
+                val hasNewId = pageIds.any { it !in seenIds }
+                // 服务端忽略 beginIndex 重复返回同一页，或整页都是已见流水：停止，避免重复累积与死循环。
+                if (!seenPages.add(pageIds) || !hasNewId) break
+                items += page
+                seenIds += pageIds
+                if (page.size < pageSize) break
+                beginIndex += page.size
+                if (pages == maxPages) reachedLimit = true
+            }
+            return TradePagingResult(
+                items = items,
+                pagesFetched = pages,
+                reachedPageLimit = reachedLimit,
+            )
+        }
+
+        internal fun mergeRecentTrades(
+            collected: List<WanxiaoCardTransaction>,
+        ): List<WanxiaoCardTransaction> = collected
+            .distinctBy { it.id }
+            .sortedByDescending { it.timeText }
+            .take(50)
+
         // 密钥协商沿用当前已可用的 server.17wanxiao.com；短信/短信登录主端点改成与近期可用客户端
         // 一致的 app.17wanxiao.com，旧 app.59wanmei.com 只在确定请求尚未送达时兜底。
         internal const val URL_EXCHANGE_KEY = "https://server.17wanxiao.com/campus/cam_iface46/exchangeSecretkey.action"

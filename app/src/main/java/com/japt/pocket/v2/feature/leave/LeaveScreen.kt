@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.leave
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -7,11 +9,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -51,7 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -87,12 +91,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
@@ -103,6 +111,7 @@ import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.SkeletonHeroCard
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
@@ -118,6 +127,7 @@ import com.japt.pocket.v2.data.bpm.BpmField
 import com.japt.pocket.v2.data.bpm.BpmFieldKind
 import com.japt.pocket.v2.data.bpm.BpmFormParser
 import com.japt.pocket.v2.data.bpm.BpmLeaveForm
+import com.japt.pocket.v2.data.bpm.BpmSubmitOutcome
 import com.japt.pocket.v2.data.portal.AffairTab
 import com.japt.pocket.v2.data.portal.PortalAffairItem
 import com.japt.pocket.v2.data.portal.PortalAffairRepository
@@ -157,6 +167,9 @@ data class LeaveUiState(
     val requiresLogin: Boolean = false,
     val error: String? = null,
     val submitSuccessMessage: String? = null,
+    /** 未知写结果：服务端可能已建单，禁止再次提交，只能先到“我的申请”核对。 */
+    val submitResultPending: Boolean = false,
+    val submitPendingMessage: String? = null,
     val affairTab: AffairTab = AffairTab.APPLY,
     val affairs: List<PortalAffairItem> = emptyList(),
     val affairsUpdatedAt: Long = 0L,
@@ -165,6 +178,7 @@ data class LeaveUiState(
     val flowStepsByItemId: Map<String, List<PortalFlowStep>> = emptyMap(),
     val loadingFlowIds: Set<String> = emptySet(),
     val emptyFlowIds: Set<String> = emptySet(),
+    val flowErrorsByItemId: Map<String, String> = emptyMap(),
 )
 
 @HiltViewModel
@@ -183,16 +197,26 @@ class LeaveViewModel @Inject constructor(
     private var activeProcessId: String = SchoolConfig.BPM_LEAVE_PROCESS_ID
     private var loadJob: Job? = null
     private var affairJob: Job? = null
+    private var submitJob: Job? = null
+    private val flowJobs = mutableMapOf<String, Job>()
     private var lastCasVersion = Long.MIN_VALUE
+    private var lastAccountEpoch: Long = authSession.currentCasAccountEpoch()
     private var initialDelayDone = false
+    // 提交成功后到下一次加载成功之间，旧缓存（可能仍是刚提交的那份表单）不得重新进入可提交状态。
+    private var discardCachedFormUntilFreshLoad = false
 
     init {
         viewModelScope.launch {
             bpmClient.observeCachedLeaveForm().collect { cached ->
+                val epoch = authSession.currentCasAccountEpoch()
+                if (epoch != lastAccountEpoch || epoch != authSession.currentCasAccountEpoch()) return@collect
                 if (activeProcessId != SchoolConfig.BPM_LEAVE_PROCESS_ID) return@collect
+                if (discardCachedFormUntilFreshLoad) return@collect
                 val form = cached?.value ?: return@collect
                 _state.update { cur ->
-                    if (cur.form != null && cur.updatedAtMillis >= cached.updatedAtMillis) {
+                    if (epoch != authSession.currentCasAccountEpoch()) {
+                        cur
+                    } else if (cur.form != null && cur.updatedAtMillis >= cached.updatedAtMillis) {
                         cur
                     } else {
                         cur.applyForm(form, cached.updatedAtMillis, preserveUserEdits = false)
@@ -205,8 +229,10 @@ class LeaveViewModel @Inject constructor(
             selectedAffairTab.flatMapLatest { tab ->
                 affairRepo.observe(tab).map { tab to it }
             }.collect { (tab, cached) ->
+                val epoch = authSession.currentCasAccountEpoch()
+                if (epoch != lastAccountEpoch || epoch != authSession.currentCasAccountEpoch()) return@collect
                 _state.update { cur ->
-                    if (cur.affairTab != tab) {
+                    if (epoch != authSession.currentCasAccountEpoch() || cur.affairTab != tab) {
                         cur
                     } else {
                         cur.copy(
@@ -221,10 +247,17 @@ class LeaveViewModel @Inject constructor(
             combine(
                 authSession.connectedKinds,
                 authSession.casSessionVersion,
-            ) { kinds, ver -> (AuthKind.CAS in kinds) to ver }
+                authSession.casAccountEpoch,
+            ) { kinds, ver, epoch -> Triple(AuthKind.CAS in kinds, ver, epoch) }
                 .distinctUntilChanged()
-                .collect { (connected, ver) ->
-                    val changed = lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion
+                .collect { (connected, ver, epoch) ->
+                    val epochChanged = epoch != lastAccountEpoch
+                    if (epochChanged) {
+                        // 账号代次是身份边界：先作废旧账号所有在途工作并清空整个页面，再考虑为新账号加载。
+                        lastAccountEpoch = epoch
+                        resetForAccountBoundary(connected)
+                    }
+                    val changed = epochChanged || (lastCasVersion != Long.MIN_VALUE && ver != lastCasVersion)
                     lastCasVersion = ver
                     _state.update {
                         it.copy(
@@ -245,6 +278,28 @@ class LeaveViewModel @Inject constructor(
                 }
         }
     }
+
+    /**
+     * 退出/换号时一次性清空表单、审批人、备注、校验、提示、申请列表与流程轨迹，并取消所有旧账号 IO。
+     * loading/submitting 不能沿用旧请求的状态；重置为可交互的空页，连接态由新会话事件/调用方决定。
+     */
+    private fun resetForAccountBoundary(connected: Boolean) {
+        loadJob?.cancel()
+        loadJob = null
+        affairJob?.cancel()
+        affairJob = null
+        submitJob?.cancel()
+        submitJob = null
+        flowJobs.values.forEach { it.cancel() }
+        flowJobs.clear()
+        activeProcessId = SchoolConfig.BPM_LEAVE_PROCESS_ID
+        selectedAffairTab.value = AffairTab.APPLY
+        discardCachedFormUntilFreshLoad = true
+        _state.value = LeaveUiState(casConnected = connected)
+    }
+
+    private fun isAccountCurrent(epoch: Long): Boolean =
+        epoch == lastAccountEpoch && epoch == authSession.currentCasAccountEpoch()
 
     fun selectAffairTab(tab: AffairTab) {
         if (selectedAffairTab.value == tab) {
@@ -271,20 +326,27 @@ class LeaveViewModel @Inject constructor(
     fun refreshAffairs(tab: AffairTab = selectedAffairTab.value): Job? {
         if (!authSession.isConnected(AuthKind.CAS) || tab != selectedAffairTab.value) return null
         affairJob?.cancel()
+        val epoch = authSession.currentCasAccountEpoch()
         val job = viewModelScope.launch {
+            if (!isAccountCurrent(epoch)) return@launch
             _state.update {
-                it.copy(
-                    affairTab = tab,
-                    affairsLoading = true,
-                    affairsError = null,
-                    requiresLogin = false,
-                )
+                if (!isAccountCurrent(epoch)) {
+                    it
+                } else {
+                    it.copy(
+                        affairTab = tab,
+                        affairsLoading = true,
+                        affairsError = null,
+                        requiresLogin = false,
+                    )
+                }
             }
             try {
                 val items = affairRepo.refresh(tab)
+                if (!isAccountCurrent(epoch)) throw CancellationException("账号已切换，忽略旧事务响应")
                 val now = System.currentTimeMillis()
                 _state.update { cur ->
-                    if (cur.affairTab != tab) {
+                    if (!isAccountCurrent(epoch) || cur.affairTab != tab) {
                         cur
                     } else {
                         cur.copy(
@@ -298,6 +360,7 @@ class LeaveViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isAccountCurrent(epoch)) return@launch
                 _state.update {
                     it.copy(
                         affairsLoading = false,
@@ -306,6 +369,7 @@ class LeaveViewModel @Inject constructor(
                     )
                 }
             } catch (e: Throwable) {
+                if (!isAccountCurrent(epoch)) return@launch
                 _state.update {
                     it.copy(
                         affairsLoading = false,
@@ -321,17 +385,51 @@ class LeaveViewModel @Inject constructor(
     fun loadFlowRecord(item: PortalAffairItem) {
         val cur = _state.value
         if (item.id in cur.flowStepsByItemId || item.id in cur.loadingFlowIds || item.id in cur.emptyFlowIds) return
-        viewModelScope.launch {
-            _state.update { it.copy(loadingFlowIds = it.loadingFlowIds + item.id) }
-            val steps = runCatching { affairRepo.fetchFlowRecord(item) }.getOrDefault(emptyList())
-            _state.update { s ->
-                s.copy(
-                    loadingFlowIds = s.loadingFlowIds - item.id,
-                    flowStepsByItemId = if (steps.isNotEmpty()) s.flowStepsByItemId + (item.id to steps) else s.flowStepsByItemId,
-                    emptyFlowIds = if (steps.isEmpty()) s.emptyFlowIds + item.id else s.emptyFlowIds,
-                )
+        val epoch = authSession.currentCasAccountEpoch()
+        val job = viewModelScope.launch {
+            if (!isAccountCurrent(epoch)) return@launch
+            _state.update {
+                if (!isAccountCurrent(epoch)) {
+                    it
+                } else {
+                    it.copy(
+                        loadingFlowIds = it.loadingFlowIds + item.id,
+                        flowErrorsByItemId = it.flowErrorsByItemId - item.id,
+                    )
+                }
+            }
+            try {
+                val steps = affairRepo.fetchFlowRecord(item)
+                if (!isAccountCurrent(epoch)) throw CancellationException("账号已切换，忽略旧审批轨迹响应")
+                _state.update { s ->
+                    if (!isAccountCurrent(epoch)) {
+                        s
+                    } else {
+                        s.copy(
+                            loadingFlowIds = s.loadingFlowIds - item.id,
+                            flowStepsByItemId = if (steps.isNotEmpty()) s.flowStepsByItemId + (item.id to steps) else s.flowStepsByItemId,
+                            emptyFlowIds = if (steps.isEmpty()) s.emptyFlowIds + item.id else s.emptyFlowIds,
+                            flowErrorsByItemId = s.flowErrorsByItemId - item.id,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (isAccountCurrent(epoch)) {
+                    _state.update { it.copy(loadingFlowIds = it.loadingFlowIds - item.id) }
+                }
+                throw e
+            } catch (e: Throwable) {
+                if (!isAccountCurrent(epoch)) return@launch
+                // 失败不写 emptyFlowIds：空轨迹只有服务端明确返回空列表时才可缓存，失败必须可重试。
+                _state.update {
+                    it.copy(
+                        loadingFlowIds = it.loadingFlowIds - item.id,
+                        flowErrorsByItemId = it.flowErrorsByItemId + (item.id to e.toUserMessage()),
+                    )
+                }
             }
         }
+        flowJobs[item.id] = job
     }
 
     fun bindProcess(processId: String) {
@@ -349,6 +447,8 @@ class LeaveViewModel @Inject constructor(
                 validationErrors = emptySet(),
                 error = null,
                 submitSuccessMessage = null,
+                submitResultPending = false,
+                submitPendingMessage = null,
             )
         }
         if (authSession.isConnected(AuthKind.CAS)) {
@@ -363,27 +463,43 @@ class LeaveViewModel @Inject constructor(
     fun loadForm(preserveEdits: Boolean = false): Job? {
         if (!authSession.isConnected(AuthKind.CAS) || loadJob?.isActive == true) return null
         val targetProcessId = activeProcessId
+        val epoch = authSession.currentCasAccountEpoch()
         val job = viewModelScope.launch {
+            if (!isAccountCurrent(epoch)) return@launch
             _state.update {
-                it.copy(
-                    loading = true,
-                    error = null,
-                    requiresLogin = false,
-                    submitSuccessMessage = null,
-                )
+                if (!isAccountCurrent(epoch)) {
+                    it
+                } else {
+                    it.copy(
+                        loading = true,
+                        error = null,
+                        requiresLogin = false,
+                        submitSuccessMessage = null,
+                    )
+                }
             }
             try {
                 val form = bpmClient.loadLeaveForm(processId = targetProcessId)
+                if (!isAccountCurrent(epoch) || activeProcessId != targetProcessId) {
+                    throw CancellationException("账号或流程已切换，忽略旧表单响应")
+                }
                 val now = System.currentTimeMillis()
                 _state.update { cur ->
-                    cur.applyForm(form, now, preserveUserEdits = preserveEdits && cur.form != null)
-                        .copy(loading = false, error = null, requiresLogin = false)
+                    if (!isAccountCurrent(epoch) || activeProcessId != targetProcessId) {
+                        cur
+                    } else {
+                        discardCachedFormUntilFreshLoad = false
+                        cur.applyForm(form, now, preserveUserEdits = preserveEdits && cur.form != null)
+                            .copy(loading = false, error = null, requiresLogin = false)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isAccountCurrent(epoch) || activeProcessId != targetProcessId) return@launch
                 _state.update { it.copy(loading = false, requiresLogin = true, error = e.toUserMessage()) }
             } catch (e: Throwable) {
+                if (!isAccountCurrent(epoch) || activeProcessId != targetProcessId) return@launch
                 _state.update { it.copy(loading = false, error = e.toUserMessage()) }
             }
         }
@@ -416,8 +532,13 @@ class LeaveViewModel @Inject constructor(
                     if (startField != null && endField != null && daysField != null) {
                         val sVal = nextMap[startField.key].orEmpty()
                         val eVal = nextMap[endField.key].orEmpty()
-                        computeLeaveDays(sVal, eVal)?.let { computed ->
+                        val computed = computeLeaveDays(sVal, eVal)
+                        if (computed != null) {
                             nextMap[daysField.key] = computed
+                            autoFilledKey = daysField.key
+                        } else if (sVal.isNotBlank() && eVal.isNotBlank()) {
+                            // 结束早于开始或起止相同：之前自动回填的天数已经失效，必须清掉。
+                            nextMap[daysField.key] = ""
                             autoFilledKey = daysField.key
                         }
                     }
@@ -445,14 +566,55 @@ class LeaveViewModel @Inject constructor(
     }
 
     fun resetAfterSuccess() {
-        _state.update { it.copy(submitSuccessMessage = null) }
-        loadForm()
+        if (_state.value.submitting || _state.value.submitResultPending) return
+        clearAndReloadForm()
+    }
+
+    /** 仅由用户核对完“我的申请”后显式调用：明确承担再次填写/提交的责任，绝不由失败回调自动触发。 */
+    fun resetAfterUnconfirmed() {
+        val cur = _state.value
+        if (!cur.submitResultPending || cur.submitting) return
+        clearAndReloadForm()
+    }
+
+    private fun clearAndReloadForm() {
+        // 作废在途加载（可能带回旧表单或旧缓存），并立即清空一切可提交状态。
+        loadJob?.cancel()
+        loadJob = null
+        discardCachedFormUntilFreshLoad = true
+        _state.update {
+            it.copy(
+                form = null,
+                updatedAtMillis = 0L,
+                fieldValues = emptyMap(),
+                selectedApprover = null,
+                remark = "",
+                validationErrors = emptySet(),
+                submitting = false,
+                error = null,
+                submitSuccessMessage = null,
+                submitResultPending = false,
+                submitPendingMessage = null,
+                requiresLogin = false,
+                loading = true,
+            )
+        }
+        if (loadForm() == null) {
+            // 未登录：不保持 loading 假态，交由登录失效/未连接页面处理。
+            _state.update {
+                it.copy(
+                    loading = false,
+                    requiresLogin = !authSession.isConnected(AuthKind.CAS),
+                )
+            }
+        }
     }
 
     fun submit(onValidationFailed: (List<String>) -> Unit) {
+        val epoch = authSession.currentCasAccountEpoch()
         val cur = _state.value
         val form = cur.form ?: return
-        if (cur.submitting) return
+        if (cur.submitting || cur.submitResultPending || !isAccountCurrent(epoch)) return
 
         val audit = BpmFormParser.auditSubmission(form, cur.fieldValues)
         if (audit.blockers.isNotEmpty()) {
@@ -465,47 +627,109 @@ class LeaveViewModel @Inject constructor(
             }
             return
         }
+        val rangeIssue = leaveDateRangeIssue(form, cur.fieldValues)
+        if (rangeIssue != null) {
+            _state.update {
+                it.copy(
+                    validationErrors = emptySet(),
+                    error = rangeIssue,
+                    submitSuccessMessage = null,
+                )
+            }
+            return
+        }
         if (audit.missingRequired.isNotEmpty()) {
             _state.update { it.copy(validationErrors = audit.missingRequired.map { f -> f.key }.toSet()) }
             onValidationFailed(audit.missingLabels)
             return
         }
 
-        viewModelScope.launch {
-            _state.update { it.copy(submitting = true, error = null, requiresLogin = false) }
+        val job = viewModelScope.launch {
+            if (!isAccountCurrent(epoch)) return@launch
+            _state.update {
+                if (!isAccountCurrent(epoch)) {
+                    it
+                } else {
+                    it.copy(
+                        submitting = true,
+                        error = null,
+                        requiresLogin = false,
+                        submitResultPending = false,
+                        submitPendingMessage = null,
+                    )
+                }
+            }
             try {
-                val result = bpmClient.submitLeaveForm(
+                val result = bpmClient.submitLeaveFormChecked(
                     form = form,
                     values = cur.fieldValues,
                     selectedApprover = cur.selectedApprover,
                     remark = cur.remark,
                 )
-                if (result.success) {
-                    _state.update {
-                        it.copy(
-                            submitting = false,
-                            submitSuccessMessage = result.message,
-                            error = null,
-                        )
+                if (!isAccountCurrent(epoch)) throw CancellationException("账号已切换，忽略旧提交结果")
+                when (result.outcome) {
+                    BpmSubmitOutcome.SUCCESS -> {
+                        _state.update {
+                            if (!isAccountCurrent(epoch)) {
+                                it
+                            } else {
+                                it.copy(
+                                    submitting = false,
+                                    submitSuccessMessage = result.message,
+                                    submitResultPending = false,
+                                    submitPendingMessage = null,
+                                    error = null,
+                                )
+                            }
+                        }
+                        // 后台同步最新「我的申请」列表，便于用户一键查看刚提交的请假进度
+                        viewModelScope.launch {
+                            if (isAccountCurrent(epoch)) {
+                                runCatching { affairRepo.refresh(AffairTab.APPLY) }
+                            }
+                        }
                     }
-                    // 后台同步最新「我的申请」列表，便于用户一键查看刚提交的请假进度
-                    viewModelScope.launch { runCatching { affairRepo.refresh(AffairTab.APPLY) } }
-                } else {
-                    _state.update {
-                        it.copy(
-                            submitting = false,
-                            error = result.message,
-                        )
+                    BpmSubmitOutcome.RESULT_UNCONFIRMED -> {
+                        _state.update {
+                            if (!isAccountCurrent(epoch)) {
+                                it
+                            } else {
+                                it.copy(
+                                    submitting = false,
+                                    submitSuccessMessage = null,
+                                    submitResultPending = true,
+                                    submitPendingMessage = result.message,
+                                    error = null,
+                                )
+                            }
+                        }
+                    }
+                    BpmSubmitOutcome.REJECTED -> {
+                        _state.update {
+                            if (!isAccountCurrent(epoch)) {
+                                it
+                            } else {
+                                it.copy(
+                                    submitting = false,
+                                    submitResultPending = false,
+                                    submitPendingMessage = null,
+                                    error = result.message,
+                                )
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
+                if (!isAccountCurrent(epoch)) return@launch
                 _state.update { it.copy(submitting = false, requiresLogin = true, error = e.toUserMessage()) }
             } catch (e: Throwable) {
+                if (!isAccountCurrent(epoch)) return@launch
                 _state.update { it.copy(submitting = false, error = e.toUserMessage()) }
             }
         }
+        submitJob = job
     }
 
     private fun LeaveUiState.applyForm(
@@ -557,6 +781,7 @@ fun LeaveScreen(
     val haptics = LocalHapticFeedback.current
     val isStandardLeave = processId == SchoolConfig.BPM_LEAVE_PROCESS_ID
     var mainTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+    val reduceMotion = rememberReduceMotion()
 
     LaunchedEffect(processId) {
         viewModel.bindProcess(processId)
@@ -569,19 +794,15 @@ fun LeaveScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val form = state.form
-    val hasUnsavedDraft = remember(mainTab, form, state.fieldValues, state.remark, state.submitSuccessMessage) {
-        if (mainTab != 0 || form == null || !state.submitSuccessMessage.isNullOrBlank()) {
-            false
-        } else if (state.remark.isNotBlank()) {
-            true
-        } else {
-            form.fields.any { f ->
-                if (!f.isEditable) return@any false
-                val baseline = form.initialValues[f.key] ?: f.value
-                val current = state.fieldValues[f.key].orEmpty()
-                current.isNotBlank() && current != baseline
-            }
-        }
+    val hasUnsavedDraft = remember(form, state.fieldValues, state.selectedApprover, state.remark, state.submitSuccessMessage) {
+        LeaveDraftPolicy.shouldInterceptBack(
+            mainTab = mainTab,
+            form = form,
+            fieldValues = state.fieldValues,
+            selectedApprover = state.selectedApprover,
+            remark = state.remark,
+            submitSuccessMessage = state.submitSuccessMessage,
+        )
     }
 
     fun attemptBack() {
@@ -606,6 +827,9 @@ fun LeaveScreen(
     }
     val submissionAudit = remember(form, state.fieldValues) {
         form?.let { BpmFormParser.auditSubmission(it, state.fieldValues) }
+    }
+    val dateRangeIssue = remember(form, state.fieldValues) {
+        form?.let { leaveDateRangeIssue(it, state.fieldValues) }
     }
 
     LaunchedEffect(state.submitSuccessMessage) {
@@ -686,7 +910,13 @@ fun LeaveScreen(
 
             AnimatedContent(
                 targetState = mainTab,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                transitionSpec = {
+                    fadeIn(
+                        animationSpec = if (reduceMotion) snap<Float>() else AppMotion.enterSpec<Float>(),
+                    ) togetherWith fadeOut(
+                        animationSpec = if (reduceMotion) snap<Float>() else AppMotion.exitSpec<Float>(),
+                    )
+                },
                 label = "leave_main_tab",
                 modifier = Modifier.weight(1f),
             ) { activeTab ->
@@ -760,11 +990,59 @@ fun LeaveScreen(
                                 ) {
                                     Text("查看进度")
                                 }
-                                OutlinedButton(
+                                HyperSecondaryButton(
                                     onClick = viewModel::resetAfterSuccess,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("再填一份")
+                                }
+                            }
+                        }
+                    }
+                    return@LazyColumn
+                }
+
+                if (state.submitResultPending) {
+                    item(key = "submit_unconfirmed") {
+                        BentoCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MorphIcon(AppIcons.Warning, contentDescription = null, active = true)
+                                Text(
+                                    "提交结果待确认",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                state.submitPendingMessage
+                                    ?: "服务端可能已经受理申请，请先到「我的申请」核对是否已生成记录，勿重复提交。",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        // 仅切到列表核对，不把旧表单或待确认标记带入新事务，也不自动重新填写/提交。
+                                        viewModel.selectAffairTab(AffairTab.APPLY)
+                                        mainTab = 1
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("先核对我的申请")
+                                }
+                                HyperSecondaryButton(
+                                    onClick = viewModel::resetAfterUnconfirmed,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("已核对，重新填写")
                                 }
                             }
                         }
@@ -803,6 +1081,7 @@ fun LeaveScreen(
                 // 1. 顶部流程状态卡（Miuix 大圆角纯白卡片）
                 item(key = "form_header") {
                     Surface(
+                        shadowElevation = AppElevation.Card,
                         shape = MaterialTheme.shapes.extraLarge,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -815,7 +1094,7 @@ fun LeaveScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(AppRadii.Control),
                                     color = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(36.dp),
@@ -1013,6 +1292,7 @@ fun LeaveScreen(
                                 .orEmpty()
                             val submitIssues = when {
                                 submitBlockers.isNotEmpty() -> submitBlockers
+                                dateRangeIssue != null -> listOf(dateRangeIssue)
                                 submitMissingLabels.isNotEmpty() -> listOf(
                                     "请先填写必填项：${submitMissingLabels.take(5).joinToString("、")}",
                                 )
@@ -1026,7 +1306,11 @@ fun LeaveScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Text(
-                                            text = if (submitBlockers.isNotEmpty()) "暂不能提交，请先处理以下问题：" else "还有必填项未填写：",
+                                            text = when {
+                                                submitBlockers.isNotEmpty() -> "暂不能提交，请先处理以下问题："
+                                                dateRangeIssue != null -> "时间范围有误："
+                                                else -> "还有必填项未填写："
+                                            },
                                             style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                         )
@@ -1045,8 +1329,11 @@ fun LeaveScreen(
                             Button(
                                 onClick = {
                                     val blockers = submissionAudit?.blockers.orEmpty()
+                                    val rangeIssue = dateRangeIssue
                                     if (blockers.isNotEmpty()) {
                                         scope.launch { snackbar.showSnackbar(blockers.first()) }
+                                    } else if (rangeIssue != null) {
+                                        scope.launch { snackbar.showSnackbar(rangeIssue) }
                                     } else {
                                         viewModel.submit { missingLabels ->
                                             scope.launch {
@@ -1057,7 +1344,7 @@ fun LeaveScreen(
                                         }
                                     }
                                 },
-                                enabled = !state.submitting && !state.loading && submitIssues.isEmpty(),
+                                enabled = !state.submitting && !state.loading && dateRangeIssue == null && submitIssues.isEmpty(),
                                 shape = CorporateButtonShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1326,7 +1613,7 @@ private fun NativeBpmFieldControl(
                                 onValueChange(formatStepDays(next))
                             },
                             enabled = canDecrement,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(AppRadii.Control),
                             color = if (canDecrement) {
                                 MaterialTheme.colorScheme.surfaceContainer
                             } else {
@@ -1342,7 +1629,7 @@ private fun NativeBpmFieldControl(
                                     modifier = Modifier
                                         .width(13.dp)
                                         .height(2.dp)
-                                        .clip(RoundedCornerShape(999.dp))
+                                        .clip(RoundedCornerShape(AppRadii.Pill))
                                         .background(
                                             if (canDecrement) {
                                                 MaterialTheme.colorScheme.onSurface
@@ -1377,7 +1664,7 @@ private fun NativeBpmFieldControl(
                                 onValueChange(formatStepDays(next))
                             },
                             enabled = canIncrement,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(AppRadii.Control),
                             color = if (canIncrement) {
                                 MaterialTheme.colorScheme.surfaceContainer
                             } else {
@@ -1429,9 +1716,10 @@ private fun NativeBpmFieldControl(
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onValueChange(preset)
                                 },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(AppRadii.Pill),
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        .opaqueCardColor(MaterialTheme.colorScheme.surface)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
@@ -1440,11 +1728,8 @@ private fun NativeBpmFieldControl(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                border = if (selected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                                } else {
-                                    null
-                                },
+                                tonalElevation = 0.dp,
+                                shadowElevation = if (selected) AppElevation.ControlFocused else AppElevation.Card,
                                 interactionSource = chipInteraction,
                                 modifier = Modifier.hyperSpringPress(chipInteraction, pressedScale = 0.94f),
                             ) {
@@ -1694,7 +1979,7 @@ private fun NativeBpmFieldControl(
         BpmFieldKind.SWITCH -> {
             val checked = value.equals("true", ignoreCase = true) || value == "1" || value == "是"
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(AppRadii.Nested),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1777,33 +2062,37 @@ private fun HyperCompactTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isError -> MaterialTheme.colorScheme.error
-            focused -> MaterialTheme.colorScheme.primary
-            else -> Color.Transparent
-        },
-        animationSpec = tween(150),
-        label = "compact_input_border",
-    )
+    val reduceMotion = rememberReduceMotion()
+    // 聚焦/错误态的背景色与投影属于即时反馈，统一走 ≤90ms 的 feedbackSpec。
     val bgColor by animateColorAsState(
-        targetValue = if (focused) {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
+        targetValue = when {
+            isError -> MaterialTheme.colorScheme.errorContainer
+            focused -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainer
         },
-        animationSpec = tween(150),
+        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
         label = "compact_input_bg",
     )
+    val lift by animateDpAsState(
+        targetValue = when {
+            isError || focused -> AppElevation.ControlFocused
+            else -> AppElevation.Card
+        },
+        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
+        label = "compact_input_lift",
+    )
 
-    // Miuix 柔灰圆润输入框（12dp 圆角，默认无硬框，聚焦平滑浮起主色描边）
+    // Miuix 柔灰圆润输入框：用集合色与动态投影表达聚焦/错误，不绘制描边。
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = tween(150)),
-        shape = RoundedCornerShape(12.dp),
+            // 输入内容撑高布局属于常规入场变化，保留原布局行为，仅统一时长与曲线。
+            .animateContentSize(animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec()),
+        shape = RoundedCornerShape(AppRadii.Control),
         color = bgColor,
-        border = if (focused || isError) BorderStroke(1.5.dp, borderColor) else null,
+        contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = lift,
     ) {
         Row(
             modifier = Modifier
@@ -1833,7 +2122,7 @@ private fun HyperCompactTextField(
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
-                        style = textStyle.copy(textAlign = textAlign),
+                        style = textStyle.copy(textAlign = textAlign).tabular(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1846,7 +2135,7 @@ private fun HyperCompactTextField(
                     singleLine = singleLine,
                     minLines = if (singleLine) 1 else minLines,
                     maxLines = if (singleLine) 1 else maxLines,
-                    textStyle = textStyle.copy(
+                    textStyle = textStyle.tabular().copy(
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = textAlign,
                     ),
@@ -1888,12 +2177,17 @@ private fun PickerFieldBox(
         )
         Spacer(Modifier.height(6.dp))
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = if (isError) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null,
+            shape = RoundedCornerShape(AppRadii.Control),
+            color = if (isError) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+            tonalElevation = 0.dp,
+            shadowElevation = if (isError) AppElevation.ControlFocused else AppElevation.Card,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(AppRadii.Control))
                 .clickable(onClick = onClick),
         ) {
             Row(
@@ -2037,6 +2331,27 @@ private fun computeLeaveDays(startRaw: String, endRaw: String): String? {
     return if (days % 1.0 == 0.0) days.toInt().toString() else "%.1f".format(days)
 }
 
+/**
+ * 起止日期/时间都存在但无法推算出正数假期的唯一合法情形是：同一天纯日期（算 1 天）。
+ * 其余 null 都是无效范围：结束早于开始，或带时刻时结束不晚于开始。
+ */
+internal fun leaveDateRangeIssue(form: BpmLeaveForm, values: Map<String, String>): String? {
+    val rangeKinds = setOf(BpmFieldKind.DATE, BpmFieldKind.DATETIME)
+    val startField = form.fields.firstOrNull {
+        it.isEditable && it.kind in rangeKinds &&
+            (it.label.contains("开始") || it.label.contains("离校") || it.key.lowercase().contains("ks") || it.key.lowercase().contains("start"))
+    } ?: return null
+    val endField = form.fields.firstOrNull {
+        it.isEditable && it.kind in rangeKinds && it.key != startField.key &&
+            (it.label.contains("结束") || it.label.contains("返校") || it.key.lowercase().contains("js") || it.key.lowercase().contains("end"))
+    } ?: return null
+    val sVal = values[startField.key].orEmpty()
+    val eVal = values[endField.key].orEmpty()
+    if (sVal.isBlank() || eVal.isBlank()) return null
+    if (computeLeaveDays(sVal, eVal) != null) return null
+    return "开始、结束时间无效：结束时间必须晚于开始时间，请重新选择。"
+}
+
 private fun parseInitialDateMillis(raw: String): Long? {
     val datePart = Regex("""(\d{4})-(\d{1,2})-(\d{1,2})""").find(raw) ?: return null
     val y = datePart.groupValues[1].toIntOrNull() ?: return null
@@ -2068,6 +2383,7 @@ private fun AffairsTrackerTab(
     onLoadFlow: (PortalAffairItem) -> Unit,
     onSwitchToApply: () -> Unit,
 ) {
+    val reduceMotion = rememberReduceMotion()
     HyperPullToRefreshBox(
         onRefreshJob = { if (state.casConnected) onRefresh() else null },
         enabled = state.casConnected,
@@ -2175,8 +2491,18 @@ private fun AffairsTrackerTab(
                         steps = state.flowStepsByItemId[item.id],
                         loadingFlow = item.id in state.loadingFlowIds,
                         emptyFlow = item.id in state.emptyFlowIds,
+                        flowError = state.flowErrorsByItemId[item.id],
                         onExpand = { onLoadFlow(item) },
-                        modifier = Modifier.animateItem(),
+                        // 申请卡片：入场/退出与排序落位全部走 AppMotion；减弱动效时关闭条目动画。
+                        modifier = if (reduceMotion) {
+                            Modifier
+                        } else {
+                            Modifier.animateItem(
+                                fadeInSpec = AppMotion.enterSpec<Float>(),
+                                placementSpec = AppMotion.settleSpec<IntOffset>(),
+                                fadeOutSpec = AppMotion.exitSpec<Float>(),
+                            )
+                        },
                     )
                 }
             }
@@ -2192,10 +2518,12 @@ private fun AffairItemCard(
     steps: List<PortalFlowStep>?,
     loadingFlow: Boolean,
     emptyFlow: Boolean,
+    flowError: String?,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember(item.id) { mutableStateOf(false) }
+    val reduceMotion = rememberReduceMotion()
 
     val statusStyle = when {
         item.status.contains("退回") || item.status.contains("驳回") || item.status.contains("撤回") ->
@@ -2272,7 +2600,14 @@ private fun AffairItemCard(
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        // 审批轨迹是卡片内的小面积展开内容，保持常规 300ms 入场/退出；大面积面板才用 largePanelEnter。
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(animationSpec = if (reduceMotion) snap<Float>() else AppMotion.enterSpec<Float>()) +
+                expandVertically(animationSpec = if (reduceMotion) snap<IntSize>() else AppMotion.enterSpec<IntSize>()),
+            exit = fadeOut(animationSpec = if (reduceMotion) snap<Float>() else AppMotion.exitSpec<Float>()) +
+                shrinkVertically(animationSpec = if (reduceMotion) snap<IntSize>() else AppMotion.exitSpec<IntSize>()),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2380,6 +2715,22 @@ private fun AffairItemCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    flowError != null -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "审批流转记录加载失败：$flowError",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            TextButton(
+                                onClick = onExpand,
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            ) {
+                                Text("重试加载", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }

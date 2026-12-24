@@ -3,7 +3,7 @@ package com.japt.pocket.v2.data.logistics
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
-import com.japt.pocket.v2.data.library.AccountEpochGuard
+import com.japt.pocket.v2.core.security.AccountEpochGuard
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow

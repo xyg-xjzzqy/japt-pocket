@@ -8,8 +8,8 @@ import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.TokenStore
-import com.japt.pocket.v2.data.library.RequestOriginPolicy
-import com.japt.pocket.v2.data.portal.PortalWire
+import com.japt.pocket.v2.core.security.RequestOriginPolicy
+import com.japt.pocket.v2.core.network.PortalWire
 import com.japt.pocket.v2.domain.auth.appendCasTicket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

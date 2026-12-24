@@ -23,8 +23,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -83,7 +83,7 @@ fun CourseEditSheet(
                 style = MaterialTheme.typography.titleLarge,
             )
 
-            OutlinedTextField(
+            HyperTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("课程名称") },
@@ -91,14 +91,14 @@ fun CourseEditSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                HyperTextField(
                     value = room,
                     onValueChange = { room = it },
                     label = { Text("教室地点") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = teacher,
                     onValueChange = { teacher = it },
                     label = { Text("任课教师") },
@@ -118,7 +118,7 @@ fun CourseEditSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                HyperTextField(
                     value = startSec,
                     onValueChange = { startSec = it.filter(Char::isDigit) },
                     label = { Text("开始节次") },
@@ -126,7 +126,7 @@ fun CourseEditSheet(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = endSec,
                     onValueChange = { endSec = it.filter(Char::isDigit) },
                     label = { Text("结束节次") },
@@ -137,7 +137,7 @@ fun CourseEditSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                HyperTextField(
                     value = weekFrom,
                     onValueChange = { weekFrom = it.filter(Char::isDigit) },
                     label = { Text("起始周") },
@@ -145,7 +145,7 @@ fun CourseEditSheet(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = weekTo,
                     onValueChange = { weekTo = it.filter(Char::isDigit) },
                     label = { Text("结束周") },
@@ -193,7 +193,7 @@ fun CourseEditSheet(
                 }
             }
 
-            OutlinedTextField(
+            HyperTextField(
                 value = note,
                 onValueChange = { note = it },
                 label = { Text("备注") },
@@ -202,7 +202,7 @@ fun CourseEditSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除") }
+                    HyperSecondaryButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除") }
                 }
                 Button(
                     onClick = {

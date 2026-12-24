@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.auth
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
@@ -29,8 +30,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -313,7 +314,7 @@ fun CasLoginScreen(
                         Button(onClick = onOpenZfLogin, modifier = Modifier.weight(1f)) {
                             Text("单独登录教务")
                         }
-                        OutlinedButton(onClick = onDone, modifier = Modifier.weight(1f)) {
+                        HyperSecondaryButton(onClick = onDone, modifier = Modifier.weight(1f)) {
                             Text("直接进入首页")
                         }
                     }
@@ -327,7 +328,7 @@ fun CasLoginScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(AppRadii.Control),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(36.dp),
@@ -350,7 +351,7 @@ fun CasLoginScreen(
             }
 
             BentoCard(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
+                HyperTextField(
                     value = account,
                     onValueChange = { account = it },
                     label = { Text("学号") },
@@ -362,7 +363,7 @@ fun CasLoginScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                HyperTextField(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text("校园账号密码") },
@@ -392,7 +393,7 @@ fun CasLoginScreen(
                     )
                     if (inputIssue.fixableByHalfWidth) {
                         Spacer(Modifier.height(6.dp))
-                        OutlinedButton(onClick = {
+                        HyperSecondaryButton(onClick = {
                             account = LoginInput.toHalfWidth(account)
                             password = LoginInput.toHalfWidth(password)
                         }) {
@@ -407,7 +408,7 @@ fun CasLoginScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
+                    HyperTextField(
                         value = captchaCode,
                         onValueChange = { captchaCode = it },
                         label = { Text("图形验证码") },
@@ -439,7 +440,7 @@ fun CasLoginScreen(
 
                 if (state.needsOtp) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
+                    HyperTextField(
                         value = otpCode,
                         onValueChange = { otpCode = it },
                         label = { Text("动态口令（OTP）") },
@@ -574,11 +575,11 @@ private fun CaptchaPreviewBox(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppRadii.Nested),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier
             .size(width = 116.dp, height = 54.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AppRadii.Nested))
             .clickable(enabled = !loading, onClick = onRefresh),
     ) {
         Box(contentAlignment = Alignment.Center) {

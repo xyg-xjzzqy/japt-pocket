@@ -128,10 +128,16 @@ object ZfGradeSyncPolicy {
         return "teacher:$teacher"
     }
 
-    private fun attemptRank(g: ZfGrade): Int = when (g.passed) {
-        true -> 3
-        null -> 2
-        false -> 1
+    /**
+     * 同课程多次修读时先看是否通过，已通过优先于未通过/未知；
+     * 同一通过状态下由 [scoreRank] 取最高成绩，不因“重修/补考”标签而无依据地降低已被认可的分数。
+     */
+    private fun attemptRank(g: ZfGrade): Int {
+        return when (g.passed) {
+            true -> 3
+            null -> 2
+            false -> 1
+        }
     }
 
     private fun scoreRank(g: ZfGrade): Double =
@@ -155,11 +161,14 @@ class GradeCacheCommitter(
     suspend fun commit(
         plan: List<Pair<String, GradeSnapshot>>,
         now: Long,
+        canRollback: () -> Boolean = { true },
         stillValid: () -> Boolean = { true },
     ): Result<Unit> {
         if (plan.isEmpty()) return Result.success(Unit)
+        if (!stillValid()) return Result.failure(CancellationException("成绩同步已被新的请求取代"))
         val backups = ArrayList<Pair<String, CachedGradeSnapshot?>>(plan.size)
         for ((key, _) in plan) {
+            if (!stillValid()) return Result.failure(CancellationException("成绩同步已被新的请求取代"))
             backups += key to read(key)
         }
         var written = 0
@@ -176,6 +185,8 @@ class GradeCacheCommitter(
             var rollbackError: Throwable? = null
             for (i in 0 until written) {
                 val (key, old) = backups[i]
+                // 账号换主后旧备份已经不属于当前用户，绝不能用它“恢复”新账号的缓存。
+                if (!canRollback()) break
                 try {
                     if (old == null) remove(key) else write(key, old.snapshot, old.updatedAtMillis)
                 } catch (t: Throwable) {

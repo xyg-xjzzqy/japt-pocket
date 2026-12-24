@@ -148,6 +148,9 @@ object AppUpdateProtocol {
     fun normalizeHttpUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
+        // 未编码的空白/控制字符不是合法 URL 的一部分；尤其要拒绝混入 CR/LF 的“已带协议”链接，
+        // 不能把原始控制字符继续传给下载器或外部打开组件。
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return ""
         val lower = trimmed.lowercase(Locale.ROOT)
         return when {
             lower.startsWith("https://") || lower.startsWith("http://") -> trimmed

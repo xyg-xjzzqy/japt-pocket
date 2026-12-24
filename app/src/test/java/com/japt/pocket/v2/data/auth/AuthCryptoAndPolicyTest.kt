@@ -4,8 +4,8 @@ import com.japt.pocket.v2.core.crypto.Crypto
 import com.japt.pocket.v2.domain.auth.CasTokenPolicy
 import com.japt.pocket.v2.domain.auth.LoginInput
 import com.japt.pocket.v2.domain.auth.appendCasTicket
-import com.japt.pocket.v2.domain.auth.casServiceFromCasLocation
-import com.japt.pocket.v2.domain.auth.looksLikeCasLoginUrl
+import com.japt.pocket.v2.core.network.casServiceFromCasLocation
+import com.japt.pocket.v2.core.network.looksLikeCasLoginUrl
 import com.japt.pocket.v2.domain.auth.looksLikeTgtGone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -46,7 +46,10 @@ data class ZfGrade(
 }
 
 object GradeScale {
-    private val NEGATIVE = arrayOf("不及格", "不合格", "未通过", "没通过", "未及格", "差", "未合格")
+    private val NEGATIVE = arrayOf(
+        "不及格", "不合格", "不通过", "未通过", "没通过", "没有通过", "未能通过", "未获通过",
+        "不予通过", "未及格", "未合格", "没过", "未过", "差",
+    )
     private val POSITIVE = arrayOf("优秀", "良好", "中等", "及格", "合格", "通过", "优", "良", "中")
     private val NEUTRAL = arrayOf("缺考", "缺勤", "缓考", "免修", "未修", "作弊", "违纪", "取消考试", "待定")
     const val PASS_LINE = 60.0

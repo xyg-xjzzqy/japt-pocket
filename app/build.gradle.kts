@@ -26,8 +26,8 @@ android {
         applicationId = "com.japt.pocket.v2"
         minSdk = 31
         targetSdk = 36
-        versionCode = 7
-        versionName = "2.3.2"
+        versionCode = 8
+        versionName = "2.4.0"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
     }
 
@@ -132,6 +132,8 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
+    // 顺丰极验 / 京东 JCAP / 拼多多官方验证页：仅用于隔离的 WebView 登录宿主。
+    implementation("androidx.webkit:webkit:1.12.1")
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
@@ -147,4 +149,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.kotest.property)
+    // Android 单元测试里的 org.json 是空桩；用真实实现覆盖登录回调 JSON 解析的状态机测试。
+    testImplementation("org.json:json:20240303")
 }

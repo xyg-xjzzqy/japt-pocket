@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.settings
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.BuildConfig
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -82,6 +84,7 @@ private val OPEN_SOURCE_ITEMS = listOf(
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
+    onOpenSponsor: () -> Unit,
 ) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -131,6 +134,7 @@ fun AboutScreen(
         ) {
             // ① 名称与版本号
             Surface(
+                shadowElevation = AppElevation.Card,
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
@@ -143,7 +147,7 @@ fun AboutScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(AppRadii.Nested),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(48.dp),
@@ -154,7 +158,7 @@ fun AboutScreen(
                     }
                     Column {
                         Text(
-                            text = "吉职口袋",
+                            text = "吉通",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -168,10 +172,66 @@ fun AboutScreen(
                 }
             }
 
-            // ② 技术栈
+            // ② 赞助支持
+            AboutSectionLabel("支持作者")
+
+            Surface(
+                onClick = onOpenSponsor,
+                shadowElevation = AppElevation.Card,
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(AppSpacing.HeroPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(AppRadii.Nested),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            MorphIcon(
+                                icon = AppIcons.VolunteerHeart,
+                                contentDescription = null,
+                                size = 24.dp,
+                                active = true,
+                                drawOnEnter = true,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "赞助支持",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "请作者喝杯咖啡，感谢你的支持",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    MorphIcon(
+                        icon = AppIcons.ChevronRight,
+                        contentDescription = "查看赞助支持",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 20.dp,
+                    )
+                }
+            }
+
+            // ③ 技术栈
             AboutSectionLabel("技术栈")
 
             Surface(
+                shadowElevation = AppElevation.Card,
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
@@ -193,10 +253,11 @@ fun AboutScreen(
                 }
             }
 
-            // ③ 开源项目
+            // ④ 开源项目
             AboutSectionLabel("开源项目")
 
             Surface(
+                shadowElevation = AppElevation.Card,
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),

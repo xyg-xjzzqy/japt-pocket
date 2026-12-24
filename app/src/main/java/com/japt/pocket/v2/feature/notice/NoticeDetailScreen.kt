@@ -1,10 +1,17 @@
 package com.japt.pocket.v2.feature.notice
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandIn
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,7 +31,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import androidx.compose.material3.Button
@@ -33,7 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -42,7 +51,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,7 +64,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,6 +80,7 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.LoadingStateCard
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.notice.NoticeBlock
@@ -169,7 +185,12 @@ fun NoticeDetailScreen(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val reduceMotion = rememberReduceMotion()
     var showDiag by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val viewportHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.roundToPx()
+    }
 
     fun openExternal() {
         runCatching { uriHandler.openUri(url) }.onFailure {
@@ -219,7 +240,7 @@ fun NoticeDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -273,7 +294,7 @@ fun NoticeDetailScreen(
                                             text = block.text,
                                             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
                                         )
-                                        is NoticeBlock.Link -> OutlinedButton(
+                                        is NoticeBlock.Link -> HyperSecondaryButton(
                                             onClick = { runCatching { uriHandler.openUri(block.url) } },
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
@@ -285,6 +306,8 @@ fun NoticeDetailScreen(
                                             imageUrl = block.url,
                                             alt = block.alt,
                                             loadBitmap = viewModel::loadImageBitmap,
+                                            scrollState = scrollState,
+                                            viewportHeightPx = viewportHeightPx,
                                         )
                                         is NoticeBlock.Table -> NativeNoticeTable(rows = block.rows)
                                         is NoticeBlock.Unsupported -> BentoCard(
@@ -317,7 +340,7 @@ fun NoticeDetailScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(AppRadii.Badge))
                                         .clickable { showDiag = !showDiag }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -335,7 +358,13 @@ fun NoticeDetailScreen(
                                         size = 16.dp,
                                     )
                                 }
-                                AnimatedVisibility(visible = showDiag) {
+                                AnimatedVisibility(
+                                    visible = showDiag,
+                                    enter = fadeIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()) +
+                                        expandIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()),
+                                    exit = fadeOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()) +
+                                        shrinkOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()),
+                                ) {
                                     Text(
                                         text = detail.diagnostic,
                                         style = MaterialTheme.typography.labelSmall,
@@ -356,22 +385,59 @@ private fun NativeInlineNoticeImage(
     imageUrl: String,
     alt: String,
     loadBitmap: suspend (String) -> ImageBitmap?,
+    scrollState: ScrollState,
+    viewportHeightPx: Int,
 ) {
     var loading by remember(imageUrl) { mutableStateOf(true) }
     var bitmap by remember(imageUrl) { mutableStateOf<ImageBitmap?>(null) }
+    var contentTopPx by remember(imageUrl) { mutableIntStateOf(0) }
+    var contentHeightPx by remember(imageUrl) { mutableIntStateOf(0) }
+    // 长公告可能包含十几张大图。正文是普通滚动 Column，图片离开视口后必须释放位图，
+    // 只保留视口上下各一屏的预取，否则每张 1440x2400 的位图会一直累计到 OOM。
+    val nearViewport by remember(scrollState, imageUrl) {
+        derivedStateOf {
+            contentHeightPx > 0 &&
+                contentTopPx + contentHeightPx >= scrollState.value - viewportHeightPx &&
+                contentTopPx <= scrollState.value + viewportHeightPx * 2
+        }
+    }
 
-    LaunchedEffect(imageUrl) {
+    LaunchedEffect(imageUrl, nearViewport) {
+        if (!nearViewport) {
+            bitmap = null
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         bitmap = loadBitmap(imageUrl)
         loading = false
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shadowElevation = AppElevation.Card,
+        shape = RoundedCornerShape(AppRadii.Container),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coordinates ->
+                contentTopPx = (coordinates.positionInRoot().y + scrollState.value).toInt()
+                contentHeightPx = coordinates.size.height
+            },
     ) {
         when {
+            !nearViewport -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "配图将在滚动到此处时加载",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             loading -> Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -402,7 +468,7 @@ private fun NativeInlineNoticeImage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 80.dp, max = 560.dp)
-                                .clip(RoundedCornerShape(16.dp)),
+                                .clip(RoundedCornerShape(AppRadii.Container)),
                         )
                         if (alt.isNotBlank()) {
                             Text(
@@ -432,7 +498,7 @@ private fun NativeNoticeTable(rows: List<List<String>>) {
     if (colCount == 0) return
     val cellMinWidth = if (colCount <= 3) 108.dp else 92.dp
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppRadii.Nested),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {

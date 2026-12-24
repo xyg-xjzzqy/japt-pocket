@@ -1,8 +1,14 @@
 package com.japt.pocket.v2.feature.card
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandIn
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,8 +42,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -76,7 +82,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -88,6 +96,7 @@ import com.japt.pocket.v2.core.designsystem.SkeletonHeroCard
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
@@ -563,6 +572,7 @@ fun CardScreen(
                         CardLedgerSection(transactions = wxTransactions)
                     } else if (!state.loading) {
                         Surface(
+                            shadowElevation = AppElevation.Card,
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth(),
@@ -612,7 +622,7 @@ fun CardScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("绑定完美校园")
                                 }
-                                OutlinedButton(
+                                HyperSecondaryButton(
                                     onClick = {
                                         val res = CampusRechargeLauncher.launchWanxiaoCardRecharge(context)
                                         if (res.launched) pendingRechargeRefresh = true
@@ -713,7 +723,7 @@ fun CardScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
-                            OutlinedButton(onClick = {
+                            HyperSecondaryButton(onClick = {
                                 val cm = context.getSystemService(ClipboardManager::class.java)
                                 cm?.setPrimaryClip(ClipData.newPlainText("card_diag", diagText))
                                 markDiagCopied()
@@ -771,6 +781,7 @@ private fun WanxiaoCardBalanceHero(
     onRecharge: () -> Unit,
 ) {
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -786,7 +797,7 @@ private fun WanxiaoCardBalanceHero(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppRadii.Control),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(38.dp),
@@ -861,7 +872,7 @@ private fun WanxiaoCardBalanceHero(
                 )
                 Button(
                     onClick = onRecharge,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppRadii.Control),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     MorphIcon(AppIcons.AddCard, contentDescription = null, size = 15.dp)
@@ -949,7 +960,7 @@ private fun WanxiaoCardLoginSheet(
                 )
             }
 
-            OutlinedTextField(
+            HyperTextField(
                 value = phone,
                 onValueChange = { phone = it.filter(Char::isDigit).take(11) },
                 label = { Text("完美校园手机号") },
@@ -970,7 +981,7 @@ private fun WanxiaoCardLoginSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedTextField(
+                        HyperTextField(
                             value = smsCode,
                             onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
                             label = { Text("短信验证码") },
@@ -987,7 +998,7 @@ private fun WanxiaoCardLoginSheet(
                                     }
                                 },
                         )
-                        OutlinedButton(
+                        HyperSecondaryButton(
                             onClick = {
                                 onSendSms(phone) {
                                     cooldownDeadline = SmsCooldown.deadlineAfter(System.currentTimeMillis())
@@ -1023,7 +1034,7 @@ private fun WanxiaoCardLoginSheet(
                         .bringIntoViewRequester(passwordActionsBring),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedTextField(
+                    HyperTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("完美校园登录密码") },
@@ -1107,6 +1118,7 @@ private fun CardBalanceHero(
     cardStatus: String?,
 ) {
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1122,7 +1134,7 @@ private fun CardBalanceHero(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppRadii.Control),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(36.dp),
@@ -1190,6 +1202,7 @@ private fun CardBalanceHero(
 @Composable
 private fun CleanAccountSummaryCard(fields: List<CardField>) {
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
@@ -1258,6 +1271,7 @@ private fun CardSpendingAnalyticsCard(
     if (totalSpent <= 0.0 && totalIncome <= 0.0) return
 
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
@@ -1289,7 +1303,7 @@ private fun CardSpendingAnalyticsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(10.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                        .clip(RoundedCornerShape(AppRadii.Pill)),
                 ) {
                     var startX = 0f
                     categories.forEach { (cat, value) ->
@@ -1414,6 +1428,7 @@ private fun CardLedgerSection(
     }
 
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
@@ -1457,6 +1472,7 @@ private fun extractBillAmount(raw: String): Double? =
 @Composable
 private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
     var expanded by remember { mutableStateOf(false) }
+    val reduceMotion = rememberReduceMotion()
     val (icon, badgeBg, badgeFg) = transactionBadgeStyle(tx)
     val cleanExtras = remember(tx.extras) {
         tx.extras.filter { it.value.isNotBlank() && it.label.any { ch -> ch.code > 127 } }
@@ -1464,7 +1480,7 @@ private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
     val clickableMod = if (cleanExtras.isNotEmpty()) {
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(AppRadii.Control))
             .clickable { expanded = !expanded }
             .padding(vertical = 3.dp)
     } else {
@@ -1540,9 +1556,15 @@ private fun TransactionItemRow(tx: PortalOverviewParser.ParsedCardTransaction) {
                 )
             }
         }
-        AnimatedVisibility(visible = expanded && cleanExtras.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = expanded && cleanExtras.isNotEmpty(),
+            enter = fadeIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()) +
+                expandIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()),
+            exit = fadeOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()) +
+                shrinkOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()),
+        ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(AppRadii.Badge),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier
                     .fillMaxWidth()

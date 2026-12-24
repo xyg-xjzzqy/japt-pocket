@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.countdown
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +34,8 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +58,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.countdown.CountdownCategory
 import com.japt.pocket.v2.data.countdown.CountdownPreset
@@ -69,6 +73,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -100,6 +106,20 @@ class CountdownViewModel @Inject constructor(
     }
 }
 
+/**
+ * 以校园日和可选分类分组。无效日期仍归入“已过期”，避免一条坏记录让整个列表崩溃。
+ * `today` 显式传入，跨午夜或设备不在校园时区时不会继续沿用旧分组。
+ */
+internal fun partitionCountdowns(
+    items: List<CampusCountdown>,
+    filter: CountdownCategory?,
+    today: LocalDate,
+): Pair<List<CampusCountdown>, List<CampusCountdown>> {
+    val visible = if (filter == null) items else items.filter { it.category == filter }
+    val (past, upcoming) = visible.partition { (it.daysRemaining(today) ?: -1L) < 0L }
+    return upcoming to past
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CountdownScreen(
@@ -110,12 +130,17 @@ fun CountdownScreen(
     var filter by remember { mutableStateOf<CountdownCategory?>(null) }
     var editing by remember { mutableStateOf<CampusCountdown?>(null) }
     var showCreate by remember { mutableStateOf(false) }
-
-    val filtered = remember(items, filter) {
-        if (filter == null) items else items.filter { it.category == filter }
+    var today by remember { mutableStateOf(CampusTime.today()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val current = CampusTime.today()
+            if (current != today) today = current
+            delay(60_000)
+        }
     }
-    val upcoming = remember(filtered) { filtered.filterNot { it.isPast } }
-    val past = remember(filtered) { filtered.filter { it.isPast } }
+    val (upcoming, past) = remember(items, filter, today) {
+        partitionCountdowns(items, filter, today)
+    }
 
     Scaffold(
         topBar = {
@@ -199,7 +224,7 @@ fun CountdownScreen(
                 }
             }
 
-            if (filtered.isEmpty()) {
+            if (upcoming.isEmpty() && past.isEmpty()) {
                 item(key = "empty") {
                     EmptyStateCard(
                         icon = AppIcons.Timer,
@@ -280,7 +305,7 @@ fun CountdownScreen(
 private fun CountdownPreset.toDraft(): CampusCountdown = CampusCountdown(
     title = title,
     category = category,
-    date = LocalDate.now().plusDays(defaultDaysAhead).format(DateTimeFormatter.ISO_LOCAL_DATE),
+    date = CampusTime.today().plusDays(defaultDaysAhead).format(DateTimeFormatter.ISO_LOCAL_DATE),
     time = defaultTime,
     note = note,
 )
@@ -306,12 +331,11 @@ private fun CountdownItemCard(
     }
 
     Surface(
+        onClick = onClick,
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -321,7 +345,7 @@ private fun CountdownItemCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(AppRadii.Nested),
                 color = badgeBg,
                 contentColor = badgeFg,
                 modifier = Modifier.size(width = 66.dp, height = 62.dp),
@@ -434,7 +458,7 @@ private fun CountdownEditorSheet(
     var date by remember {
         mutableStateOf(
             initial?.date?.ifBlank { null }
-                ?: LocalDate.now().plusDays(14).format(DateTimeFormatter.ISO_LOCAL_DATE),
+                ?: CampusTime.today().plusDays(14).format(DateTimeFormatter.ISO_LOCAL_DATE),
         )
     }
     var time by remember { mutableStateOf(initial?.time.orEmpty()) }
@@ -458,7 +482,7 @@ private fun CountdownEditorSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            OutlinedTextField(
+            HyperTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("名称（如：高等数学期末考）") },
@@ -478,11 +502,11 @@ private fun CountdownEditorSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppRadii.Control),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
                         .weight(1.3f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(AppRadii.Control))
                         .clickable { showDatePicker = true },
                 ) {
                     Row(
@@ -494,7 +518,7 @@ private fun CountdownEditorSheet(
                         Text(date, style = MaterialTheme.typography.bodyMedium.tabular())
                     }
                 }
-                OutlinedTextField(
+                HyperTextField(
                     value = time,
                     onValueChange = { time = it },
                     label = { Text("时间（如 09:00）") },
@@ -503,7 +527,7 @@ private fun CountdownEditorSheet(
                 )
             }
 
-            OutlinedTextField(
+            HyperTextField(
                 value = location,
                 onValueChange = { location = it },
                 label = { Text("考场 / 地点 / 座位号（选填）") },
@@ -511,7 +535,7 @@ private fun CountdownEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            OutlinedTextField(
+            HyperTextField(
                 value = note,
                 onValueChange = { note = it },
                 label = { Text("备注提醒（选填）") },
@@ -525,7 +549,7 @@ private fun CountdownEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete) {
+                    HyperSecondaryButton(onClick = onDelete) {
                         MorphIcon(AppIcons.Delete, contentDescription = null, size = 18.dp)
                         Spacer(Modifier.width(4.dp))
                         Text("删除")

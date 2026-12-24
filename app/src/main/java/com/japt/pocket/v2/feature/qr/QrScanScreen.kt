@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.qr
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -43,7 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.qr.QrDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,6 +106,7 @@ fun QrScanScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val reduceMotion = rememberReduceMotion()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -143,7 +146,9 @@ fun QrScanScreen(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (delivered.get()) return@rememberLauncherForActivityResult
         scope.launch {
+            if (delivered.get()) return@launch
             statusTip = "正在识别相册二维码…"
             val decoded = withContext(Dispatchers.Default) {
                 runCatching {
@@ -158,9 +163,9 @@ fun QrScanScreen(
                     }
                 }.getOrNull()
             }
-            if (!decoded.isNullOrBlank()) {
+            if (!decoded.isNullOrBlank() && !delivered.get()) {
                 deliver(decoded)
-            } else {
+            } else if (!delivered.get()) {
                 statusTip = "未在图片中识别到二维码，请换张更清晰的图"
             }
         }
@@ -265,7 +270,10 @@ fun QrScanScreen(
             )
 
             // 极净取景框与柔和激光扫描线
-            ScannerOverlay(modifier = Modifier.fillMaxSize())
+            ScannerOverlay(
+                modifier = Modifier.fillMaxSize(),
+                reduceMotion = reduceMotion,
+            )
         } else {
             Column(
                 modifier = Modifier
@@ -321,15 +329,18 @@ fun QrScanScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                onClick = onBack,
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.45f),
-                contentColor = Color.White,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
+            // 视觉圆形保持 40dp，外层承担 48dp 的最小可点击目标。
+            Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Surface(
+                    onClick = onBack,
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
+                    }
                 }
             }
             Text(
@@ -351,7 +362,7 @@ fun QrScanScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(AppRadii.Pill),
                 color = Color.Black.copy(alpha = 0.55f),
             ) {
                 Text(
@@ -396,7 +407,7 @@ fun QrScanScreen(
             onDismissRequest = { showManualDialog = false },
             title = { Text("手动输入设备码 / 链接") },
             text = {
-                OutlinedTextField(
+                HyperTextField(
                     value = manualCode,
                     onValueChange = { manualCode = it },
                     placeholder = { Text("输入设备 MAC / SN 或粘贴二维码内容") },
@@ -447,7 +458,26 @@ private fun ScannerCircleAction(
 }
 
 @Composable
-private fun ScannerOverlay(modifier: Modifier = Modifier) {
+private fun ScannerOverlay(
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = false,
+) {
+    if (reduceMotion) {
+        Canvas(modifier = modifier) {
+            val boxSize = minOf(size.width, size.height) * 0.66f
+            val left = (size.width - boxSize) / 2f
+            val top = (size.height - boxSize) / 2.2f
+            val radius = 24.dp.toPx()
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.72f),
+                topLeft = Offset(left, top),
+                size = Size(boxSize, boxSize),
+                cornerRadius = CornerRadius(radius, radius),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "qr_scan_line")
     val lineFrac by transition.animateFloat(
         initialValue = 0.08f,

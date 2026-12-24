@@ -1,6 +1,6 @@
 package com.japt.pocket.v2.data.wanxiao
 
-import com.japt.pocket.v2.data.electricity.WanxiaoCrypto
+import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject

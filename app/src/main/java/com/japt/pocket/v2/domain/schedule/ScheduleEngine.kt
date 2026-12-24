@@ -3,7 +3,11 @@ package com.japt.pocket.v2.domain.schedule
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+
+/** 校历默认值属于纯 JVM 领域层，不依赖 Android/core.time；时区与校园口径保持一致。 */
+private val CAMPUS_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
 object ScheduleDefaults {
     private const val LABEL_AFTERNOON_4TH = "学校称「第7+节」"
@@ -40,7 +44,7 @@ object ScheduleDefaults {
 
     fun summerTimeTable(): TimeTable = TimeTable(name = "吉职作息（夏季）", slots = SUMMER_SLOTS)
 
-    fun defaultSemester(today: LocalDate = LocalDate.now()): Semester {
+    fun defaultSemester(today: LocalDate = LocalDate.now(CAMPUS_ZONE)): Semester {
         val m = today.monthValue
         val startYear = if (m >= 9) today.year else today.year - 1
         val term = when {
@@ -89,7 +93,7 @@ object WeekCalculator {
         return if (offset in 1..semester.totalWeeks) offset else 0
     }
 
-    fun currentWeek(semester: Semester, today: LocalDate = LocalDate.now()): Int {
+    fun currentWeek(semester: Semester, today: LocalDate = LocalDate.now(CAMPUS_ZONE)): Int {
         val w = weekOffset(semester, today) ?: return 1
         return w.coerceIn(1, semester.totalWeeks.coerceAtLeast(1))
     }

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.electricity
 
+import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
+
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.MemoryCookieJar
@@ -91,12 +93,26 @@ class ElectricityRepository @Inject constructor(
     private var knownCasEpoch: Long = authSession.currentCasAccountEpoch()
 
     @Volatile
-    private var knownScope: String = run {
-        val cas = tokenStore.casAccountHint
-        val wx = tokenStore.getSecret(SEC_WANXIAO_PHONE)
-        electricityAccountScope(cas, wx)
+    private var knownScope: String = ""
+    private val activeScope = MutableStateFlow("")
+
+    init {
+        // 账号加密存储的首次读取放到 IO；若读取期间已发生登录/换号/对账，则以更新的代次为准。
+        val genAtStart = generation
+        val epochAtStart = knownCasEpoch
+        cleanupScope.launch {
+            val initialScope = currentScope()
+            synchronized(stateLock) {
+                if (generation == genAtStart &&
+                    knownCasEpoch == epochAtStart &&
+                    authSession.currentCasAccountEpoch() == epochAtStart
+                ) {
+                    knownScope = initialScope
+                    activeScope.value = initialScope
+                }
+            }
+        }
     }
-    private val activeScope = MutableStateFlow(knownScope)
 
     private val noRedirectHttp: OkHttpClient by lazy {
         baseHttp.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -151,7 +167,7 @@ class ElectricityRepository @Inject constructor(
     /**
      * 零配置自动初始化 & 旧错误编码自愈：
      * - 自动修正历史版本误抓的无效编码（如 80442）为空/默认吉职编码 3109；
-     * - 若用户已在吉职口袋登录过统一认证或教务系统，自动带入学号开启免登录智能水电直查。
+     * - 若用户已在吉通登录过统一认证或教务系统，自动带入学号开启免登录智能水电直查。
      */
     suspend fun ensureAutoBootstrapped(): ElectricitySnapshot {
         reconcileAccount()
@@ -1433,6 +1449,9 @@ class ElectricityRepository @Inject constructor(
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        // 只提取完整数值 token（可带单位/千分位），不能把科学计数法的 e/E 当杂质删除，
+        // 否则 1e309 会被误读成 1309，溢出保护失效。
+        private val CLOUD_READING_NUMBER = Regex("""[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?""")
 
         /** 账号 scope：统一认证账号 + 完美校园手机号；换号/退出后 scope 改变，旧缓存不可见。 */
         internal fun electricityAccountScope(casAccount: String?, wxPhone: String?): String {
@@ -1563,7 +1582,8 @@ class ElectricityRepository @Inject constructor(
                 throw AppError.Parse("云缴费电费返回异常：$msg")
             }
             val qtyStr = root.str("quantity") ?: root.str("odd") ?: root.str("remain")
-            val kwh = qtyStr?.replace(Regex("[^0-9.\\-]"), "")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val numericToken = qtyStr?.replace(",", "")?.let { CLOUD_READING_NUMBER.find(it)?.value }
+            val kwh = numericToken?.toDoubleOrNull()?.takeIf { it.isFinite() }
                 ?: throw AppError.Parse("未在响应中找到剩余电量数值")
             val desc = root.str("description")?.takeIf { it.isNotBlank() } ?: fallbackName
             return ElectricityReading(

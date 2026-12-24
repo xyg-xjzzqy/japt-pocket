@@ -3,13 +3,14 @@ package com.japt.pocket.v2.data.swzx
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.AppUserAgent
+import com.japt.pocket.v2.core.network.CampusUrlPolicy
 import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.portal.PortalClient
-import com.japt.pocket.v2.data.portal.PortalWire
+import com.japt.pocket.v2.core.network.PortalWire
 import com.japt.pocket.v2.domain.auth.appendCasTicket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -481,11 +482,7 @@ class SwzxAppClient @Inject constructor(
          * 无法解析的地址一律视为跨域，避免把凭据发给未知目标。
          */
         internal fun isSameOrigin(targetUrl: String, originUrl: String): Boolean {
-            val target = targetUrl.trim().toHttpUrlOrNull() ?: return false
-            val origin = originUrl.trim().toHttpUrlOrNull() ?: return false
-            return target.scheme.equals(origin.scheme, ignoreCase = true) &&
-                target.host.equals(origin.host, ignoreCase = true) &&
-                target.port == origin.port
+            return CampusUrlPolicy.isSameOrigin(targetUrl, originUrl)
         }
 
         /**
@@ -608,17 +605,7 @@ class SwzxAppClient @Inject constructor(
 
         /** 将学校反代错误下发的 `http://swzx.japt.com.cn/...` 升级为 `https://swzx.japt.com.cn/...`。 */
         fun upgradeSwzxHttps(url: String): String {
-            val trimmed = url.trim()
-            if (!trimmed.startsWith("http://", ignoreCase = true)) return trimmed
-            val rest = trimmed.substring("http://".length)
-            val boundary = rest.getOrNull(SWZX_HOST.length)
-            val isSwzxHost = rest.startsWith(SWZX_HOST, ignoreCase = true) &&
-                (boundary == null || boundary == '/' || boundary == ':' || boundary == '?' || boundary == '#')
-            return if (isSwzxHost) {
-                "https://$rest"
-            } else {
-                trimmed
-            }
+            return CampusUrlPolicy.upgradeSwzxHttps(url)
         }
     }
 }

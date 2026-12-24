@@ -97,6 +97,10 @@ class MessageCenterRepository @Inject constructor(
         if (!env.success) {
             throw AppError.Server(env.httpCode, env.message.ifBlank { "全部标记已读失败，本地未读状态未修改" })
         }
+        // 门户网关可能外层 success=true，但 data 明确返回业务失败；此时绝不能清掉本地未读状态。
+        if (MessageCenterParser.isExplicitBusinessFailure(env.data)) {
+            throw AppError.Server(env.httpCode, "全部标记已读失败，本地未读状态未修改")
+        }
         updateCache(epoch) { cur ->
             cur.copy(messages = cur.messages.map { it.copy(isRead = true) })
         }
@@ -115,6 +119,9 @@ class MessageCenterRepository @Inject constructor(
         }
         if (!env.success) {
             throw AppError.Server(env.httpCode, env.message.ifBlank { "待办标记已读失败，状态未修改" })
+        }
+        if (MessageCenterParser.isExplicitBusinessFailure(env.data)) {
+            throw AppError.Server(env.httpCode, "待办标记已读失败，状态未修改")
         }
         updateCache(epoch) { cur ->
             cur.copy(todos = cur.todos.map { if (it.id == itemId) it.copy(isRead = true) else it })

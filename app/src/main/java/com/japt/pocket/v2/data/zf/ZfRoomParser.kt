@@ -12,6 +12,8 @@ data class RoomEntry(
     val name: String,
     val building: String,
     val statusText: String,
+    val id: String = "",
+    val campusCode: String = "",
 )
 
 object ZfRoomParser {
@@ -84,7 +86,13 @@ object ZfRoomParser {
         val status = explicitStatus.ifBlank {
             listOfNotNull("空闲", seats, category).joinToString(" · ")
         }
-        return RoomEntry(name.trim(), building.trim(), status.trim())
+        return RoomEntry(
+            name = name.trim(),
+            building = building.trim(),
+            statusText = status.trim(),
+            id = row.textOf("CD_ID", "cd_id", "CDID", "cdid").orEmpty().trim(),
+            campusCode = row.textOf("XQH_ID", "xqh_id", "XQHID", "xqhid").orEmpty().trim(),
+        )
     }
 
     /**

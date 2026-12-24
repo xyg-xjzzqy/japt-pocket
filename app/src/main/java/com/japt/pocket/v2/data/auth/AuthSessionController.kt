@@ -9,6 +9,7 @@ import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.PortalCookies
 import com.japt.pocket.v2.core.network.ZfCookies
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.widget.WidgetAccountGuard
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.auth.AuthIdentityPolicy
 import com.japt.pocket.v2.domain.auth.CasTokenPolicy
@@ -54,8 +55,11 @@ data class UnifiedLoginReport(
  * 2.1 纯原生双身份认证与无感保活中枢（零 WebView 依赖）。
  *
  * 并发约束：
- * - casEpoch / zfEpoch 是单调递增的“操作意图代次”。显式登录、退出、关闭保活都会推进代次；
+ * - casEpoch / zfEpoch 是单调递增的“操作意图代次”。显式登录、退出会推进代次；
  *   在途的静默续签或旧响应只有在代次未变化时才允许写回 TokenStore 与 CookieJar。
+ * - casAutoReloginEpoch / zfAutoReloginEpoch 是保活偏好的代次，关闭/修改保活会让在途静默续签失效，
+ *   但不会作废在途的显式登录；显式登录提交时仍以提交时刻的当前偏好决定是否保存本次凭据。
+ *   显式“不记住”只清除本套密码，不改全局保活开关，也不误删另一套会话的凭据。
  * - casAccountEpoch / zfAccountEpoch 是“账号代次”，只在显式切换/退出账号时递增，供各业务缓存隔离；
  *   后台静默续签同一账号不会推进它，也不应导致页面数据被清空。
  */
@@ -69,15 +73,20 @@ class AuthSessionController @Inject constructor(
     @LibCookies private val libCookieJar: MemoryCookieJar,
     @BpmCookies private val bpmCookieJar: MemoryCookieJar,
     @ZfCookies private val zfCookieJar: MemoryCookieJar,
+    private val widgetAccountGuard: WidgetAccountGuard = WidgetAccountGuard.NoOp,
 ) {
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val casReloginMutex = Mutex()
     private val zfReloginMutex = Mutex()
+    /** 串行化“提交新身份 + 清理旧账号缓存”这一整段，避免旧登录的迟到清理删掉新账号缓存。 */
+    private val sessionCommitMutex = Mutex()
     private val casStateLock = Any()
     private val zfStateLock = Any()
 
     @Volatile private var casEpoch = 0L
+    @Volatile private var casAutoReloginEpoch = 0L
     @Volatile private var zfEpoch = 0L
+    @Volatile private var zfAutoReloginEpoch = 0L
     @Volatile private var lastCasSilentAttemptAt = 0L
     @Volatile private var lastZfSilentAttemptAt = 0L
 
@@ -106,6 +115,26 @@ class AuthSessionController @Inject constructor(
 
     fun currentZfAccountEpoch(): Long = _zfAccountEpoch.value
 
+    /**
+     * 仅当当前 CAS 账号代次仍等于 [expectedAccountEpoch] 时，在会话提交锁内执行 [block]。
+     *
+     * 换号/退出的“推进 CAS 账号代次 + 清理 CAS 归属缓存”也持有同一把 [sessionCommitMutex]：
+     * 因此 CAS 归属缓存的发布与清理不会交错——要么发布先完成、随后被换号/退出清掉；
+     * 要么换号/退出先完成、这里发现代次已变而放弃发布，旧账号结果不会在清理后落盘。
+     * 同一账号续连不推进账号代次，因此仍允许在途结果写入该账号自己的缓存。
+     *
+     * @return true 表示 [block] 已执行；false 表示发起请求的 CAS 账号已退出或切换，调用方应丢弃结果。
+     */
+    suspend fun commitCasCacheIfCurrent(
+        expectedAccountEpoch: Long,
+        block: suspend () -> Unit,
+    ): Boolean = sessionCommitMutex.withLock {
+        val current = synchronized(casStateLock) { _casAccountEpoch.value == expectedAccountEpoch }
+        if (!current) return@withLock false
+        block()
+        true
+    }
+
     init {
         initScope.launch {
             publish()
@@ -116,17 +145,38 @@ class AuthSessionController @Inject constructor(
 
     fun setAutoReloginEnabled(enabled: Boolean) {
         synchronized(casStateLock) {
-            casEpoch += 1L
-            lastCasSilentAttemptAt = 0L
-            tokenStore.autoReloginEnabled = enabled
-            if (!enabled) tokenStore.clearSavedCredentials()
-        }
-        synchronized(zfStateLock) {
-            zfEpoch += 1L
-            lastZfSilentAttemptAt = 0L
+            // 与 CAS / ZF 的显式登录提交共用状态锁，保证“读取当前偏好 + 保存/清理密码”是一个原子步骤。
+            // 固定先 cas 再 zf；登录提交只持有各自的一把锁，不会形成反向加锁。
+            synchronized(zfStateLock) {
+                casAutoReloginEpoch += 1L
+                zfAutoReloginEpoch += 1L
+                lastCasSilentAttemptAt = 0L
+                lastZfSilentAttemptAt = 0L
+                tokenStore.autoReloginEnabled = enabled
+                if (!enabled) tokenStore.clearSavedCredentials()
+            }
         }
         zfAuthClient.cancelPending()
         publish()
+    }
+
+    /**
+     * 在已持有对应 stateLock 的登录提交区里落地本次凭据保存策略。
+     * - 请求方明确不记住（rememberRequested=false）只清本套密码，不修改全局保活开关，也不删除另一套会话凭据；
+     * - 若提交时全局保活已关闭，则绝不重新落盘密码，并按全局关闭语义清掉所有已保存密码。
+     */
+    private fun applyCredentialPersistenceLocked(
+        rememberRequested: Boolean,
+        saveOwnPassword: () -> Unit,
+        clearOwnPassword: () -> Unit,
+    ) {
+        val autoReloginEnabled = tokenStore.autoReloginEnabled
+        if (rememberRequested && autoReloginEnabled) {
+            saveOwnPassword()
+        } else {
+            clearOwnPassword()
+            if (!autoReloginEnabled) tokenStore.clearSavedCredentials()
+        }
     }
 
     fun prefilledAccount(kind: AuthKind): String = when (kind) {
@@ -181,54 +231,62 @@ class AuthSessionController @Inject constructor(
             captchaCode = captchaCode?.trim(),
             otpCode = otpCode?.trim(),
         )
-        val accountChanged: Boolean = synchronized<Boolean?>(casStateLock) {
-            if (casEpoch != epoch) {
-                null
-            } else {
-                // 同一账号重新认证只是换新 TGT，不是切换身份：不能推进账号代次，
-                // 否则完美校园、电费云账号等独立会话会被误判为换号而整体清除。
-                val changed = AuthIdentityPolicy.isAccountSwitch(tokenStore.casAccountHint, trimmedAccount)
-                tokenStore.casTgt = result.tgt
-                tokenStore.casTgtIssuedAt = System.currentTimeMillis()
-                // 显式登录成功是全新的会话起点，不能被此前的静默续签冷却窗口拦住。
-                lastCasSilentAttemptAt = 0L
-                tokenStore.casAccountHint = trimmedAccount
-                tokenStore.autoReloginEnabled = rememberCredentials
-                if (rememberCredentials) {
-                    tokenStore.casSavedPassword = password
+        sessionCommitMutex.withLock {
+            val accountChanged = synchronized<Boolean?>(casStateLock) {
+                if (casEpoch != epoch) {
+                    null
                 } else {
-                    tokenStore.clearSavedCredentials()
+                    // 同一账号重新认证只是换新 TGT，不是切换身份：不能推进账号代次，
+                    // 否则完美校园、电费云账号等独立会话会被误判为换号而整体清除。
+                    val changed = AuthIdentityPolicy.isAccountSwitch(tokenStore.casAccountHint, trimmedAccount)
+                    tokenStore.casTgt = result.tgt
+                    tokenStore.casTgtIssuedAt = System.currentTimeMillis()
+                    // 显式登录成功是全新的会话起点，不能被此前的静默续签冷却窗口拦住。
+                    lastCasSilentAttemptAt = 0L
+                    tokenStore.casAccountHint = trimmedAccount
+                    // 网络期间用户可能已关闭保活或修改了保存密码的选项：提交时一律以当前偏好为准，
+                    // 不能把发起请求时捕获的旧 rememberCredentials 写回去。
+                    applyCredentialPersistenceLocked(
+                        rememberRequested = rememberCredentials,
+                        saveOwnPassword = { tokenStore.casSavedPassword = password },
+                        clearOwnPassword = { tokenStore.casSavedPassword = null },
+                    )
+                    portalCookieJar.clear()
+                    libCookieJar.clear()
+                    bpmCookieJar.clear()
+                    // 版本在旧账号数据清理完之后才广播；先推进账号代次，防止旧发布穿过清理窗口。
+                    if (changed) _casAccountEpoch.update { it + 1L }
+                    changed
                 }
-                portalCookieJar.clear()
-                libCookieJar.clear()
-                bpmCookieJar.clear()
-                _casSessionVersion.update { it + 1L }
-                if (changed) _casAccountEpoch.update { it + 1L }
-                changed
+            } ?: run {
+                throw AppError.Business("登录会话已被新的操作取代，请重试")
             }
-        } ?: run {
-            throw AppError.Business("登录会话已被新的操作取代，请重试")
-        }
-        if (accountChanged) {
-            // 只有真正换号才清掉 CAS/ZF 归属的缓存并解绑旧教务会话；
-            // 同一账号的重新连接保留已有教务会话、完美校园会话和缓存。
-            runCatching { cacheStore.clearOwner(AuthKind.CAS) }
-            runCatching { cacheStore.clearOwner(AuthKind.ZF) }
-            disconnectZfForAccountChange()
+            if (accountChanged) {
+                // 只有真正换号才清掉 CAS/ZF 归属的缓存并解绑旧教务会话；
+                // 同一账号的重新连接保留已有教务会话、完美校园会话和缓存。
+                runCatching { cacheStore.clearOwner(AuthKind.CAS) }
+                // 先作废旧 ZF 身份（推进其账号代次），再清 ZF 缓存，避免旧 ZF 写入落在两次清理之间。
+                runCatching { invalidateZfForAccountChange() }
+                runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+                // 课表/提醒/快递快照不区分 CAS/ZF；真正换号时一并清掉，同账号重连则保留桌面数据。
+                runCatching { widgetAccountGuard.clearForAccountChange() }
+                synchronized(zfStateLock) { _zfSessionVersion.update { it + 1L } }
+            }
+            synchronized(casStateLock) {
+                if (casEpoch == epoch) _casSessionVersion.update { it + 1L }
+            }
         }
         publish()
     }
 
-    private fun disconnectZfForAccountChange() {
+    /** 只作废旧教务身份并推进账号代次；会话版本由调用方在缓存清理完成后广播。 */
+    private fun invalidateZfForAccountChange() {
         zfAuthClient.invalidateSession()
-        val changed = synchronized(zfStateLock) {
+        synchronized(zfStateLock) {
             val had = tokenStore.zfLoggedIn || !tokenStore.zfAccountHint.isNullOrBlank() || tokenStore.zfCookiesJson != null
             tokenStore.clearZf()
-            _zfSessionVersion.update { it + 1L }
             if (had) _zfAccountEpoch.update { it + 1L }
-            had
         }
-        if (changed) publish()
     }
 
     /**
@@ -274,6 +332,7 @@ class AuthSessionController @Inject constructor(
      */
     suspend fun trySilentReloginCas(): Boolean = casReloginMutex.withLock {
         val epoch: Long
+        val preferenceEpoch: Long
         val account: String
         val password: String
         synchronized(casStateLock) {
@@ -281,6 +340,7 @@ class AuthSessionController @Inject constructor(
             account = tokenStore.casAccountHint?.takeIf { it.isNotBlank() } ?: return@withLock false
             password = tokenStore.casSavedPassword?.takeIf { it.isNotBlank() } ?: return@withLock false
             epoch = casEpoch
+            preferenceEpoch = casAutoReloginEpoch
         }
         val now = System.currentTimeMillis()
         if (now - lastCasSilentAttemptAt < SILENT_RETRY_COOLDOWN_MS) {
@@ -290,10 +350,10 @@ class AuthSessionController @Inject constructor(
         try {
             var attempt = 0
             while (attempt < CAPTCHA_MAX_ATTEMPTS) {
-                if (!isCasSilentStillValid(epoch, account)) return@withLock false
+                if (!isCasSilentStillValid(epoch, account, preferenceEpoch)) return@withLock false
                 attempt++
                 val solved = fetchSolvedCasCaptcha() ?: continue
-                if (!isCasSilentStillValid(epoch, account)) return@withLock false
+                if (!isCasSilentStillValid(epoch, account, preferenceEpoch)) return@withLock false
                 val res = try {
                     casClient.login(
                         account = account,
@@ -309,7 +369,7 @@ class AuthSessionController @Inject constructor(
                 } catch (_: AppError.BadCredentials) {
                     // 密码已修改，清除失效密码避免重复错误尝试锁号；旧操作不得清掉新账号刚保存的密码
                     synchronized(casStateLock) {
-                        if (casEpoch == epoch && tokenStore.casAccountHint == account) {
+                        if (casEpoch == epoch && casAutoReloginEpoch == preferenceEpoch && tokenStore.casAccountHint == account) {
                             tokenStore.casSavedPassword = null
                         }
                     }
@@ -317,7 +377,7 @@ class AuthSessionController @Inject constructor(
                     return@withLock false
                 }
                 val committed = synchronized(casStateLock) {
-                    if (casEpoch != epoch || !tokenStore.autoReloginEnabled || tokenStore.casAccountHint != account) {
+                    if (casEpoch != epoch || casAutoReloginEpoch != preferenceEpoch || !tokenStore.autoReloginEnabled || tokenStore.casAccountHint != account) {
                         false
                     } else {
                         tokenStore.casTgt = res.tgt
@@ -341,9 +401,11 @@ class AuthSessionController @Inject constructor(
         }
     }
 
-    private fun isCasSilentStillValid(epoch: Long, account: String): Boolean = synchronized(casStateLock) {
-        casEpoch == epoch && tokenStore.autoReloginEnabled && tokenStore.casAccountHint == account
-    }
+    private fun isCasSilentStillValid(epoch: Long, account: String, preferenceEpoch: Long): Boolean =
+        synchronized(casStateLock) {
+            casEpoch == epoch && casAutoReloginEpoch == preferenceEpoch &&
+                tokenStore.autoReloginEnabled && tokenStore.casAccountHint == account
+        }
 
     /**
      * 预取一张 CAS 图形验证码并在后台线程完成本地离线识别。
@@ -463,53 +525,83 @@ class AuthSessionController @Inject constructor(
 
     private fun isSameZfEpoch(epoch: Long): Boolean = synchronized(zfStateLock) { zfEpoch == epoch }
 
+    /** 静默 ZF 续签观察到的保活偏好代次是否仍有效；关闭/修改偏好都会推进代次。 */
+    private fun isZfSilentPreferenceCurrent(preferenceEpoch: Long): Boolean =
+        synchronized(zfStateLock) { zfAutoReloginEpoch == preferenceEpoch }
+
+    /** 回退到本地密码直登或提交其结果前，除代次外还要求全局保活此刻仍为开启。 */
+    private fun isZfSilentStillValid(epoch: Long, preferenceEpoch: Long): Boolean =
+        synchronized(zfStateLock) {
+            zfEpoch == epoch &&
+                zfAutoReloginEpoch == preferenceEpoch &&
+                tokenStore.autoReloginEnabled
+        }
+
     private suspend fun loginZfWithCasLocked(
         account: String?,
         expectedZfEpoch: Long,
         explicit: Boolean = false,
+        expectedAutoReloginEpoch: Long? = null,
     ): ZfLoginOutcome {
         if (!isSameZfEpoch(expectedZfEpoch)) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+        if (expectedAutoReloginEpoch != null && !isZfSilentPreferenceCurrent(expectedAutoReloginEpoch)) {
+            return ZfLoginOutcome.Error("自动续签设置已变化，请重试。")
+        }
         val ticket = try {
             requireServiceTicket(SchoolConfig.ZF_SSO_URL)
         } catch (e: AppError) {
-            clearZfSessionIfEpoch(expectedZfEpoch)
+            clearZfSessionIfEpoch(expectedZfEpoch, expectedAutoReloginEpoch)
             return ZfLoginOutcome.Error(e.toUserMessage())
         }
         if (!isSameZfEpoch(expectedZfEpoch)) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+        if (expectedAutoReloginEpoch != null && !isZfSilentPreferenceCurrent(expectedAutoReloginEpoch)) {
+            return ZfLoginOutcome.Error("自动续签设置已变化，请重试。")
+        }
         val outcome = zfAuthClient.loginWithServiceTicket(ticket)
         if (outcome is ZfLoginOutcome.Success) {
-            var zfAccountChanged = false
-            val committed = synchronized(zfStateLock) {
-                if (zfEpoch != expectedZfEpoch) {
-                    false
-                } else {
-                    val hint = account?.trim()?.takeIf { it.isNotBlank() }
-                        ?: tokenStore.casAccountHint?.takeIf { it.isNotBlank() }
-                        ?: tokenStore.zfAccountHint
-                    zfAccountChanged = explicit && AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, hint)
-                    tokenStore.zfLoggedIn = true
-                    tokenStore.zfLoginAt = System.currentTimeMillis()
-                    tokenStore.zfAccountHint = hint
-                    // 票据模式不依赖教务本地密码；无感续签由 CAS 会话完成
-                    tokenStore.zfSavedPassword = null
-                    _zfSessionVersion.update { it + 1L }
+            sessionCommitMutex.withLock {
+                var zfAccountChanged = false
+                val committed = synchronized(zfStateLock) {
+                    if (zfEpoch != expectedZfEpoch ||
+                        (expectedAutoReloginEpoch != null && zfAutoReloginEpoch != expectedAutoReloginEpoch)
+                    ) {
+                        false
+                    } else {
+                        val hint = account?.trim()?.takeIf { it.isNotBlank() }
+                            ?: tokenStore.casAccountHint?.takeIf { it.isNotBlank() }
+                            ?: tokenStore.zfAccountHint
+                        zfAccountChanged = explicit && AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, hint)
+                        tokenStore.zfLoggedIn = true
+                        tokenStore.zfLoginAt = System.currentTimeMillis()
+                        tokenStore.zfAccountHint = hint
+                        // 票据模式不依赖教务本地密码；无感续签由 CAS 会话完成
+                        tokenStore.zfSavedPassword = null
+                    // 账号代次先推进，供缓存归属 fence 立即挡住旧账号的在途写入；
+                    // 会话版本必须等旧账号数据清理完再推进，否则课表页会先看到“已连接且版本变化”，
+                    // 在 Room 尚未回流空列表时误判为无需同步并永久记下该版本。
                     if (zfAccountChanged) _zfAccountEpoch.update { it + 1L }
                     true
+                    }
                 }
+                if (!committed) {
+                    // 迟到的成功结果属于旧代次：其 Cookie 只会留在临时 Jar 或已被新操作清掉。
+                    if (explicit) zfAuthClient.cancelPending()
+                    return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                }
+                if (zfAccountChanged) {
+                    // 只有切换了教务账号才清旧身份的成绩/教务缓存；同一账号重连保留缓存。
+                    runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+                    runCatching { widgetAccountGuard.clearForAccountChange() }
+                }
+                synchronized(zfStateLock) {
+                    // 清理期间若已有新的登录/退出取得新操作代次，由新操作负责版本推进。
+                    if (zfEpoch == expectedZfEpoch) _zfSessionVersion.update { it + 1L }
+                }
+                publish()
             }
-            if (!committed) {
-                // 迟到的成功结果属于旧代次：其 Cookie 只会留在临时 Jar 或已被新操作清掉。
-                if (explicit) zfAuthClient.cancelPending()
-                return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
-            }
-            if (zfAccountChanged) {
-                // 只有切换了教务账号才清旧身份的成绩/教务缓存；同一账号重连保留缓存。
-                runCatching { cacheStore.clearOwner(AuthKind.ZF) }
-            }
-            publish()
             return outcome
         }
-        clearZfSessionIfEpoch(expectedZfEpoch)
+        clearZfSessionIfEpoch(expectedZfEpoch, expectedAutoReloginEpoch)
         return outcome
     }
 
@@ -534,30 +626,46 @@ class AuthSessionController @Inject constructor(
         zfAuthClient.invalidateSession()
         val outcome = zfAuthClient.loginNative(trimmedAccount, password, captchaCode)
         if (outcome is ZfLoginOutcome.Success) {
-            var zfAccountChanged = false
-            val committed = synchronized(zfStateLock) {
-                if (zfEpoch != opGen) {
-                    false
-                } else {
-                    zfAccountChanged = AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, trimmedAccount)
-                    tokenStore.zfLoggedIn = true
-                    tokenStore.zfLoginAt = System.currentTimeMillis()
-                    tokenStore.zfAccountHint = trimmedAccount
-                    tokenStore.autoReloginEnabled = rememberCredentials
-                    if (rememberCredentials) {
-                        tokenStore.zfSavedPassword = password
+            sessionCommitMutex.withLock {
+                var zfAccountChanged = false
+                val committed = synchronized(zfStateLock) {
+                    if (zfEpoch != opGen) {
+                        false
                     } else {
-                        tokenStore.clearSavedCredentials()
+                        zfAccountChanged = AuthIdentityPolicy.isAccountSwitch(tokenStore.zfAccountHint, trimmedAccount)
+                        tokenStore.zfLoggedIn = true
+                        tokenStore.zfLoginAt = System.currentTimeMillis()
+                        tokenStore.zfAccountHint = trimmedAccount
+                        // 网络期间用户可能已关闭保活：提交时以此刻全局偏好为准，旧请求不得重新开启或落盘密码。
+                        applyCredentialPersistenceLocked(
+                            rememberRequested = rememberCredentials,
+                            saveOwnPassword = { tokenStore.zfSavedPassword = password },
+                            clearOwnPassword = { tokenStore.zfSavedPassword = null },
+                        )
+                        // 先推进账号代次并清旧缓存，完成后再广播新的会话版本。
+                        if (zfAccountChanged) _zfAccountEpoch.update { it + 1L }
+                        true
                     }
-                    _zfSessionVersion.update { it + 1L }
-                    if (zfAccountChanged) _zfAccountEpoch.update { it + 1L }
-                    true
                 }
-            }
-            if (!committed) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
-            if (zfAccountChanged) {
-                // 直接登录其他教务账号：旧账号的 ZF 缓存不再属于当前会话。
-                runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+                if (!committed) return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                if (zfAccountChanged) {
+                    // 直接登录其他教务账号：旧账号的 ZF 缓存不再属于当前会话。
+                    runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+                    runCatching { widgetAccountGuard.clearForAccountChange() }
+                }
+                val versionCommitted = synchronized(zfStateLock) {
+                    if (zfEpoch != opGen) {
+                        false
+                    } else {
+                        _zfSessionVersion.update { it + 1L }
+                        true
+                    }
+                }
+                if (!versionCommitted) {
+                    publish()
+                    return ZfLoginOutcome.Error("登录会话已被新的操作取代，请重试。")
+                }
+                publish()
             }
         } else {
             synchronized(zfStateLock) {
@@ -574,11 +682,25 @@ class AuthSessionController @Inject constructor(
      * 新教务会话超时（通常 20~30 分钟）时后台无感续签：
      * 1. 优先用统一认证 TGT 重新换教务票据（TGT 失效且已保存统一认证凭据时先自动续签 TGT，含验证码离线识别）；
      * 2. 仅当统一认证不可用时，才回退到已保存的正方本地密码 RSA 直登。
-     * 续签期间若用户显式登录/退出（zfEpoch 变化），旧续签结果一律丢弃。
+     * 续签期间若用户显式登录/退出（zfEpoch 变化），或关闭/修改保活偏好（zfAutoReloginEpoch 变化），
+     * 旧续签结果一律丢弃。
      */
     suspend fun trySilentReloginZf(): Boolean {
         return zfReloginMutex.withLock {
-            val opGen = synchronized(zfStateLock) { zfEpoch }
+            val (opGen, preferenceEpoch) = synchronized(zfStateLock) {
+                val casAccount = tokenStore.casAccountHint?.takeIf { it.isNotBlank() }
+                val zfAccount = tokenStore.zfAccountHint?.takeIf { it.isNotBlank() }
+                val accountConflict = casAccount != null && zfAccount != null &&
+                    !AuthIdentityPolicy.isSameAccount(casAccount, zfAccount)
+                // 有可用的 CAS TGT 却缺少 CAS 账号提示时无法证明与独立教务账号一致，同样拒绝自动换号。
+                val unverifiableSsoIdentity = casAccount == null && zfAccount != null &&
+                    CasTokenPolicy.isUsable(tokenStore.casTgt)
+                if (accountConflict || unverifiableSsoIdentity) {
+                    // 交还登录页处理；不发起 CAS/教务请求，也不改写任一会话或已保存凭据。
+                    return@withLock false
+                }
+                zfEpoch to zfAutoReloginEpoch
+            }
             val now = System.currentTimeMillis()
             if (now - lastZfSilentAttemptAt < SILENT_RETRY_COOLDOWN_MS) {
                 return@withLock tokenStore.zfLoggedIn
@@ -604,21 +726,27 @@ class AuthSessionController @Inject constructor(
                             ?: tokenStore.casAccountHint?.takeIf { it.isNotBlank() },
                         expectedZfEpoch = opGen,
                         explicit = false,
+                        expectedAutoReloginEpoch = preferenceEpoch,
                     )
                 }.getOrNull()
                 if (ssoOutcome is ZfLoginOutcome.Success) return@withLock true
-                if (!isSameZfEpoch(opGen)) return@withLock false
+                if (!isSameZfEpoch(opGen) || !isZfSilentPreferenceCurrent(preferenceEpoch)) return@withLock false
             }
 
             // 兜底：仅统一认证不可用时，尝试正方本地密码直登。必须重新读取凭据，避免使用已被清除的旧密码。
-            if (!tokenStore.autoReloginEnabled) return@withLock false
+            if (!isZfSilentStillValid(opGen, preferenceEpoch)) return@withLock false
             val account = tokenStore.zfAccountHint?.takeIf { it.isNotBlank() } ?: return@withLock false
             val password = tokenStore.zfSavedPassword?.takeIf { it.isNotBlank() } ?: return@withLock false
-            if (!isSameZfEpoch(opGen)) return@withLock false
+            if (!isZfSilentStillValid(opGen, preferenceEpoch)) return@withLock false
             val outcome = runCatching { zfAuthClient.loginNative(account, password, captchaCode = null) }
                 .getOrNull()
             val result = synchronized(zfStateLock) {
-                if (zfEpoch != opGen) return@synchronized false
+                if (zfEpoch != opGen ||
+                    zfAutoReloginEpoch != preferenceEpoch ||
+                    !tokenStore.autoReloginEnabled
+                ) {
+                    return@synchronized false
+                }
                 when (outcome) {
                     ZfLoginOutcome.Success -> {
                         tokenStore.zfLoggedIn = true
@@ -686,10 +814,13 @@ class AuthSessionController @Inject constructor(
         if (changed) publish()
     }
 
-    /** 内部：续签某代次失败时清理教务会话；代次已变化则什么都不做。 */
-    private fun clearZfSessionIfEpoch(expectedEpoch: Long) {
+    /** 内部：续签某代次失败时清理教务会话；会话或静默续签观察到的偏好代次已变化则什么都不做。 */
+    private fun clearZfSessionIfEpoch(expectedEpoch: Long, expectedAutoReloginEpoch: Long? = null) {
         val changed = synchronized(zfStateLock) {
             if (zfEpoch != expectedEpoch) return@synchronized false
+            if (expectedAutoReloginEpoch != null && zfAutoReloginEpoch != expectedAutoReloginEpoch) {
+                return@synchronized false
+            }
             zfAuthClient.cancelPending()
             zfCookieJar.clear()
             if (tokenStore.zfLoggedIn) {
@@ -706,39 +837,53 @@ class AuthSessionController @Inject constructor(
     // ── 独立退出与加密缓存清理 ───────────────────────────────────────────────
 
     suspend fun signOut(kind: AuthKind) = withContext(NonCancellable) {
-        when (kind) {
-            AuthKind.CAS -> {
-                synchronized(casStateLock) {
-                    casEpoch += 1L
-                    lastCasSilentAttemptAt = 0L
-                    tokenStore.clearCas()
-                    tokenStore.putSecret("bx_logistics_session_v1", null)
-                    portalCookieJar.clear()
-                    libCookieJar.clear()
-                    bpmCookieJar.clear()
-                    _casSessionVersion.update { it + 1L }
-                    _casAccountEpoch.update { it + 1L }
+        sessionCommitMutex.withLock {
+            when (kind) {
+                AuthKind.CAS -> {
+                    val opGen = synchronized(casStateLock) {
+                        casEpoch += 1L
+                        lastCasSilentAttemptAt = 0L
+                        tokenStore.clearCas()
+                        tokenStore.putSecret("bx_logistics_session_v1", null)
+                        portalCookieJar.clear()
+                        libCookieJar.clear()
+                        bpmCookieJar.clear()
+                        _casAccountEpoch.update { it + 1L }
+                        casEpoch
+                    }
+                    runCatching { cacheStore.clearOwner(AuthKind.CAS) }
+                    runCatching { widgetAccountGuard.clearForAccountChange() }
+                    synchronized(casStateLock) {
+                        if (casEpoch == opGen) _casSessionVersion.update { it + 1L }
+                    }
+                    publish()
                 }
-                publish()
-                runCatching { cacheStore.clearOwner(AuthKind.CAS) }
-            }
-            AuthKind.ZF -> {
-                synchronized(zfStateLock) {
-                    zfEpoch += 1L
-                    lastZfSilentAttemptAt = 0L
-                    tokenStore.clearZf()
-                    _zfSessionVersion.update { it + 1L }
-                    _zfAccountEpoch.update { it + 1L }
+                AuthKind.ZF -> {
+                    val opGen = synchronized(zfStateLock) {
+                        zfEpoch += 1L
+                        lastZfSilentAttemptAt = 0L
+                        tokenStore.clearZf()
+                        _zfAccountEpoch.update { it + 1L }
+                        zfEpoch
+                    }
+                    zfAuthClient.invalidateSession()
+                    runCatching { cacheStore.clearOwner(AuthKind.ZF) }
+                    runCatching { widgetAccountGuard.clearForAccountChange() }
+                    synchronized(zfStateLock) {
+                        if (zfEpoch == opGen) _zfSessionVersion.update { it + 1L }
+                    }
+                    publish()
                 }
-                zfAuthClient.invalidateSession()
-                publish()
-                runCatching { cacheStore.clearOwner(AuthKind.ZF) }
             }
         }
     }
 
     suspend fun clearAllEncryptedCache() = withContext(NonCancellable) {
-        cacheStore.clearAll()
+        // 与 CAS 缓存发布共用会话提交锁：手动清缓存要么先于发布完成（随后被本次发布补回），
+        // 要么等发布完成后再清，不会在“清空完成”与“旧请求落盘”之间留下竞态。
+        sessionCommitMutex.withLock {
+            cacheStore.clearAll()
+        }
     }
 
     private fun snapshot(): AuthAccountInfo = AuthAccountInfo(

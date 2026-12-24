@@ -11,8 +11,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -23,11 +27,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.charset.Charset
 import java.util.concurrent.TimeUnit
@@ -61,6 +69,13 @@ class NoticeRepository @Inject constructor(
      * 公告请求量很小，禁用连接复用、按需新建连接更稳定；保留外层 IPv4 优先与瞬时故障重试。
      */
     private val client: OkHttpClient = newNoticeHttpClient(http)
+    // 图片请求手动校验每一跳重定向，避免允许的学校主机把请求带到任意目标。
+    private val imageClient: OkHttpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+    // 已读集在内存里合并后整体写回缓存；单条/全部已读可能并发，必须串行化读-改-写。
+    private val readIdsMutex = Mutex()
 
     fun observeList(channelId: String): Flow<CachedSnapshot<NoticeListSnapshot>?> =
         cacheStore.observe(listKey(channelId), NoticeListSnapshot.serializer())
@@ -70,18 +85,22 @@ class NoticeRepository @Inject constructor(
 
     suspend fun markRead(id: String) {
         if (id.isBlank()) return
-        val existing = cacheStore.get(KEY_READ_IDS, ReadNoticeIdsSnapshot.serializer())?.value?.ids.orEmpty()
-        if (id in existing) return
-        cacheStore.put(KEY_READ_IDS, null, ReadNoticeIdsSnapshot(existing + id), ReadNoticeIdsSnapshot.serializer())
+        readIdsMutex.withLock {
+            val existing = cacheStore.get(KEY_READ_IDS, ReadNoticeIdsSnapshot.serializer())?.value?.ids.orEmpty()
+            if (id in existing) return@withLock
+            cacheStore.put(KEY_READ_IDS, null, ReadNoticeIdsSnapshot(existing + id), ReadNoticeIdsSnapshot.serializer())
+        }
     }
 
     suspend fun markAllRead(ids: Collection<String>) {
         val clean = ids.filter { it.isNotBlank() }
         if (clean.isEmpty()) return
-        val existing = cacheStore.get(KEY_READ_IDS, ReadNoticeIdsSnapshot.serializer())?.value?.ids.orEmpty()
-        val merged = existing + clean
-        if (merged.size == existing.size) return
-        cacheStore.put(KEY_READ_IDS, null, ReadNoticeIdsSnapshot(merged), ReadNoticeIdsSnapshot.serializer())
+        readIdsMutex.withLock {
+            val existing = cacheStore.get(KEY_READ_IDS, ReadNoticeIdsSnapshot.serializer())?.value?.ids.orEmpty()
+            val merged = existing + clean
+            if (merged.size == existing.size) return@withLock
+            cacheStore.put(KEY_READ_IDS, null, ReadNoticeIdsSnapshot(merged), ReadNoticeIdsSnapshot.serializer())
+        }
     }
 
     suspend fun refreshChannel(channelId: String): List<NoticeItem> {
@@ -146,19 +165,76 @@ class NoticeRepository @Inject constructor(
      * 学校官网新闻配图经常是未压缩的 1–6MB 原图，旧上限 4MB 会把正常配图直接判成加载失败。
      */
     suspend fun fetchImageBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
+        try {
+            val target = url.toHttpUrlOrNull() ?: return@withContext null
+            if (!isAllowedNoticeImageUrl(target)) return@withContext null
+            fetchAllowedImageBytes(target)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+    }
+
+    private suspend fun fetchAllowedImageBytes(initial: HttpUrl): ByteArray? {
+        var target = initial
+        var redirects = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val request = Request.Builder()
+                .url(target)
                 .header("Referer", SchoolConfig.NOTICE_SITE)
                 .get()
                 .build()
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@use null
-                val len = r.body?.contentLength() ?: -1L
-                if (len > MAX_NOTICE_IMAGE_BYTES) return@use null
-                r.body?.bytes()?.takeIf { it.isNotEmpty() && it.size <= MAX_NOTICE_IMAGE_BYTES }
+            var next: HttpUrl? = null
+            val bytes = imageClient.newCall(request).execute().use { response ->
+                if (response.isRedirect) {
+                    val location = response.header("Location") ?: return@use null
+                    val resolved = target.resolve(location) ?: return@use null
+                    if (!isAllowedNoticeImageUrl(resolved)) return@use null
+                    next = resolved
+                    return@use null
+                }
+                readBoundedImageBytes(response)
             }
-        }.getOrNull()
+            val redirectTarget = next
+            if (redirectTarget != null) {
+                if (redirects >= MAX_NOTICE_IMAGE_REDIRECTS) return null
+                redirects++
+                target = redirectTarget
+                continue
+            }
+            return bytes
+        }
+    }
+
+    private suspend fun readBoundedImageBytes(response: Response): ByteArray? {
+        if (!response.isSuccessful) return null
+        val body = response.body ?: return null
+        val contentType = body.contentType() ?: return null
+        if (!contentType.type.equals("image", ignoreCase = true)) return null
+        val declaredLength = body.contentLength()
+        if (declaredLength > MAX_NOTICE_IMAGE_BYTES) return null
+
+        val out = ByteArrayOutputStream(8 * 1024)
+        val buffer = ByteArray(8 * 1024)
+        val source = body.source()
+        var total = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            // chunked/gzip 的 contentLength 为 -1：每次最多读到“上限 + 1”，超限立即放弃且不整包缓存。
+            val remaining = MAX_NOTICE_IMAGE_BYTES - total
+            val maxToRead = minOf(buffer.size.toLong(), remaining + 1L).toInt()
+            val read = source.read(buffer, 0, maxToRead)
+            currentCoroutineContext().ensureActive()
+            if (read == -1) break
+            if (read == 0) continue
+            total += read
+            if (total > MAX_NOTICE_IMAGE_BYTES) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -248,10 +324,23 @@ class NoticeRepository @Inject constructor(
     private fun listKey(channelId: String) = "notice_list_$channelId"
 
     companion object {
-        private const val KEY_READ_IDS = "notice_read_ids"
+        internal const val KEY_READ_IDS = "notice_read_ids"
         internal const val MAX_NOTICE_IMAGE_BYTES = 16L * 1024 * 1024
+        private const val MAX_NOTICE_IMAGE_REDIRECTS = 3
+        private const val NOTICE_IMAGE_ROOT_DOMAIN = "japt.com.cn"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val searchJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        /**
+         * 公告正文图片只来自学校官网同域。允许 http/https（官网老文章会写死 http 图片地址），
+         * 但拒绝任何校外主机、IP 字面量、伪造后缀域名以及非 http(s) 协议。
+         */
+        internal fun isAllowedNoticeImageUrl(url: HttpUrl): Boolean {
+            val scheme = url.scheme.lowercase()
+            if (scheme != "http" && scheme != "https") return false
+            val host = url.host.lowercase()
+            return host == NOTICE_IMAGE_ROOT_DOMAIN || host.endsWith(".$NOTICE_IMAGE_ROOT_DOMAIN")
+        }
 
         internal fun parseOfficialSearchResponse(
             raw: String,

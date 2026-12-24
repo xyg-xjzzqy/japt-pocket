@@ -26,7 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -602,7 +602,7 @@ private fun ActivitySquarePane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    OutlinedTextField(
+                    HyperTextField(
                         value = draftQuery,
                         onValueChange = onDraftChange,
                         placeholder = { Text("搜索志愿服务活动名称…") },
@@ -983,7 +983,7 @@ private fun VolunteerActivitySheet(
                 HorizontalDivider()
                 Text("填写报名信息", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 signupFields.forEach { field ->
-                    OutlinedTextField(
+                    HyperTextField(
                         value = draftAnswers[field.id].orEmpty(),
                         onValueChange = { draftAnswers[field.id] = it },
                         label = { Text(if (field.required) "${field.label} *" else field.label) },

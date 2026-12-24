@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.qzxy
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -37,8 +38,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,8 +86,15 @@ import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.qr.QrDecoder
+import com.japt.pocket.v2.core.usage.ActiveRunDetection
+import com.japt.pocket.v2.core.usage.ActiveRunObservation
+import com.japt.pocket.v2.core.usage.StopConfirmationEvidence
+import com.japt.pocket.v2.core.usage.activeProbeDelayMs
+import com.japt.pocket.v2.core.usage.advanceStopEvidence
+import com.japt.pocket.v2.core.usage.resumeStopEvidence
 import com.japt.pocket.v2.data.qzxy.NearbyBleDevice
 import com.japt.pocket.v2.data.qzxy.QzxyActiveOrder
+import com.japt.pocket.v2.data.qzxy.QzxyBlePending
 import com.japt.pocket.v2.data.qzxy.QzxyBleScanner
 import com.japt.pocket.v2.data.qzxy.QzxyBleStartResult
 import com.japt.pocket.v2.data.qzxy.QzxyDevice
@@ -97,11 +105,13 @@ import com.japt.pocket.v2.data.qzxy.QzxyWalletSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -121,8 +131,10 @@ data class QzxyUiState(
     val occupiedPrompt: QzxyBleStartResult.Occupied? = null,
     val candidateUseCode: String? = null,
     val candidateRemainTimes: Int? = null,
+    val candidateExpiresAtMillis: Long? = null,
     val dryerPickerDevice: QzxyDevice? = null,
     val dryerModes: List<QzxyDryerMode> = emptyList(),
+    val autoDetection: ActiveRunDetection = ActiveRunDetection(),
     val error: String? = null,
     val message: String? = null,
 )
@@ -132,10 +144,10 @@ private data class QzxyVolatile(
     val busy: Boolean = false,
     val busyLabel: String? = null,
     val occupiedPrompt: QzxyBleStartResult.Occupied? = null,
-    val candidateUseCode: String? = null,
-    val candidateRemainTimes: Int? = null,
+    val candidateCode: QzxyCandidateCode? = null,
     val dryerPickerDevice: QzxyDevice? = null,
     val dryerModes: List<QzxyDryerMode> = emptyList(),
+    val autoDetection: ActiveRunDetection = ActiveRunDetection(),
     val error: String? = null,
     val message: String? = null,
 )
@@ -148,7 +160,84 @@ class QzxyWaterViewModel @Inject constructor(
 
     private val bleScanner = QzxyBleScanner(context)
     private val volatile = MutableStateFlow(QzxyVolatile())
+    private val foreground = MutableStateFlow(false)
+    private val monitorRestart = MutableStateFlow(0L)
+    private val jobsLock = Any()
+    @Volatile
+    private var accountGeneration = 0L
+    @Volatile
+    private var loginGeneration = 0L
+    private val accountJobs = mutableSetOf<Job>()
+    @Volatile
+    private var loginJob: Job? = null
+    @Volatile
     private var refreshJob: Job? = null
+    private val operationGate = QzxyOperationGate()
+    private var candidateTimerJob: Job? = null
+    private var candidateVersion = 0L
+    /** 进程内单调时钟；生命周期不依赖墙上时间，单测可替换为可控时钟。 */
+    internal var monotonicClockMillis: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    private data class AccountToken(val local: Long, val repoEpoch: Long)
+
+    private fun isCurrent(token: AccountToken): Boolean =
+        token.local == accountGeneration &&
+            token.repoEpoch == repo.accountEpochSnapshot() &&
+            repo.session.value.isLoggedIn
+
+    /** 只追踪账号级任务；退出时在下一事件循环之前取消，token 同时拦住不响应取消的阻塞网络调用。 */
+    private fun launchAccountJob(block: suspend (AccountToken) -> Unit): Job? {
+        synchronized(jobsLock) {
+            if (!repo.session.value.isLoggedIn) return null
+            val token = AccountToken(accountGeneration, repo.accountEpochSnapshot())
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block(token) }
+            accountJobs.add(job)
+            job.invokeOnCompletion { synchronized(jobsLock) { accountJobs.remove(job) } }
+            job.start()
+            return job
+        }
+    }
+
+    private fun launchLogin(block: suspend (Long) -> Unit) {
+        if (volatile.value.busy) return
+        volatile.update { it.copy(busy = true, error = null) }
+        val generation = loginGeneration
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block(generation)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (generation == loginGeneration) {
+                    volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                }
+            }
+        }
+        loginJob = job
+        job.invokeOnCompletion {
+            synchronized(jobsLock) {
+                if (loginJob === job) loginJob = null
+            }
+        }
+        job.start()
+    }
+
+    /**
+     * 释放水控操作票据并原子地清忙碌态。返回 false 表示票据早已释放/被退出清除，
+     * 迟到的旧协程不得再改写 UI 的 busy、错误或提示。
+     */
+    private fun finishOperation(
+        ticket: Long,
+        transform: (QzxyVolatile) -> QzxyVolatile = { it },
+    ): Boolean = synchronized(operationGate) {
+        // 与 logout 的 clear/清 UI 共用同一把锁：不能在退出清空之后把旧提示或错误写回来。
+        if (!operationGate.isOwner(ticket)) return@synchronized false
+        volatile.update { state ->
+            transform(state).copy(busy = false, busyLabel = null)
+        }
+        operationGate.release(ticket)
+        true
+    }
 
     val state: StateFlow<QzxyUiState> = combine(
         repo.session,
@@ -168,10 +257,12 @@ class QzxyWaterViewModel @Inject constructor(
             busy = v.busy,
             busyLabel = v.busyLabel,
             occupiedPrompt = v.occupiedPrompt,
-            candidateUseCode = v.candidateUseCode,
-            candidateRemainTimes = v.candidateRemainTimes,
+            candidateUseCode = v.candidateCode?.code,
+            candidateRemainTimes = v.candidateCode?.remainTimes,
+            candidateExpiresAtMillis = v.candidateCode?.expiresAtMillis,
             dryerPickerDevice = v.dryerPickerDevice,
             dryerModes = v.dryerModes,
+            autoDetection = v.autoDetection,
             error = v.error,
             message = v.message,
         )
@@ -186,6 +277,108 @@ class QzxyWaterViewModel @Inject constructor(
             delay(220L)
             if (repo.session.value.isLoggedIn) refreshAll()
         }
+        monitorActiveRun()
+    }
+
+    private fun activeMonitorKey(active: QzxyActiveOrder): String = listOf(
+        if (active.viaBle) "ble" else "cloud",
+        active.orderNo,
+        active.startedAtMillis.toString(),
+        active.device.macPlain,
+        active.device.snCode,
+    ).joinToString("|")
+
+    fun setForeground(visible: Boolean) {
+        if (foreground.value == visible) return
+        foreground.value = visible
+        if (!visible && !volatile.value.autoDetection.confirmedStopped) {
+            volatile.update { it.copy(autoDetection = ActiveRunDetection()) }
+        }
+    }
+
+    /**
+     * 只在页面可见、账号仍当前且没有手动操作在途时做只读探测。
+     * 两次明确“已停止”才确认；超时/解析失败/待确认蓝牙订单均不会当作停止。
+     */
+    private fun monitorActiveRun() {
+        viewModelScope.launch {
+            combine(
+                repo.session,
+                repo.observeActiveOrder(),
+                foreground,
+                monitorRestart,
+            ) { session, active, visible, _ -> Triple(session, active, visible) }
+                .collectLatest { (session, active, visible) ->
+                if (!session.isLoggedIn || active == null) {
+                    volatile.update { it.copy(autoDetection = ActiveRunDetection()) }
+                    return@collectLatest
+                }
+                val key = activeMonitorKey(active)
+                if (!visible) {
+                    // 退到后台只暂停探测；已连续确认的“设备已停止”必须保留到用户回来核对。
+                    val retained = volatile.value.autoDetection.takeIf {
+                        it.confirmedStopped && it.activeKey == key
+                    }
+                    volatile.update { it.copy(autoDetection = retained ?: ActiveRunDetection(activeKey = key)) }
+                    return@collectLatest
+                }
+                val token = AccountToken(accountGeneration, repo.accountEpochSnapshot())
+                if (!isCurrent(token) || (active.viaBle && active.blePending != QzxyBlePending.NONE) ||
+                    (!active.viaBle && active.orderNo.isBlank())
+                ) {
+                    volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                    return@collectLatest
+                }
+                // 退后台前已确认的结论先恢复展示，但仍继续只读探测，以发现设备重新启动。
+                var evidence = resumeStopEvidence(volatile.value.autoDetection, key)
+                var consecutiveUnknowns = 0
+                while (isCurrent(token) && volatile.value.autoDetection.activeKey.let { it == null || it == key }) {
+                    if (volatile.value.busy) {
+                        evidence = StopConfirmationEvidence()
+                        volatile.update { it.copy(autoDetection = ActiveRunDetection(activeKey = key)) }
+                        delay(500L)
+                        continue
+                    }
+                    volatile.update { state ->
+                        state.copy(
+                            autoDetection = ActiveRunDetection(
+                                activeKey = key,
+                                checking = true,
+                                confirmedStopped = evidence.confirmedStopped,
+                                lastObservation = state.autoDetection.lastObservation,
+                                lastCheckedAtMillis = state.autoDetection.lastCheckedAtMillis,
+                            ),
+                        )
+                    }
+                    val observation = try {
+                        repo.probeActiveOrder(active)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        ActiveRunObservation.UNKNOWN
+                    }
+                    if (!isCurrent(token)) break
+                    evidence = advanceStopEvidence(evidence, observation)
+                    consecutiveUnknowns = if (observation == ActiveRunObservation.UNKNOWN) consecutiveUnknowns + 1 else 0
+                    volatile.update { state ->
+                        if (state.autoDetection.activeKey != key) {
+                            state
+                        } else {
+                            state.copy(
+                                autoDetection = ActiveRunDetection(
+                                    activeKey = key,
+                                    checking = false,
+                                    confirmedStopped = evidence.confirmedStopped,
+                                    lastObservation = observation,
+                                    lastCheckedAtMillis = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                    }
+                    delay(activeProbeDelayMs(observation, consecutiveUnknowns))
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -198,67 +391,83 @@ class QzxyWaterViewModel @Inject constructor(
     fun dismissOccupiedPrompt() = volatile.update { it.copy(occupiedPrompt = null) }
 
     fun clearLocalActiveOrder() {
-        viewModelScope.launch {
+        launchAccountJob { token ->
             repo.clearLocalActiveOrder()
-            volatile.update { it.copy(message = "已清除本机进行中状态") }
+            if (isCurrent(token)) volatile.update { it.copy(message = "已清除本机进行中状态") }
         }
     }
 
     fun sendSms(phone: String, onSent: () -> Unit) {
         if (volatile.value.busy) return
+        val generation = loginGeneration
+        volatile.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
             try {
                 repo.sendSmsCode(phone, typeId = 3)
+                if (generation != loginGeneration) return@launch
                 volatile.update { it.copy(busy = false, message = "验证码已发送，请查收短信") }
                 onSent()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                if (generation == loginGeneration) {
+                    volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                }
             }
         }
     }
 
     fun loginSms(phone: String, code: String) {
-        if (volatile.value.busy) return
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
-            try {
-                repo.loginWithSms(phone, code)
+        if (volatile.value.busy || loginJob?.isActive == true) return
+        launchLogin { generation ->
+            repo.loginWithSms(phone, code)
+            if (generation == loginGeneration) {
                 volatile.update { it.copy(busy = false, message = "趣智校园登录成功") }
                 refreshAll()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun loginPassword(phone: String, password: String) {
-        if (volatile.value.busy) return
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
-            try {
-                repo.loginWithPassword(phone, password)
+        if (volatile.value.busy || loginJob?.isActive == true) return
+        launchLogin { generation ->
+            repo.loginWithPassword(phone, password)
+            if (generation == loginGeneration) {
                 volatile.update { it.copy(busy = false, message = "趣智校园登录成功") }
                 refreshAll()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
             }
         }
     }
 
     fun logout() {
+        val revokedEpoch: Long
+        val localGeneration: Long
+        synchronized(operationGate) {
+            operationGate.clear()
+            candidateVersion++
+            candidateTimerJob?.cancel()
+            candidateTimerJob = null
+            // 与旧操作收尾互斥；旧协程拿不到票据后不能再写消息、错误或 busy。
+            volatile.value = QzxyVolatile()
+        }
+        synchronized(jobsLock) {
+            accountGeneration++
+            loginGeneration++
+            localGeneration = accountGeneration
+            revokedEpoch = repo.invalidateSessionNow()
+            accountJobs.toList().forEach { it.cancel() }
+            accountJobs.clear()
+            loginJob?.cancel()
+            loginJob = null
+            refreshJob?.cancel()
+            refreshJob = null
+        }
         bleScanner.stopScan()
-        refreshJob?.cancel()
-        refreshJob = null
         viewModelScope.launch {
-            repo.logout()
-            volatile.update { QzxyVolatile(message = "已退出趣智账号") }
+            runCatching { repo.completeLogout(revokedEpoch) }
+            if (localGeneration == accountGeneration) {
+                volatile.update { it.copy(message = "已退出趣智账号") }
+            }
         }
     }
 
@@ -266,20 +475,26 @@ class QzxyWaterViewModel @Inject constructor(
 
     /** 返回本次真实钱包/账单刷新的 Job；未登录或已有请求在途时不产生任务。 */
     fun refreshAll(): Job? {
-        if (!repo.session.value.isLoggedIn || refreshJob?.isActive == true) return null
-        val job = viewModelScope.launch {
-            volatile.update { it.copy(loading = true, error = null) }
-            try {
-                repo.refreshWalletAndBills()
-                volatile.update { it.copy(loading = false) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
+        synchronized(jobsLock) {
+            if (!repo.session.value.isLoggedIn || refreshJob?.isActive == true) return null
+            val job = launchAccountJob { token ->
+                if (!isCurrent(token)) return@launchAccountJob
+                volatile.update { it.copy(loading = true, error = null) }
+                try {
+                    repo.refreshWalletAndBills()
+                    if (isCurrent(token)) volatile.update { it.copy(loading = false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (isCurrent(token)) volatile.update { it.copy(loading = false, error = e.toUserMessage()) }
+                }
+            } ?: return null
+            refreshJob = job
+            job.invokeOnCompletion {
+                synchronized(jobsLock) { if (refreshJob === job) refreshJob = null }
             }
+            return job
         }
-        refreshJob = job
-        return job
     }
 
     fun startBleScan() {
@@ -296,59 +511,74 @@ class QzxyWaterViewModel @Inject constructor(
             volatile.update { it.copy(error = "未从二维码中识别到 12 位趣智设备 MAC") }
             return
         }
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
+        if (!repo.session.value.isLoggedIn) return
+        val ticket = operationGate.begin() ?: return
+        volatile.update { it.copy(busy = true, error = null) }
+        val job = launchAccountJob { token ->
+            if (!isCurrent(token)) return@launchAccountJob
             try {
                 val dev = repo.lookupAndSaveDevice(mac)
-                volatile.update { it.copy(busy = false, message = "已添加设备：${dev.deviceName}") }
+                if (isCurrent(token)) {
+                    finishOperation(ticket) { it.copy(message = "已添加设备：${dev.deviceName}") }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
             }
         }
+        if (job == null) finishOperation(ticket)
     }
 
     fun removeDevice(macPlain: String) {
-        viewModelScope.launch { repo.removeSavedDevice(macPlain) }
+        launchAccountJob { token ->
+            if (isCurrent(token)) repo.removeSavedDevice(macPlain)
+        }
     }
 
     fun toggleDeviceBle(macPlain: String, useBle: Boolean) {
-        viewModelScope.launch { repo.toggleDeviceBleMode(macPlain, useBle) }
+        launchAccountJob { token ->
+            if (isCurrent(token)) repo.toggleDeviceBleMode(macPlain, useBle)
+        }
     }
 
     fun requestStartDevice(device: QzxyDevice) {
-        if (volatile.value.busy) return
+        if (!repo.session.value.isLoggedIn) return
         if (device.isHairDryer && !device.isBle) {
+            val ticket = operationGate.begin() ?: return
             volatile.update {
                 it.copy(busy = true, busyLabel = "正在查询烘干套餐…", error = null)
             }
-            viewModelScope.launch {
+            val job = launchAccountJob { token ->
                 try {
                     val modes = repo.fetchDryerModes(device)
+                    if (!isCurrent(token)) return@launchAccountJob
                     if (modes.isEmpty()) {
                         // 查询套餐结束即释放加载态；否则 startNow 的 busy 防重入会把页面永久锁死。
-                        volatile.update { it.copy(busy = false, busyLabel = null) }
-                        startNow(device, modeId = null)
+                        if (finishOperation(ticket)) startNow(device, modeId = null)
                     } else {
-                        volatile.update {
-                            it.copy(busy = false, busyLabel = null, dryerPickerDevice = device, dryerModes = modes)
+                        finishOperation(ticket) {
+                            it.copy(dryerPickerDevice = device, dryerModes = modes)
                         }
                     }
                 } catch (e: CancellationException) {
-                    if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
+                    if (isCurrent(token)) finishOperation(ticket)
                     throw e
                 } catch (e: Throwable) {
-                    volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                    if (isCurrent(token)) {
+                        finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                    }
                 }
             }
+            if (job == null) finishOperation(ticket)
         } else {
             startNow(device, modeId = null)
         }
     }
 
     fun startNow(device: QzxyDevice, modeId: Int? = null) {
-        if (volatile.value.busy) return
+        if (!repo.session.value.isLoggedIn) return
+        val ticket = operationGate.begin() ?: return
         // 在启动协程前同步占位，防止连点/套餐弹窗重复发起开阀；后续无论结果如何都由 finally 释放。
         volatile.update {
             it.copy(
@@ -360,19 +590,20 @@ class QzxyWaterViewModel @Inject constructor(
                 dryerModes = emptyList(),
             )
         }
-        viewModelScope.launch {
+        val job = launchAccountJob { token ->
             try {
                 if (device.isBle) {
                     when (
                         val res = repo.startBleMeter(device) { step ->
-                            volatile.update { it.copy(busyLabel = step) }
+                            if (isCurrent(token) && operationGate.isOwner(ticket)) {
+                                volatile.update { it.copy(busyLabel = step) }
+                            }
                         }
                     ) {
                         is QzxyBleStartResult.Started -> {
-                            volatile.update {
+                            if (!isCurrent(token)) return@launchAccountJob
+                            finishOperation(ticket) {
                                 it.copy(
-                                    busy = false,
-                                    busyLabel = null,
                                     message = if (res.resumed) {
                                         "已恢复进行中的蓝牙用水，可随时停止结算"
                                     } else {
@@ -382,48 +613,60 @@ class QzxyWaterViewModel @Inject constructor(
                             }
                         }
                         is QzxyBleStartResult.Recovered -> {
-                            volatile.update { it.copy(busy = false, busyLabel = null, message = res.message) }
-                            refreshAll()
+                            if (!isCurrent(token)) return@launchAccountJob
+                            if (finishOperation(ticket) { it.copy(message = res.message) }) refreshAll()
                         }
                         is QzxyBleStartResult.Occupied -> {
-                            volatile.update { it.copy(busy = false, busyLabel = null, occupiedPrompt = res) }
+                            if (!isCurrent(token)) return@launchAccountJob
+                            finishOperation(ticket) { it.copy(occupiedPrompt = res) }
+                        }
+                        is QzxyBleStartResult.Pending -> {
+                            // 开阀应答未知：仓库已把订单保存为待确认；这里只释放忙碌并提示，绝不显示为“已开阀/正在计费”。
+                            if (!isCurrent(token)) return@launchAccountJob
+                            finishOperation(ticket) { it.copy(message = res.message) }
                         }
                     }
                 } else {
                     repo.startCloudDevice(device, modeId = modeId)
-                    volatile.update {
-                        it.copy(
-                            busy = false,
-                            busyLabel = null,
-                            message = "已开启 ${device.deviceName}",
-                        )
+                    if (!isCurrent(token)) return@launchAccountJob
+                    finishOperation(ticket) {
+                        it.copy(message = "已开启 ${device.deviceName}")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                if (isCurrent(token)) {
+                    finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                }
             } finally {
-                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
+        if (job == null) finishOperation(ticket)
     }
 
     fun stopActive() {
-        if (volatile.value.busy) return
+        if (!repo.session.value.isLoggedIn) return
         val active = state.value.activeOrder ?: return
+        val ticket = operationGate.begin() ?: return
         volatile.update {
             it.copy(
                 busy = true,
                 busyLabel = if (active.viaBle) "正在连接水表关阀…" else "正在关闭并查询结算…",
                 error = null,
+                autoDetection = it.autoDetection.copy(checking = false, confirmedStopped = false),
             )
         }
-        viewModelScope.launch {
+        // 手动停止即使失败，也强制重启侦测；不能因为旧循环已结束而退回“计费运行中”。
+        monitorRestart.update { it + 1L }
+        val job = launchAccountJob { token ->
             try {
                 val msg = if (active.viaBle) {
                     val settle = repo.stopBleMeter(active) { step ->
-                        volatile.update { it.copy(busyLabel = step) }
+                        if (isCurrent(token) && operationGate.isOwner(ticket)) {
+                            volatile.update { it.copy(busyLabel = step) }
+                        }
                     }
                     formatBleSettleMessage(settle)
                 } else {
@@ -434,20 +677,24 @@ class QzxyWaterViewModel @Inject constructor(
                         "已关闭设备，消费金额将在账单中同步"
                     }
                 }
-                volatile.update { it.copy(busy = false, busyLabel = null, message = msg) }
-                refreshAll()
+                if (!isCurrent(token)) return@launchAccountJob
+                if (finishOperation(ticket) { it.copy(message = msg) }) refreshAll()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                if (isCurrent(token)) {
+                    finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                }
             } finally {
-                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
+        if (job == null) finishOperation(ticket)
     }
 
     fun forceStopOccupied(device: QzxyDevice) {
-        if (volatile.value.busy) return
+        if (!repo.session.value.isLoggedIn) return
+        val ticket = operationGate.begin() ?: return
         volatile.update {
             it.copy(
                 busy = true,
@@ -456,29 +703,73 @@ class QzxyWaterViewModel @Inject constructor(
                 error = null,
             )
         }
-        viewModelScope.launch {
+        val job = launchAccountJob { token ->
             try {
                 val settle = repo.forceStopOccupiedBleMeter(device) { step ->
-                    volatile.update { it.copy(busyLabel = step) }
+                    if (isCurrent(token) && operationGate.isOwner(ticket)) {
+                        volatile.update { it.copy(busyLabel = step) }
+                    }
                 }
+                if (!isCurrent(token)) return@launchAccountJob
                 val baseMsg = formatBleSettleMessage(settle)
                 val suffix = if (settle.recordCleared) "，现在可重新一键开水" else "；请靠近水表重试清理，勿重复关阀"
-                volatile.update {
-                    it.copy(
-                        busy = false,
-                        busyLabel = null,
-                        message = "$baseMsg$suffix",
-                    )
+                if (finishOperation(ticket) {
+                        it.copy(message = "$baseMsg$suffix")
+                    }
+                ) {
+                    refreshAll()
                 }
-                refreshAll()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, busyLabel = null, error = e.toUserMessage()) }
+                if (isCurrent(token)) {
+                    finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                }
             } finally {
-                if (volatile.value.busy) volatile.update { it.copy(busy = false, busyLabel = null) }
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
+        if (job == null) finishOperation(ticket)
+    }
+
+    /**
+     * 待确认蓝牙订单的主动核对（「刷新水表状态」）。
+     * 只根据水表可信状态恢复：确认正在出水→转进行中；确认结算→结算清卡；确认未启动→作废清卡；
+     * 未知/失败一律保持待确认，绝不作废订单或替用户结束出水。
+     */
+    fun refreshPendingBle() {
+        if (!repo.session.value.isLoggedIn) return
+        val active = state.value.activeOrder
+            ?.takeIf { it.viaBle && it.blePending != QzxyBlePending.NONE }
+            ?: return
+        val ticket = operationGate.begin() ?: return
+        volatile.update {
+            it.copy(
+                busy = true,
+                busyLabel = "正在连接水表核对状态…",
+                error = null,
+            )
+        }
+        val job = launchAccountJob { token ->
+            try {
+                val res = repo.reconcileBleActiveOrder(active) { step ->
+                    if (isCurrent(token) && operationGate.isOwner(ticket)) {
+                        volatile.update { it.copy(busyLabel = step) }
+                    }
+                }
+                if (!isCurrent(token)) return@launchAccountJob
+                if (finishOperation(ticket) { it.copy(message = res.message) }) refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrent(token)) {
+                    finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                }
+            } finally {
+                if (isCurrent(token)) finishOperation(ticket)
+            }
+        }
+        if (job == null) finishOperation(ticket)
     }
 
     private fun formatBleSettleMessage(settle: QzxyRepository.BleSettleOutcome): String = when {
@@ -490,54 +781,114 @@ class QzxyWaterViewModel @Inject constructor(
             "已关闭水表，消费金额将在账单中同步"
     }
 
+    private fun clearCandidateCode(refreshRemaining: Boolean) {
+        candidateVersion++
+        candidateTimerJob?.cancel()
+        candidateTimerJob = null
+        volatile.update { state ->
+            if (state.candidateCode == null) state else state.copy(candidateCode = null)
+        }
+        if (refreshRemaining) refreshAll()
+    }
+
+    /** Sheet 打开/回到前台时主动校时，避免进程延迟计时晚到期间短暂显示/领取过期码。 */
+    fun pruneExpiredCandidateCode() {
+        val candidate = volatile.value.candidateCode ?: return
+        if (!candidate.isActiveAt(monotonicClockMillis())) {
+            clearCandidateCode(refreshRemaining = true)
+        }
+    }
+
+    private fun installCandidateCode(code: String, remain: Int?) {
+        val candidate = issueQzxyCandidateCode(code, remain, monotonicClockMillis())
+        volatile.update { it.copy(candidateCode = candidate) }
+        val version = ++candidateVersion
+        candidateTimerJob?.cancel()
+        candidateTimerJob = viewModelScope.launch {
+            while (true) {
+                val remaining = candidate.remainingValidityMs(monotonicClockMillis())
+                if (remaining <= 0L) {
+                    val stillCurrent = version == candidateVersion &&
+                        volatile.value.candidateCode == candidate
+                    if (stillCurrent) {
+                        volatile.update { it.copy(candidateCode = null) }
+                        candidateTimerJob = null
+                        // 服务端钱包里的“剩余换码次数”也同步更新；旧候选码不会复活。
+                        refreshAll()
+                    }
+                    return@launch
+                }
+                delay(remaining)
+            }
+        }
+    }
+
     fun generateCandidateCode() {
-        if (volatile.value.busy) return
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
+        if (!repo.session.value.isLoggedIn) return
+        val ticket = operationGate.begin() ?: return
+        volatile.update { it.copy(busy = true, error = null) }
+        val job = launchAccountJob { token ->
             try {
                 val (code, remain) = repo.generateCandidateUseCode()
-                volatile.update {
-                    it.copy(busy = false, candidateUseCode = code, candidateRemainTimes = remain)
+                if (!isCurrent(token)) return@launchAccountJob
+                finishOperation(ticket)
+                installCandidateCode(code, remain)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+            }
+        }
+        if (job == null) finishOperation(ticket)
+    }
+
+    fun commitCandidateCode() {
+        if (!repo.session.value.isLoggedIn) return
+        val candidate = volatile.value.candidateCode ?: return
+        if (!candidate.isActiveAt(monotonicClockMillis())) {
+            clearCandidateCode(refreshRemaining = true)
+            return
+        }
+        val ticket = operationGate.begin() ?: return
+        val code = candidate.code
+        volatile.update { it.copy(busy = true, error = null) }
+        val job = launchAccountJob { token ->
+            try {
+                repo.commitUseCode(code)
+                if (!isCurrent(token)) return@launchAccountJob
+                clearCandidateCode(refreshRemaining = false)
+                if (finishOperation(ticket) { it.copy(message = "新使用码已正式生效") }) refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isCurrent(token)) {
+                    // 确认失败期间若已到期，立即撤下候选码并重查余量；仍有效则保留供重试。
+                    if (!candidate.isActiveAt(monotonicClockMillis())) clearCandidateCode(refreshRemaining = true)
+                    finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+                }
+            }
+        }
+        if (job == null) finishOperation(ticket)
+    }
+
+    fun toggleUseCode(enable: Boolean) {
+        if (!repo.session.value.isLoggedIn) return
+        val ticket = operationGate.begin() ?: return
+        volatile.update { it.copy(busy = true, error = null) }
+        val job = launchAccountJob { token ->
+            try {
+                repo.toggleUseCode(enable)
+                if (!isCurrent(token)) return@launchAccountJob
+                if (finishOperation(ticket) { it.copy(message = if (enable) "已开启使用码" else "已关闭使用码") }) {
+                    refreshAll()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
             }
         }
-    }
-
-    fun commitCandidateCode() {
-        if (volatile.value.busy) return
-        val code = volatile.value.candidateUseCode ?: return
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
-            try {
-                repo.commitUseCode(code)
-                volatile.update { it.copy(busy = false, candidateUseCode = null, message = "新使用码已正式生效") }
-                refreshAll()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
-            }
-        }
-    }
-
-    fun toggleUseCode(enable: Boolean) {
-        if (volatile.value.busy) return
-        viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
-            try {
-                repo.toggleUseCode(enable)
-                volatile.update { it.copy(busy = false, message = if (enable) "已开启使用码" else "已关闭使用码") }
-                refreshAll()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
-            }
-        }
+        if (job == null) finishOperation(ticket)
     }
 }
 
@@ -570,11 +921,14 @@ fun QzxyWaterScreen(
     }
 
     LifecycleResumeEffect(pendingRechargeRefresh) {
+        viewModel.setForeground(true)
+        // 后台期间单调计时仍包含系统休眠，回到前台先校时再展示/允许确认。
+        viewModel.pruneExpiredCandidateCode()
         if (pendingRechargeRefresh) {
             pendingRechargeRefresh = false
             viewModel.refreshAll()
         }
-        onPauseOrDispose { }
+        onPauseOrDispose { viewModel.setForeground(false) }
     }
 
     fun hasBlePermissions(): Boolean {
@@ -614,6 +968,10 @@ fun QzxyWaterScreen(
             viewModel.bindByRaw(scannedRaw)
             onConsumeScan()
         }
+    }
+
+    LaunchedEffect(showUseCodeSheet) {
+        if (showUseCodeSheet) viewModel.pruneExpiredCandidateCode()
     }
 
     DisposableEffect(Unit) {
@@ -690,11 +1048,20 @@ fun QzxyWaterScreen(
         )
     }
 
+    val clearDialogHasPendingBle = state.activeOrder?.blePending?.let { it != QzxyBlePending.NONE } == true
     if (showClearLocalOrderDialog) {
         AlertDialog(
             onDismissRequest = { showClearLocalOrderDialog = false },
             title = { Text("仅清除本机进行中状态？") },
-            text = { Text("此操作只会移除本页显示的计时卡片，不会向水表发送关阀指令。仅在确认水表已通过按键或其他方式关闭时使用。") },
+            text = {
+                Text(
+                    if (clearDialogHasPendingBle) {
+                        "当前蓝牙订单结果仍待确认：此操作只会移除本页卡片，不会向水表关阀，不会作废或结算订单。仅在水表已通过其他方式确认关闭时使用；否则请先点「刷新水表状态」。"
+                    } else {
+                        "此操作只会移除本页显示的计时卡片，不会向水表发送关阀指令。仅在确认水表已通过按键或其他方式关闭时使用。"
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -799,10 +1166,20 @@ fun QzxyWaterScreen(
                                 active = active,
                                 busy = state.busy,
                                 busyLabel = state.busyLabel,
+                                detection = state.autoDetection.takeIf {
+                                    it.activeKey == listOf(
+                                        if (active.viaBle) "ble" else "cloud",
+                                        active.orderNo,
+                                        active.startedAtMillis.toString(),
+                                        active.device.macPlain,
+                                        active.device.snCode,
+                                    ).joinToString("|")
+                                } ?: ActiveRunDetection(),
                                 onStop = {
                                     if (active.viaBle) withBlePermission { viewModel.stopActive() }
                                     else viewModel.stopActive()
                                 },
+                                onRefreshState = { withBlePermission { viewModel.refreshPendingBle() } },
                                 onClearLocal = { showClearLocalOrderDialog = true },
                             )
                         }
@@ -840,7 +1217,7 @@ fun QzxyWaterScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            OutlinedButton(
+                            HyperSecondaryButton(
                                 onClick = onOpenScan,
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -849,7 +1226,7 @@ fun QzxyWaterScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("扫码绑定", style = MaterialTheme.typography.labelMedium)
                             }
-                            OutlinedButton(
+                            HyperSecondaryButton(
                                 onClick = {
                                     withBlePermission {
                                         showBleSheet = true
@@ -863,7 +1240,7 @@ fun QzxyWaterScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("附近蓝牙", style = MaterialTheme.typography.labelMedium)
                             }
-                            OutlinedButton(
+                            HyperSecondaryButton(
                                 onClick = { showUseCodeSheet = true },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -989,7 +1366,7 @@ fun QzxyWaterScreen(
                                 showBleSheet = false
                                 viewModel.bindByRaw(nb.macPlain)
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(AppRadii.Nested),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1093,7 +1470,7 @@ fun QzxyWaterScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
+                    HyperSecondaryButton(
                         onClick = viewModel::generateCandidateCode,
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
@@ -1125,7 +1502,7 @@ fun QzxyWaterScreen(
                 state.dryerModes.forEach { m ->
                     Surface(
                         onClick = { viewModel.startNow(dryer, modeId = m.modeId) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(AppRadii.Nested),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1192,7 +1569,7 @@ private fun QzxyLoginCard(
             FilterChip(selected = !smsMode, onClick = { smsMode = false }, label = { Text("密码登录") })
         }
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+        HyperTextField(
             value = phone,
             onValueChange = { phone = it.filter(Char::isDigit).take(11) },
             label = { Text("趣智手机号") },
@@ -1203,7 +1580,7 @@ private fun QzxyLoginCard(
         Spacer(Modifier.height(10.dp))
         if (smsMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                HyperTextField(
                     value = smsCode,
                     onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
                     label = { Text("短信验证码") },
@@ -1211,7 +1588,7 @@ private fun QzxyLoginCard(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(
+                HyperSecondaryButton(
                     onClick = { onSendSms(phone) { countdown = 60 } },
                     enabled = !busy && phone.length == 11 && countdown == 0,
                 ) {
@@ -1231,7 +1608,7 @@ private fun QzxyLoginCard(
                 Text("登录趣智校园")
             }
         } else {
-            OutlinedTextField(
+            HyperTextField(
                 value = password,
                 onValueChange = { password = it },
                 label = { Text("趣智账号密码") },
@@ -1335,13 +1712,18 @@ private fun QzxyActiveOrderCard(
     active: QzxyActiveOrder,
     busy: Boolean,
     busyLabel: String?,
+    detection: ActiveRunDetection,
     onStop: () -> Unit,
+    onRefreshState: () -> Unit,
     onClearLocal: () -> Unit,
 ) {
     var elapsedSec by remember(active.startedAtMillis) {
         mutableLongStateOf(((System.currentTimeMillis() - active.startedAtMillis) / 1000L).coerceAtLeast(0L))
     }
-    LaunchedEffect(active.startedAtMillis) {
+    val pending = active.blePending
+    val autoStopped = detection.confirmedStopped && pending == QzxyBlePending.NONE
+    LaunchedEffect(active.startedAtMillis, autoStopped) {
+        if (autoStopped) return@LaunchedEffect
         while (true) {
             delay(1_000L)
             elapsedSec = ((System.currentTimeMillis() - active.startedAtMillis) / 1000L).coerceAtLeast(0L)
@@ -1349,6 +1731,31 @@ private fun QzxyActiveOrderCard(
     }
     val mm = elapsedSec / 60L
     val ss = elapsedSec % 60L
+    val pendingHint: String? = when (pending) {
+        QzxyBlePending.NONE -> null
+        QzxyBlePending.START_UNCONFIRMED ->
+            "未收到水表开阀应答，水表可能已开始出水。请靠近水表刷新状态；若正在出水，可直接停止用水并结算。"
+        QzxyBlePending.STOP_UNCONFIRMED ->
+            "未收到水表关阀应答，水表可能仍在出水。请靠近水表刷新状态，或重新停止用水并结算。"
+        QzxyBlePending.START_AND_STOP_UNCONFIRMED ->
+            "开阀与关阀均未收到水表确认，水表可能仍在出水。请靠近水表刷新状态，或重新停止用水并结算。"
+    }
+    val subtitle = when {
+        autoStopped -> "已检测到设备关闭 · 请手动核对并结算"
+        pending == QzxyBlePending.START_UNCONFIRMED -> "开阀结果待确认（可能已出水）"
+        pending == QzxyBlePending.STOP_UNCONFIRMED -> "关阀结果待确认（可能仍在出水）"
+        pending == QzxyBlePending.START_AND_STOP_UNCONFIRMED -> "开/关阀结果待确认（可能仍在出水）"
+        pending != QzxyBlePending.NONE -> "结果待确认"
+        active.viaBle -> "蓝牙水表使用中（已保存进度）"
+        else -> "正在用水中"
+    }
+    val detectionNote = when {
+        autoStopped -> ""
+        detection.checking -> " · 正在自动检测…"
+        detection.lastObservation == ActiveRunObservation.UNKNOWN -> " · 检测暂不可用，稍后重试"
+        detection.lastObservation == ActiveRunObservation.RUNNING -> " · 自动检测已开启"
+        else -> ""
+    }
 
     BentoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1356,37 +1763,88 @@ private fun QzxyActiveOrderCard(
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LivePulseDot(color = MaterialTheme.colorScheme.primary)
+            if (autoStopped) {
+                MorphIcon(
+                    icon = AppIcons.CheckCircle,
+                    contentDescription = "设备已停止",
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 18.dp,
+                    active = false,
+                )
+            } else {
+                LivePulseDot(color = MaterialTheme.colorScheme.primary)
+            }
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(active.device.deviceName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = if (active.viaBle) "蓝牙水表使用中（已保存进度）" else "正在用水中",
+                    text = subtitle + detectionNote,
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
             Text(
-                text = "%02d:%02d".format(mm, ss),
-                style = MaterialTheme.typography.headlineSmall.tabular(),
+                text = when {
+                    pendingHint != null -> "待确认"
+                    autoStopped -> "已停止"
+                    else -> "%02d:%02d".format(mm, ss)
+                },
+                style = if (pendingHint != null || autoStopped) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall.tabular(),
                 fontWeight = FontWeight.Bold,
             )
         }
-        Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = onStop,
-            enabled = !busy,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        if (pendingHint != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(pendingHint, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
             if (busy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onError)
-                Spacer(Modifier.width(8.dp))
-                Text(busyLabel ?: "正在关闭并结算…")
-            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(busyLabel ?: "正在核对水表状态…", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            Button(
+                onClick = onRefreshState,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("刷新水表状态")
+            }
+            Spacer(Modifier.height(8.dp))
+            HyperSecondaryButton(
+                onClick = onStop,
+                enabled = !busy,
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text("停止用水并结算")
+            }
+        } else {
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onStop,
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onError)
+                    Spacer(Modifier.width(8.dp))
+                    Text(busyLabel ?: "正在关闭并结算…")
+                } else {
+                    Text(if (autoStopped) "核对并结算本次用水" else "停止用水并结算")
+                }
             }
         }
         Row(
@@ -1398,7 +1856,7 @@ private fun QzxyActiveOrderCard(
                 enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text("已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
+                Text(if (autoStopped) "已完成核对？清除卡片" else "已在别处关闭？清除卡片", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -1417,7 +1875,7 @@ private fun QzxyDeviceCard(
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AppRadii.Control),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 modifier = Modifier.size(40.dp),
             ) {

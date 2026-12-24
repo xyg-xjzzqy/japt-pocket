@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.prefs.BlockBorder
 import com.japt.pocket.v2.data.prefs.CourseColorMode
@@ -29,12 +30,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+import java.time.Clock
 import javax.inject.Inject
 
 data class ScheduleUiState(
@@ -69,6 +69,7 @@ class ScheduleViewModel @Inject constructor(
     private val uiPrefsStore: UiPrefsStore,
     private val zfSyncCoordinator: ZfSyncCoordinator,
     private val authSession: AuthSessionController,
+    private val clock: Clock = Clock.system(CampusTime.ZONE),
 ) : ViewModel() {
 
     private val syncState = MutableStateFlow(SyncState())
@@ -88,7 +89,7 @@ class ScheduleViewModel @Inject constructor(
         authSession.connectedKinds,
         syncState,
     ) { (active, allSemesters, tables, courses), prefs, kinds, sync ->
-        val today = LocalDate.now()
+        val today = CampusTime.today(clock)
         val curWeek = active?.let { WeekCalculator.currentWeek(it, today) } ?: 1
         val maxWeek = (active?.totalWeeks ?: 18).coerceAtLeast(1)
         val week = (sync.selectedWeekOverride ?: curWeek).coerceIn(1, maxWeek)
@@ -114,6 +115,7 @@ class ScheduleViewModel @Inject constructor(
     )
 
     private var lastSyncedZfVersion: Long = Long.MIN_VALUE
+    private var lastObservedZfAccountEpoch: Long = authSession.currentZfAccountEpoch()
 
     init {
         viewModelScope.launch {
@@ -123,18 +125,38 @@ class ScheduleViewModel @Inject constructor(
             combine(
                 authSession.connectedKinds,
                 authSession.zfSessionVersion,
-            ) { kinds, ver -> (AuthKind.ZF in kinds) to ver }
+                authSession.zfAccountEpoch,
+                scheduleRepository.activeCourses,
+            ) { kinds, ver, epoch, courses ->
+                ZfAutoSyncInput(
+                    connected = AuthKind.ZF in kinds,
+                    version = ver,
+                    accountEpoch = epoch,
+                    coursesEmpty = courses.isEmpty(),
+                )
+            }
                 .distinctUntilChanged()
-                .collect { (connected, ver) ->
-                    val shouldAutoSync = connected && ver != lastSyncedZfVersion && (
-                        syncState.value.requiresZfLogin ||
-                            scheduleRepository.activeCourses.firstOrNull().isNullOrEmpty()
-                        )
-                    lastSyncedZfVersion = ver
-                    if (connected && syncState.value.requiresZfLogin) {
-                        syncState.update { it.copy(requiresZfLogin = false) }
+                .collect { input ->
+                    val accountSwitched = input.accountEpoch != lastObservedZfAccountEpoch
+                    lastObservedZfAccountEpoch = input.accountEpoch
+                    if (!input.connected) {
+                        lastSyncedZfVersion = input.version
+                        return@collect
                     }
-                    if (shouldAutoSync) syncFromZf()
+                    val newVersion = input.version != lastSyncedZfVersion
+                    val shouldAutoSync = newVersion && (
+                        syncState.value.requiresZfLogin || input.coursesEmpty
+                    )
+                    if (shouldAutoSync) {
+                        lastSyncedZfVersion = input.version
+                        syncState.update { it.copy(requiresZfLogin = false) }
+                        syncFromZf()
+                    } else if (newVersion && !accountSwitched) {
+                        // 同一账号的静默续签/重连：已有课表时维持原行为，不主动覆盖。
+                        lastSyncedZfVersion = input.version
+                    }
+                    // 换号后代次先变、Room 清空与版本广播可能分两次到达：
+                    // 此时不记下版本，等 activeCourses 真正为空且新版本已到再自动同步。
                 }
         }
     }
@@ -223,9 +245,10 @@ class ScheduleViewModel @Inject constructor(
 
     fun addSummerTimeTable() {
         viewModelScope.launch {
+            val year = CampusTime.today(clock).year
             val summer = ScheduleDefaults.summerTimeTable().copy(
-                effectiveFrom = "${LocalDate.now().year}-04-08",
-                effectiveTo = "${LocalDate.now().year}-09-30",
+                effectiveFrom = "$year-04-08",
+                effectiveTo = "$year-09-30",
             )
             scheduleRepository.saveTimeTable(summer)
             syncState.update { it.copy(message = "已添加官方夏季作息（下午 14:30）") }
@@ -245,4 +268,10 @@ class ScheduleViewModel @Inject constructor(
     fun consumeMessage() = syncState.update { it.copy(message = null) }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class ZfAutoSyncInput(
+        val connected: Boolean,
+        val version: Long,
+        val accountEpoch: Long,
+        val coursesEmpty: Boolean,
+    )
 }

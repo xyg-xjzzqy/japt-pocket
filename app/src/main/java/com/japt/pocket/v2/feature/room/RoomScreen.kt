@@ -1,6 +1,11 @@
 package com.japt.pocket.v2.feature.room
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandIn
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +53,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -57,11 +64,15 @@ import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.zf.RoomEntry
+import com.japt.pocket.v2.data.zf.ZfClassroomBookingContext
+import com.japt.pocket.v2.data.zf.ZfClassroomBookingRequest
 import com.japt.pocket.v2.data.zf.ZfClient
 import com.japt.pocket.v2.data.zf.ZfGradeParser
 import com.japt.pocket.v2.data.zf.ZfRoomFilterOptions
@@ -90,7 +101,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import javax.inject.Inject
 
-private fun defaultSectionsForNow(now: LocalTime = LocalTime.now()): Set<Int> {
+private fun defaultSectionsForNow(now: LocalTime = CampusTime.localTime()): Set<Int> {
     val mins = now.hour * 60 + now.minute
     return when {
         mins < 10 * 60 -> setOf(1, 2)
@@ -101,12 +112,35 @@ private fun defaultSectionsForNow(now: LocalTime = LocalTime.now()): Set<Int> {
     }
 }
 
+/** 只把真正连续的节次折叠为区间；第 1、3 节不能显示成“第1-3节”。 */
+internal fun formatRoomSections(sections: Set<Int>): String {
+    val sorted = sections.filter { it > 0 }.distinct().sorted()
+    return when {
+        sorted.isEmpty() -> "全天"
+        sorted.size == 1 -> "第${sorted.first()}节"
+        sorted.last() - sorted.first() == sorted.lastIndex -> "第${sorted.first()}-${sorted.last()}节"
+        else -> "第${sorted.joinToString("、")}节"
+    }
+}
+
+/** 打开预约弹窗时冻结的请求上下文；后续周次/节次/校区控件变化不能改写已展示的预约。 */
+data class ClassroomBookingSnapshot(
+    val context: ZfClassroomBookingContext,
+    val roomId: String,
+    val campusCode: String,
+    val week: Int,
+    val dayOfWeek: Int,
+    val sections: List<Int>,
+    /** 打开预约弹窗时绑定的教务账号代次；提交前必须仍与该代次一致。 */
+    val ownerEpoch: Long = 0L,
+)
+
 data class RoomUiState(
     val casConnected: Boolean = false,
     val zfConnected: Boolean = false,
     val week: Int = 1,
     val maxWeek: Int = 18,
-    val dayOfWeek: Int = LocalDate.now().dayOfWeek.value,
+    val dayOfWeek: Int = CampusTime.today().dayOfWeek.value,
     val selectedSections: Set<Int> = defaultSectionsForNow(),
     val campuses: List<ZfRoomOption> = ZfRoomFilterOptions.DEFAULT_CAMPUSES,
     val buildings: List<ZfRoomOption> = ZfRoomFilterOptions.DEFAULT_BUILDINGS,
@@ -117,6 +151,15 @@ data class RoomUiState(
     val queried: Boolean = false,
     val error: String? = null,
     val requiresZfLogin: Boolean = false,
+    val bookingRoom: RoomEntry? = null,
+    val bookingContext: ZfClassroomBookingContext? = null,
+    val bookingSnapshot: ClassroomBookingSnapshot? = null,
+    val bookingLoading: Boolean = false,
+    val bookingSubmitting: Boolean = false,
+    val bookingError: String? = null,
+    val bookingSuccess: String? = null,
+    /** 请求已发出但无法确认学校是否受理；此时不允许再次提交同一申请。 */
+    val bookingOutcomeUnknown: Boolean = false,
 ) {
     val preferredLoginKind: AuthKind
         get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
@@ -137,11 +180,16 @@ class RoomViewModel @Inject constructor(
     )
     val state: StateFlow<RoomUiState> = _state.asStateFlow()
     private var lastAutoVersion: Long = Long.MIN_VALUE
+    private var lastZfAccountEpoch: Long = authSession.zfAccountEpoch.value
     private var liveTermCache: Pair<String, String>? = null
     private var optionsLoaded = false
+    private var optionsJob: Job? = null
     private var queryJob: Job? = null
+    private var bookingOpenJob: Job? = null
+    private var bookingSubmitJob: Job? = null
     /** 每次查询递增；只有最新一次查询的结果/错误可以落盘到 UI 状态，避免旧响应覆盖新条件。 */
     private var queryGeneration: Long = 0L
+    private var bookingGeneration: Long = 0L
 
     init {
         // 教学周上限与当前周始终跟随当前 active 学期；用户在教室内手选的周次只做范围收敛，不因同一学期元数据刷新被重置。
@@ -168,9 +216,43 @@ class RoomViewModel @Inject constructor(
             combine(
                 authSession.connectedKinds,
                 authSession.zfSessionVersion,
-            ) { kinds, ver -> Triple(AuthKind.CAS in kinds, AuthKind.ZF in kinds, ver) }
+                authSession.zfAccountEpoch,
+            ) { kinds, ver, epoch -> RoomSessionSignal(AuthKind.CAS in kinds, AuthKind.ZF in kinds, ver, epoch) }
                 .distinctUntilChanged()
-                .collect { (casConn, connected, ver) ->
+                .collect { signal ->
+                    val (casConn, connected, ver, epoch) = signal
+                    if (epoch != lastZfAccountEpoch) {
+                        lastZfAccountEpoch = epoch
+                        lastAutoVersion = ver
+                        queryJob?.cancel()
+                        queryJob = null
+                        queryGeneration++
+                        bookingGeneration++
+                        bookingOpenJob?.cancel()
+                        bookingOpenJob = null
+                        bookingSubmitJob?.cancel()
+                        bookingSubmitJob = null
+                        optionsJob?.cancel()
+                        optionsJob = null
+                        optionsLoaded = false
+                        liveTermCache = null
+                        // 校区/楼宇代码与查询结果均属于旧账号，不能继续用作新账号的筛选条件。
+                        _state.update {
+                            RoomUiState(
+                                casConnected = casConn,
+                                zfConnected = connected,
+                                week = it.week,
+                                maxWeek = it.maxWeek,
+                                dayOfWeek = it.dayOfWeek,
+                                selectedSections = it.selectedSections,
+                            )
+                        }
+                        if (connected) {
+                            loadServerOptionsIfNeeded()
+                            query(cancelPrevious = true)
+                        }
+                        return@collect
+                    }
                     val shouldRetryAfterLogin = connected && (_state.value.requiresZfLogin || (ver != lastAutoVersion && lastAutoVersion != Long.MIN_VALUE))
                     lastAutoVersion = ver
                     _state.update {
@@ -190,14 +272,16 @@ class RoomViewModel @Inject constructor(
     }
 
     private fun loadServerOptionsIfNeeded() {
-        if (optionsLoaded) return
-        viewModelScope.launch {
+        if (optionsLoaded || optionsJob?.isActive == true) return
+        val epoch = authSession.zfAccountEpoch.value
+        optionsJob = viewModelScope.launch {
             runCatching { zfClient.fetchRoomFilterOptions() }.onSuccess { opts ->
+                if (epoch != authSession.zfAccountEpoch.value) return@onSuccess
                 optionsLoaded = true
                 _state.update { it.copy(campuses = opts.campuses, buildings = opts.buildings) }
             }
             runCatching { zfClient.fetchActiveTerm() }.onSuccess { term ->
-                if (term != null) liveTermCache = term
+                if (term != null && epoch == authSession.zfAccountEpoch.value) liveTermCache = term
             }
         }
     }
@@ -217,7 +301,7 @@ class RoomViewModel @Inject constructor(
     fun applyQuickPreset(sections: Set<Int>, resetToToday: Boolean = false) {
         _state.update { cur ->
             cur.copy(
-                dayOfWeek = if (resetToToday) LocalDate.now().dayOfWeek.value else cur.dayOfWeek,
+                dayOfWeek = if (resetToToday) CampusTime.today().dayOfWeek.value else cur.dayOfWeek,
                 selectedSections = sections,
             )
         }
@@ -244,6 +328,7 @@ class RoomViewModel @Inject constructor(
             return null
         }
         val cur = _state.value
+        val requestEpoch = authSession.zfAccountEpoch.value
         val generation = ++queryGeneration
         val job = viewModelScope.launch {
             // 条件变化时清掉上一次结果；手动下拉沿用同一筛选条件，保留内容避免列表塌缩/跳回。
@@ -257,14 +342,17 @@ class RoomViewModel @Inject constructor(
                 )
             }
             try {
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 val sem = scheduleRepository.activeSemester.firstOrNull()
-                val live = liveTermCache ?: runCatching { zfClient.fetchActiveTerm() }.getOrNull()?.also { liveTermCache = it }
+                val live = liveTermCache ?: runCatching { zfClient.fetchActiveTerm() }.getOrNull()?.also {
+                    if (generation == queryGeneration && requestEpoch == authSession.zfAccountEpoch.value) liveTermCache = it
+                }
                 val liveXnm = live?.first?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
                 val liveXqm = live?.second?.trim()?.let { ZfGradeParser.normalizeXqm(it) ?: it }
                     ?.takeIf { it in setOf("3", "12", "16") }
                 val xnm = liveXnm
                     ?: sem?.name?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
-                    ?: LocalDate.now().let { if (it.monthValue >= 9) it.year else it.year - 1 }.toString()
+                    ?: CampusTime.today().let { if (it.monthValue >= 9) it.year else it.year - 1 }.toString()
                 val xqm = liveXqm
                     ?: Semester.xqmBitFromTerm(sem?.term ?: 1).toString()
                 val raw = zfClient.fetchFreeRooms(
@@ -282,12 +370,12 @@ class RoomViewModel @Inject constructor(
                         is ZfRowsResult.Failure -> throw AppError.Parse(result.message)
                     }
                 }
-                if (generation != queryGeneration) return@launch
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 _state.update { it.copy(loading = false, queried = true, rooms = parsed, error = null, requiresZfLogin = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppError.ReLoginRequired) {
-                if (generation != queryGeneration) return@launch
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 _state.update {
                     it.copy(
                         loading = false,
@@ -298,7 +386,7 @@ class RoomViewModel @Inject constructor(
                     )
                 }
             } catch (e: Throwable) {
-                if (generation != queryGeneration) return@launch
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 _state.update {
                     it.copy(
                         loading = false,
@@ -312,7 +400,166 @@ class RoomViewModel @Inject constructor(
         queryJob = job
         return job
     }
+
+    fun openBooking(room: RoomEntry) {
+        val cur = _state.value
+        val openedEpoch = authSession.zfAccountEpoch.value
+        bookingSubmitJob?.cancel()
+        bookingSubmitJob = null
+        if (room.id.isBlank()) {
+            bookingGeneration++
+            _state.update {
+                it.copy(
+                    bookingRoom = room,
+                    bookingContext = null,
+                    bookingSnapshot = null,
+                    bookingLoading = false,
+                    bookingSubmitting = false,
+                    bookingError = "该教室缺少学校房间标识，请重新查询后再试",
+                    bookingSuccess = null,
+                    bookingOutcomeUnknown = false,
+                )
+            }
+            return
+        }
+        val generation = ++bookingGeneration
+        _state.update {
+            it.copy(
+                bookingRoom = room,
+                bookingContext = null,
+                bookingSnapshot = null,
+                bookingLoading = true,
+                bookingSubmitting = false,
+                bookingError = null,
+                bookingSuccess = null,
+                bookingOutcomeUnknown = false,
+            )
+        }
+        bookingOpenJob = viewModelScope.launch {
+            try {
+                val context = zfClient.fetchClassroomBookingContext()
+                if (generation != bookingGeneration || openedEpoch != authSession.zfAccountEpoch.value ||
+                    !authSession.isConnected(AuthKind.ZF)
+                ) return@launch
+                val snapshot = ClassroomBookingSnapshot(
+                    context = context,
+                    roomId = room.id,
+                    campusCode = room.campusCode.ifBlank {
+                        cur.selectedCampusCode.ifBlank { context.campusCode }
+                    },
+                    week = cur.week,
+                    dayOfWeek = cur.dayOfWeek,
+                    sections = cur.selectedSections.sorted(),
+                    ownerEpoch = openedEpoch,
+                )
+                _state.update {
+                    it.copy(
+                        bookingContext = context,
+                        bookingSnapshot = snapshot,
+                        bookingLoading = false,
+                        bookingError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (generation != bookingGeneration || openedEpoch != authSession.zfAccountEpoch.value) return@launch
+                _state.update { it.copy(bookingLoading = false, bookingError = e.toUserMessage()) }
+            }
+        }
+    }
+
+    fun closeBooking() {
+        bookingGeneration++
+        bookingOpenJob?.cancel()
+        bookingOpenJob = null
+        bookingSubmitJob?.cancel()
+        bookingSubmitJob = null
+        _state.update {
+            it.copy(
+                bookingRoom = null,
+                bookingContext = null,
+                bookingSnapshot = null,
+                bookingLoading = false,
+                bookingSubmitting = false,
+                bookingError = null,
+                bookingSuccess = null,
+                bookingOutcomeUnknown = false,
+            )
+        }
+    }
+
+    fun submitBooking(reason: String, audience: String) {
+        val cur = _state.value
+        val snapshot = cur.bookingSnapshot ?: return
+        if (cur.bookingSubmitting || cur.bookingSuccess != null || cur.bookingOutcomeUnknown) return
+        val currentEpoch = authSession.zfAccountEpoch.value
+        if (snapshot.ownerEpoch != currentEpoch) {
+            closeBooking()
+            return
+        }
+        val trimmedReason = reason.trim()
+        val trimmedAudience = audience.trim()
+        if (trimmedReason.length > 200 || trimmedAudience.length > 200) {
+            _state.update { it.copy(bookingError = "借用理由和参加对象均不能超过 200 字") }
+            return
+        }
+        if (!authSession.isConnected(AuthKind.ZF)) {
+            _state.update { it.copy(bookingError = "教务会话已失效，请重新连接后再预约") }
+            return
+        }
+        val generation = bookingGeneration
+        _state.update {
+            it.copy(bookingSubmitting = true, bookingError = null, bookingSuccess = null, bookingOutcomeUnknown = false)
+        }
+        bookingSubmitJob = viewModelScope.launch {
+            try {
+                val message = zfClient.submitClassroomBooking(
+                    context = snapshot.context,
+                    request = ZfClassroomBookingRequest(
+                        roomId = snapshot.roomId,
+                        xnm = snapshot.context.xnm,
+                        xqm = snapshot.context.xqm,
+                        campusCode = snapshot.campusCode,
+                        week = snapshot.week,
+                        dayOfWeek = snapshot.dayOfWeek,
+                        sections = snapshot.sections,
+                        reason = trimmedReason,
+                        audience = trimmedAudience,
+                    ),
+                )
+                if (generation != bookingGeneration || snapshot.ownerEpoch != authSession.zfAccountEpoch.value) return@launch
+                _state.update {
+                    it.copy(
+                        bookingSubmitting = false,
+                        bookingError = null,
+                        bookingSuccess = message.ifBlank { "预约申请已提交，请留意学校审批结果" },
+                    )
+                }
+                // 学校已受理申请后，旧空闲列表不再可信：在成功弹窗仍保留时后台按当前条件重查，
+                // 清掉刚被申请的教室状态；重查失败只展示页面错误，不回滚或重复提交申请。
+                query(cancelPrevious = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AppError.OutcomeUnknown) {
+                if (generation != bookingGeneration || snapshot.ownerEpoch != authSession.zfAccountEpoch.value) return@launch
+                _state.update {
+                    it.copy(bookingSubmitting = false, bookingOutcomeUnknown = true, bookingError = e.toUserMessage())
+                }
+            } catch (e: Throwable) {
+                if (generation != bookingGeneration || snapshot.ownerEpoch != authSession.zfAccountEpoch.value) return@launch
+                _state.update { it.copy(bookingSubmitting = false, bookingError = e.toUserMessage()) }
+            }
+        }
+    }
 }
+
+private data class RoomSessionSignal(
+    val casConnected: Boolean,
+    val zfConnected: Boolean,
+    val sessionVersion: Long,
+    val accountEpoch: Long,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -323,6 +570,7 @@ fun RoomScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
     var selectedBuilding by rememberSaveable { mutableStateOf("") }
     var onlyFree by rememberSaveable { mutableStateOf(false) }
     var roomKeyword by rememberSaveable { mutableStateOf("") }
@@ -371,10 +619,9 @@ fun RoomScreen(
             item(key = "study_now_hero") {
                 val nowSecs = remember { defaultSectionsForNow().sorted() }
                 val dayNames = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
-                val curSecText = state.selectedSections.sorted().let { s ->
-                    if (s.size >= 2) "第${s.first()}-${s.last()}节" else s.firstOrNull()?.let { "第${it}节" } ?: "全天"
-                }
+                val curSecText = formatRoomSections(state.selectedSections)
                 Surface(
+                    shadowElevation = AppElevation.Card,
                     shape = MaterialTheme.shapes.extraLarge,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -459,7 +706,19 @@ fun RoomScreen(
             }
 
             item(key = "filter") {
-                AnimatedVisibility(visible = showAdvancedFilter) {
+                AnimatedVisibility(
+                    visible = showAdvancedFilter,
+                    enter = fadeIn(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.largePanelEnter(),
+                    ) + expandIn(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.largePanelEnter(),
+                    ),
+                    exit = fadeOut(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(AppMotion.LARGE_PANEL_MS),
+                    ) + shrinkOut(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(AppMotion.LARGE_PANEL_MS),
+                    ),
+                ) {
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
                         Text("周次（第 ${state.week} 周）", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(6.dp))
@@ -591,7 +850,7 @@ fun RoomScreen(
                                 )
                             },
                         )
-                        OutlinedTextField(
+                        HyperTextField(
                             value = roomKeyword,
                             onValueChange = { roomKeyword = it },
                             placeholder = { Text("快速筛选教室号或教学楼") },
@@ -642,32 +901,53 @@ fun RoomScreen(
                 }
                 items(filteredRooms, key = { "${it.building}_${it.name}" }) { room ->
                     val free = ZfRoomParser.isFree(room.statusText)
-                    BentoCard(modifier = Modifier.fillMaxWidth().animateItem()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(room.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                if (room.building.isNotBlank()) {
-                                    Text(
-                                        room.building,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    BentoCard(
+                        modifier = Modifier.fillMaxWidth().animateItem(
+                            fadeInSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+                            placementSpec = if (reduceMotion) snap() else AppMotion.settleSpec(),
+                            fadeOutSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                        ),
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(room.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    if (room.building.isNotBlank()) {
+                                        Text(
+                                            room.building,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (room.statusText.isNotBlank()) {
+                                    StatusPill(
+                                        text = room.statusText,
+                                        containerColor = when (free) {
+                                            true -> MaterialTheme.colorScheme.primaryContainer
+                                            false -> MaterialTheme.colorScheme.errorContainer
+                                            null -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        contentColor = when (free) {
+                                            true -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            false -> MaterialTheme.colorScheme.onErrorContainer
+                                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     )
                                 }
                             }
-                            if (room.statusText.isNotBlank()) {
-                                StatusPill(
-                                    text = room.statusText,
-                                    containerColor = when (free) {
-                                        true -> MaterialTheme.colorScheme.primaryContainer
-                                        false -> MaterialTheme.colorScheme.errorContainer
-                                        null -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.openBooking(room)
                                     },
-                                    contentColor = when (free) {
-                                        true -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        false -> MaterialTheme.colorScheme.onErrorContainer
-                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
+                                    enabled = room.id.isNotBlank(),
+                                ) {
+                                    MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 18.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("预约")
+                                }
                             }
                         }
                     }
@@ -675,5 +955,12 @@ fun RoomScreen(
             }
         }
         }
+    }
+    if (state.bookingRoom != null) {
+        ClassroomBookingDialog(
+            state = state,
+            onDismiss = viewModel::closeBooking,
+            onSubmit = viewModel::submitBooking,
+        )
     }
 }

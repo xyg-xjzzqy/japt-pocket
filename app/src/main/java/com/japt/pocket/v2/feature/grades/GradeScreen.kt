@@ -1,7 +1,12 @@
 package com.japt.pocket.v2.feature.grades
 
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandIn
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -32,8 +37,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,7 +68,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.BentoCard
@@ -74,10 +81,12 @@ import com.japt.pocket.v2.core.designsystem.FreshnessBadge
 import com.japt.pocket.v2.core.designsystem.SkeletonHeroCard
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.zf.GradeScale
 import com.japt.pocket.v2.data.zf.GradeSnapshot
@@ -127,6 +136,44 @@ data class GradeUiState(
         get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
 }
 
+/**
+ * 切学期时同步进入“新学期、无派生数据、加载中”的状态。
+ * 旧成绩/统计/时间戳必须在同一个更新里清空，不能留给异步缓存读取或网络请求期间展示。
+ */
+internal fun GradeUiState.beginSemesterSwitch(option: ZfSemesterOption): GradeUiState =
+    copy(
+        selected = option,
+        grades = emptyList(),
+        stats = GradeStats(),
+        updatedAtMillis = 0L,
+        loading = true,
+        syncHint = null,
+        error = null,
+        requiresZfLogin = false,
+    )
+
+/** 快照归属的学期必须与界面当前选中的学期一致；归属不符的缓存按未命中处理。 */
+internal fun GradeSnapshot.matchesSemester(option: ZfSemesterOption): Boolean =
+    ZfGradeSyncPolicy.canonicalSemester(ZfSemesterOption(xnm, xqm)) ==
+        ZfGradeSyncPolicy.canonicalSemester(option)
+
+/**
+ * 仅当当前选中仍为 [option] 时套用缓存；错学期快照被忽略并清成空态，绝不让旧数据挂到新标题下。
+ * 这里只负责派生数据，加载态由调用方按是否存在后续网络请求统一收尾。
+ */
+internal fun GradeUiState.withCachedSemester(
+    option: ZfSemesterOption,
+    snapshot: CachedSnapshot<GradeSnapshot>?,
+): GradeUiState {
+    if (selected != option) return this
+    val valid = snapshot?.takeIf { it.value.matchesSemester(option) }
+    return copy(
+        grades = valid?.value?.grades.orEmpty(),
+        stats = valid?.let { ZfGradeParser.stats(it.value.grades) } ?: GradeStats(),
+        updatedAtMillis = valid?.updatedAtMillis ?: 0L,
+    )
+}
+
 @HiltViewModel
 class GradeViewModel @Inject constructor(
     private val zfClient: ZfClient,
@@ -144,6 +191,7 @@ class GradeViewModel @Inject constructor(
 
     private var syncJob: Job? = null
     private var lastSyncedZfVersion: Long = Long.MIN_VALUE
+    private var lastZfAccountEpoch: Long = authSession.zfAccountEpoch.value
     /** 每次用户切换/发起新同步都递增；旧任务在提交缓存与更新界面前都要校验，避免旧响应覆盖新选择。 */
     private var runGeneration: Long = 0L
     private var userSelectedOnce: Boolean = false
@@ -215,22 +263,43 @@ class GradeViewModel @Inject constructor(
             combine(
                 authSession.connectedKinds,
                 authSession.zfSessionVersion,
-            ) { kinds, version ->
-                Triple(AuthKind.CAS in kinds, AuthKind.ZF in kinds, version)
-            }.distinctUntilChanged().collect { (casConn, connected, version) ->
-                _state.update {
-                    it.copy(
-                        casConnected = casConn,
-                        zfConnected = connected,
-                        requiresZfLogin = if (connected) false else it.requiresZfLogin,
-                        error = if (connected && it.requiresZfLogin) null else it.error,
-                    )
+                authSession.zfAccountEpoch,
+            ) { kinds, version, accountEpoch ->
+                GradeSessionSignal(AuthKind.CAS in kinds, AuthKind.ZF in kinds, version, accountEpoch)
+            }.distinctUntilChanged().collect { signal ->
+                val (casConn, connected, version, accountEpoch) = signal
+                val accountChanged = accountEpoch != lastZfAccountEpoch
+                if (accountChanged) {
+                    // 账号代次不可复用：立即丢弃旧账号的内存 UI 与在途任务，即使缓存清空稍后才落库。
+                    lastZfAccountEpoch = accountEpoch
+                    runGeneration++
+                    syncJob?.cancel()
+                    syncJob = null
+                    lastSyncedZfVersion = Long.MIN_VALUE
+                    userSelectedOnce = false
+                    _state.update {
+                        GradeUiState(
+                            casConnected = casConn,
+                            zfConnected = connected,
+                            semesters = ZfGradeParser.fallbackSemesters(),
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            casConnected = casConn,
+                            zfConnected = connected,
+                            requiresZfLogin = if (connected) false else it.requiresZfLogin,
+                            error = if (connected && it.requiresZfLogin) null else it.error,
+                        )
+                    }
                 }
                 if (!connected) {
                     // 教务会话已断开/切换身份：旧账号的在途同步不得继续写缓存或回填界面。
                     runGeneration++
                     syncJob?.cancel()
                     syncJob = null
+                    _state.update { it.copy(loading = false, syncHint = null) }
                     return@collect
                 }
                 if (connected && version != lastSyncedZfVersion) {
@@ -246,14 +315,19 @@ class GradeViewModel @Inject constructor(
     fun selectSemester(option: ZfSemesterOption) {
         if (_state.value.selected == option) return
         userSelectedOnce = true
-        runGeneration++
+        val generation = ++runGeneration
         syncJob?.cancel()
-        _state.update { it.copy(selected = option, loading = false, syncHint = null, error = null, requiresZfLogin = false) }
+        syncJob = null
+        _state.update { it.beginSemesterSwitch(option) }
         viewModelScope.launch {
-            loadCachedFor(option)
-            if (_state.value.selected != option) return@launch
+            if (!loadCachedFor(option, generation)) return@launch
             if (authSession.isConnected(AuthKind.ZF)) {
                 if (option.isAll) autoCrawlGrades() else refreshSelected(option)
+            } else {
+                _state.update { cur ->
+                    if (generation != runGeneration || cur.selected != option) cur
+                    else cur.copy(loading = false, syncHint = null)
+                }
             }
         }
     }
@@ -546,6 +620,7 @@ class GradeViewModel @Inject constructor(
         generation: Long,
     ): Result<Unit> {
         if (generation != runGeneration) return Result.failure(CancellationException("成绩同步已被新的请求取代"))
+        val expectedAccountEpoch = authSession.zfAccountEpoch.value
         activeCommits += 1
         try {
             return withContext(NonCancellable) {
@@ -553,7 +628,19 @@ class GradeViewModel @Inject constructor(
                     if (generation != runGeneration) {
                         Result.failure(CancellationException("成绩同步已被新的请求取代"))
                     } else {
-                        committer.commit(plan, now, stillValid = { generation == runGeneration })
+                        runCatching {
+                            cacheStore.withZfCacheFence(
+                                expectedAccountEpoch = expectedAccountEpoch,
+                                currentAccountEpoch = { authSession.zfAccountEpoch.value },
+                            ) { stillCurrent ->
+                                committer.commit(
+                                    plan,
+                                    now,
+                                    stillValid = { generation == runGeneration && stillCurrent() },
+                                    canRollback = stillCurrent,
+                                ).getOrThrow()
+                            }
+                        }
                     }
                 }
             }
@@ -562,21 +649,23 @@ class GradeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadCachedFor(option: ZfSemesterOption) {
+    /** 返回 true 仅表示这次读取仍属于当前选中代次，可以继续发起对应学期的网络刷新。 */
+    private suspend fun loadCachedFor(option: ZfSemesterOption, generation: Long): Boolean {
         currentCoroutineContext().ensureActive()
-        val snap = runCatching { cacheStore.get(cacheKey(option), GradeSnapshot.serializer()) }.getOrNull()
-        if (_state.value.selected != option) return
-        if (snap != null) {
-            _state.update {
-                if (it.selected != option) it else it.copy(
-                    grades = snap.value.grades,
-                    stats = ZfGradeParser.stats(snap.value.grades),
-                    updatedAtMillis = snap.updatedAtMillis,
-                )
-            }
-        } else {
-            _state.update { if (it.selected != option) it else it.copy(grades = emptyList(), stats = GradeStats(), updatedAtMillis = 0L) }
+        val snap = try {
+            cacheStore.get(cacheKey(option), GradeSnapshot.serializer())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // 缓存读取/解密失败等价于未命中：继续尝试网络刷新；未连接教务时由调用方结束加载态。
+            null
         }
+        if (generation != runGeneration || _state.value.selected != option) return false
+        _state.update { cur ->
+            if (generation != runGeneration || cur.selected != option) cur
+            else cur.withCachedSemester(option, snap)
+        }
+        return generation == runGeneration && _state.value.selected == option
     }
 
     private fun mergeSemesters(
@@ -609,6 +698,13 @@ class GradeViewModel @Inject constructor(
     }
 }
 
+private data class GradeSessionSignal(
+    val casConnected: Boolean,
+    val zfConnected: Boolean,
+    val sessionVersion: Long,
+    val accountEpoch: Long,
+)
+
 private enum class GradeSortMode(val label: String) {
     DEFAULT("默认顺序"),
     SCORE_DESC("高分优先"),
@@ -625,6 +721,7 @@ fun GradeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
     var keyword by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf(GradeSortMode.DEFAULT) }
 
@@ -720,7 +817,7 @@ fun GradeScreen(
 
                 item(key = "grade_filter") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        HyperTextField(
                             value = keyword,
                             onValueChange = { keyword = it },
                             placeholder = { Text("搜索课程名 / 教师 / 课程性质") },
@@ -819,7 +916,11 @@ fun GradeScreen(
                     GradeItemCard(
                         grade = grade,
                         showSemesterBadge = state.selected.isAll,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+                            placementSpec = if (reduceMotion) snap() else AppMotion.settleSpec(),
+                            fadeOutSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                        ),
                     )
                 }
             }
@@ -995,6 +1096,7 @@ private fun GpaSimulatorSheet(
         ) {
             Text("GPA 模拟算分器", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Surface(
+                shadowElevation = AppElevation.Card,
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1026,14 +1128,14 @@ private fun GpaSimulatorSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
+                HyperTextField(
                     value = courseName,
                     onValueChange = { courseName = it },
                     label = { Text("预估课程名") },
                     singleLine = true,
                     modifier = Modifier.weight(1.4f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = creditText,
                     onValueChange = { creditText = it },
                     label = { Text("学分") },
@@ -1041,7 +1143,7 @@ private fun GpaSimulatorSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(0.75f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = scoreText,
                     onValueChange = { scoreText = it },
                     label = { Text("分数") },
@@ -1076,7 +1178,7 @@ private fun GpaSimulatorSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     added.forEach { item ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(AppRadii.Control),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1102,7 +1204,7 @@ private fun GpaSimulatorSheet(
                 }
             }
 
-            OutlinedButton(
+            HyperSecondaryButton(
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
             ) {
@@ -1145,6 +1247,7 @@ private fun GradeSummaryHero(
         ).filter { it.second > 0 }
     }
     Surface(
+        shadowElevation = AppElevation.Card,
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1188,7 +1291,7 @@ private fun GradeSummaryHero(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(7.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                        .clip(RoundedCornerShape(AppRadii.Pill)),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     buckets.forEach { (_, count, tint) ->
@@ -1254,6 +1357,7 @@ private fun GradeItemCard(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val reduceMotion = rememberReduceMotion()
     val failed = grade.passed == false
     val semesterTag = remember(grade.xnm, grade.xqm) {
         val y = grade.xnm.trim()
@@ -1299,7 +1403,13 @@ private fun GradeItemCard(
                 },
             )
         }
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()) +
+                expandIn(animationSpec = if (reduceMotion) snap() else AppMotion.followSpec()),
+            exit = fadeOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()) +
+                shrinkOut(animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec()),
+        ) {
             Column {
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 val details = buildList {

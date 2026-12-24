@@ -1,17 +1,18 @@
 package com.japt.pocket.v2.core.designsystem
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.InteractionSource
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,20 +114,47 @@ private fun buildAnalyticalComposePath(sub: AnalyticalSubpath): Path {
 
 /**
  * Checks Android system animator duration scale so accessibility "Remove animations" is respected cleanly.
+ * The scale is observed while composed so changing the system preference takes effect without
+ * recreating the activity or restarting the process.
  */
 @Composable
 fun rememberReduceMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }.getOrDefault(false)
+    val resolver = remember(context) { context.contentResolver }
+    val scaleUri = remember { Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE) }
+    var reduceMotion by remember(resolver) {
+        mutableStateOf(isReduceMotionScale(readAnimatorDurationScale(resolver)))
     }
+    DisposableEffect(resolver, scaleUri) {
+        fun refresh() {
+            reduceMotion = isReduceMotionScale(readAnimatorDurationScale(resolver))
+        }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                refresh()
+            }
+        }
+        resolver.registerContentObserver(scaleUri, false, observer)
+        // 注册与首次读取之间可能刚好发生设置变更，补读一次避免漏掉通知。
+        refresh()
+        onDispose {
+            resolver.unregisterContentObserver(observer)
+        }
+    }
+    return reduceMotion
 }
+
+/** Android 的“移除动画”把动画程序时长缩放设为 0；其余比例仍保留动画。 */
+internal fun isReduceMotionScale(animatorDurationScale: Float): Boolean = animatorDurationScale == 0f
+
+private fun readAnimatorDurationScale(resolver: android.content.ContentResolver): Float =
+    runCatching {
+        Settings.Global.getFloat(
+            resolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+    }.getOrDefault(1f)
 
 /**
  * Native Jetpack Compose Morphicons component:
@@ -158,13 +187,15 @@ fun MorphIcon(
     val morphProgress = remember { Animatable(1f) }
 
     LaunchedEffect(icon, reduceMotion) {
-        if (icon == displayedGlyph) return@LaunchedEffect
         if (reduceMotion) {
+            // 即使目标变化刚把 displayedGlyph 提前更新，也必须清掉中途被取消的 plan 并归位，
+            // 否则移除动画开关会让图标永久停在半变形的中间帧。
             activePlan = null
             displayedGlyph = icon
             morphProgress.snapTo(1f)
             return@LaunchedEffect
         }
+        if (icon == displayedGlyph) return@LaunchedEffect
         // Snapshot current geometry (exact mid-flight state if interrupted, or settled source geometry!).
         val currentGeometry: List<SampledSubpath> = activePlan?.let { plan ->
             if (morphProgress.value < 0.995f) {
@@ -180,11 +211,7 @@ fun MorphIcon(
         morphProgress.snapTo(0f)
         morphProgress.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = 0.74f,
-                stiffness = 380f,
-                visibilityThreshold = 0.002f,
-            ),
+            animationSpec = AppMotion.settleSpec(),
         )
         activePlan = null
     }
@@ -195,7 +222,7 @@ fun MorphIcon(
         if (drawOnEnter && !reduceMotion && enterDrawProgress.value < 1f) {
             enterDrawProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                animationSpec = AppMotion.enterSpec(),
             )
         } else {
             enterDrawProgress.snapTo(1f)
@@ -205,12 +232,12 @@ fun MorphIcon(
     // Soft duotone fill alpha & subtle spring pop when active state toggles.
     val animatedTint by animateColorAsState(
         targetValue = tint,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
         label = "morph_tint",
     )
     val animatedFillAlpha by animateFloatAsState(
         targetValue = if (active) duotoneFillAlpha else 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
         label = "morph_duotone_alpha",
     )
 
@@ -219,18 +246,24 @@ fun MorphIcon(
     val isPressed = pressedState?.value == true
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed && !reduceMotion) 0.88f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = 520f,
-        ),
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else if (isPressed) {
+            AppMotion.feedbackSpec()
+        } else {
+            AppMotion.settleSpec()
+        },
         label = "morph_press_scale",
     )
     val pressRotation by animateFloatAsState(
         targetValue = if (isPressed && !reduceMotion) -4f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = 520f,
-        ),
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else if (isPressed) {
+            AppMotion.feedbackSpec()
+        } else {
+            AppMotion.settleSpec()
+        },
         label = "morph_press_rot",
     )
 

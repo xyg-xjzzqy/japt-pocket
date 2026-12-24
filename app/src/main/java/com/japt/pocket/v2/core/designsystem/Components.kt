@@ -3,15 +3,12 @@ package com.japt.pocket.v2.core.designsystem
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -38,7 +35,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,8 +72,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Velocity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 object RelativeTime {
+    private const val MINUTE_MILLIS = 60_000L
+
     fun formatAge(updatedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
         if (updatedAtMillis <= 0L) return "尚未同步"
         val diffMs = (nowMillis - updatedAtMillis).coerceAtLeast(0L)
@@ -89,6 +90,45 @@ object RelativeTime {
             else -> "${minutes / (24 * 60L)} 天前"
         }
     }
+
+    /** 距下一个整分钟边界的毫秒数；恰好位于整分钟时返回 60_000，避免零延迟空转。 */
+    internal fun millisUntilNextMinute(nowMillis: Long): Long =
+        MINUTE_MILLIS - Math.floorMod(nowMillis, MINUTE_MILLIS)
+
+    /** 新鲜度徽标的纯格式化逻辑：相对时间与“刚更新”不重复加前缀。 */
+    fun formatFreshness(
+        updatedAtMillis: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        prefix: String = "更新于 ",
+    ): String {
+        if (updatedAtMillis <= 0L) return "尚未同步"
+        val age = formatAge(updatedAtMillis, nowMillis)
+        return if (age == "刚刚更新") age else "$prefix$age"
+    }
+}
+
+/**
+ * 先立即报告当前时间，再对齐到每个整分钟边界。只负责前台收集时的定时，
+ * 由 [rememberMinuteNowMillis] 绑定生命周期，进入后台即取消，不产生后台唤醒。
+ */
+internal fun minuteTickerFlow(nowMillis: () -> Long = System::currentTimeMillis): Flow<Long> = flow {
+    while (true) {
+        val now = nowMillis()
+        emit(now)
+        delay(RelativeTime.millisUntilNextMinute(now))
+    }
+}
+
+/**
+ * 仅当所属页面至少处于 STARTED（屏幕可见）时按整分钟更新当前时间；停止/销毁时取消定时。
+ * 回到可见状态会立即重新取时并重算，避免后台期间留下过期相对时间或后台耗电。
+ */
+@Composable
+fun rememberMinuteNowMillis(): Long {
+    val ticker = remember { minuteTickerFlow() }
+    val initialNow = remember { System.currentTimeMillis() }
+    val now by ticker.collectAsStateWithLifecycle(initialValue = initialNow)
+    return now
 }
 
 /**
@@ -275,10 +315,7 @@ private fun HyperPullToRefreshHost(
         animate(
             initialValue = pull.floatValue,
             targetValue = target,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
+            animationSpec = AppMotion.settleSpec(),
         ) { value, _ ->
             machine.onAnimationFrame(value)
             pull.floatValue = value
@@ -327,7 +364,7 @@ private fun HyperPullToRefreshHost(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
-            shadowElevation = 3.dp,
+            shadowElevation = AppElevation.Floating,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 if (uiPhase == HyperRefreshState.Phase.Refreshing) {
@@ -376,10 +413,12 @@ fun HyperPageHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 28.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.4).sp,
+                style = MaterialTheme.typography.headlineMedium.balancedHeading().copy(
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -396,9 +435,9 @@ fun HyperPageHeader(
 }
 
 /** Miuix 按钮与输入框通用 12dp 圆润圆角。 */
-val CorporateButtonShape = RoundedCornerShape(12.dp)
+val CorporateButtonShape = RoundedCornerShape(AppRadii.Control)
 
-/** 轻盈按压微反馈：active 缩小至 0.98，150ms ease-out。 */
+/** 生物运动按压：按下 90ms 内即时收紧，松手沿单峰回弹曲线停稳。 */
 fun Modifier.hyperSpringPress(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.98f,
@@ -406,7 +445,7 @@ fun Modifier.hyperSpringPress(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.settleSpec(),
         label = "miuix_press_scale",
     )
     this.graphicsLayer {
@@ -415,22 +454,26 @@ fun Modifier.hyperSpringPress(
     }
 }
 
-/** Miuix 纯白无描边无阴影大圆角卡片（18dp 圆角 + 充足内边距）。 */
+/**
+ * Miuix 大圆角卡片（18dp 圆角 + 充足内边距 + 一点轻阴影）。
+ * 卡片只用表面色和投影区分层级，不接受描边；需要强调时改底色或抬升阴影。
+ */
 @Composable
 fun BentoCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
-    border: BorderStroke? = null,
+    elevation: Dp = AppElevation.Card,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
+    val opaqueContainerColor = containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
     val colors = CardDefaults.cardColors(
-        containerColor = containerColor,
+        containerColor = opaqueContainerColor,
         contentColor = contentColor,
     )
-    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val cardElevation = CardDefaults.cardElevation(defaultElevation = elevation)
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Card(
@@ -438,8 +481,7 @@ fun BentoCard(
             modifier = modifier.hyperSpringPress(interactionSource),
             shape = shape,
             colors = colors,
-            border = border,
-            elevation = elevation,
+            elevation = cardElevation,
             interactionSource = interactionSource,
         ) {
             Column(
@@ -452,8 +494,7 @@ fun BentoCard(
             modifier = modifier,
             shape = shape,
             colors = colors,
-            border = border,
-            elevation = elevation,
+            elevation = cardElevation,
         ) {
             Column(
                 modifier = Modifier.padding(AppSpacing.CardPadding),
@@ -491,7 +532,6 @@ fun StatusPill(
     contentColor: Color,
     modifier: Modifier = Modifier,
     icon: MorphGlyph? = null,
-    border: BorderStroke? = null,
     showDot: Boolean = false,
     dotColor: Color = contentColor,
 ) {
@@ -499,8 +539,7 @@ fun StatusPill(
         modifier = modifier,
         color = containerColor,
         contentColor = contentColor,
-        border = border,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(AppRadii.Pill),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -535,8 +574,8 @@ fun FreshnessBadge(
     val label = if (updatedAtMillis <= 0L) {
         "尚未同步"
     } else {
-        val age = RelativeTime.formatAge(updatedAtMillis)
-        if (age == "刚刚更新") age else "$prefix$age"
+        val nowMillis = rememberMinuteNowMillis()
+        RelativeTime.formatFreshness(updatedAtMillis, nowMillis, prefix)
     }
     StatusPill(
         text = label,
@@ -608,7 +647,7 @@ fun ErrorStateCard(
                     Button(onClick = onPrimary, shape = CorporateButtonShape) { Text(primaryLabel) }
                 }
                 if (secondaryLabel != null && onSecondary != null) {
-                    OutlinedButton(onClick = onSecondary, shape = CorporateButtonShape) { Text(secondaryLabel) }
+                    HyperSecondaryButton(onClick = onSecondary, shape = CorporateButtonShape) { Text(secondaryLabel) }
                 }
             }
         }
@@ -638,7 +677,7 @@ fun EmptyStateCard(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(AppRadii.Nested),
                     modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -665,6 +704,15 @@ fun EmptyStateCard(
 /** 旗舰级微光骨架屏画刷（自动适配 Material You 浅色与深色模式）。 */
 @Composable
 fun rememberShimmerBrush(): Brush {
+    val base = MaterialTheme.colorScheme.surfaceContainerHighest
+    if (rememberReduceMotion()) {
+        // 静态回退不创建无限过渡，仍保留与普通骨架一致的占位底色。
+        return Brush.linearGradient(
+            colors = listOf(base, base),
+            start = Offset.Zero,
+            end = Offset(1f, 1f),
+        )
+    }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val progress by transition.animateFloat(
         initialValue = -300f,
@@ -675,7 +723,6 @@ fun rememberShimmerBrush(): Brush {
         ),
         label = "shimmer_offset",
     )
-    val base = MaterialTheme.colorScheme.surfaceContainerHighest
     val highlight = MaterialTheme.colorScheme.surfaceContainerLowest
     return Brush.linearGradient(
         colors = listOf(base, highlight, base),
@@ -687,7 +734,7 @@ fun rememberShimmerBrush(): Brush {
 @Composable
 fun ShimmerBox(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = RoundedCornerShape(AppRadii.Badge),
     brush: Brush = rememberShimmerBrush(),
 ) {
     Box(
@@ -706,11 +753,11 @@ fun SkeletonHeroCard(modifier: Modifier = Modifier) {
     ) {
         ShimmerBox(modifier = Modifier.fillMaxWidth(0.38f).height(14.dp), brush = brush)
         Spacer(Modifier.height(14.dp))
-        ShimmerBox(modifier = Modifier.fillMaxWidth(0.55f).height(34.dp), shape = RoundedCornerShape(12.dp), brush = brush)
+        ShimmerBox(modifier = Modifier.fillMaxWidth(0.55f).height(34.dp), shape = RoundedCornerShape(AppRadii.Control), brush = brush)
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ShimmerBox(modifier = Modifier.width(84.dp).height(24.dp), shape = RoundedCornerShape(999.dp), brush = brush)
-            ShimmerBox(modifier = Modifier.width(68.dp).height(24.dp), shape = RoundedCornerShape(999.dp), brush = brush)
+            ShimmerBox(modifier = Modifier.width(84.dp).height(24.dp), shape = RoundedCornerShape(AppRadii.Pill), brush = brush)
+            ShimmerBox(modifier = Modifier.width(68.dp).height(24.dp), shape = RoundedCornerShape(AppRadii.Pill), brush = brush)
         }
     }
 }
@@ -750,7 +797,7 @@ fun SkeletonListItems(
                     }
                     ShimmerBox(
                         modifier = Modifier.width(52.dp).height(28.dp),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(AppRadii.Control),
                         brush = brush,
                     )
                 }
@@ -772,7 +819,7 @@ fun AnimatedNumberText(
 ) {
     val animated by animateFloatAsState(
         targetValue = targetValue.toFloat(),
-        animationSpec = tween(durationMillis = durationMillis, easing = FastOutSlowInEasing),
+        animationSpec = AppMotion.feedbackSpec(durationMillis = durationMillis),
         label = "animated_number",
     )
     Text(
@@ -791,6 +838,21 @@ fun LivePulseDot(
     color: Color = MaterialTheme.colorScheme.primary,
     size: Dp = 10.dp,
 ) {
+    if (rememberReduceMotion()) {
+        // 保留外框占位与实心圆点表达“进行中”，仅去掉缩放扩散的无限动画。
+        Box(
+            modifier = modifier.size(size * 2),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "live_pulse")
     val ringScale by transition.animateFloat(
         initialValue = 1f,

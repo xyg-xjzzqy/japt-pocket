@@ -1,26 +1,24 @@
 package com.japt.pocket.v2.feature.home
 
 import androidx.compose.ui.graphics.Color
+import com.japt.pocket.v2.core.time.CampusTime
 import java.time.LocalTime
 import kotlin.math.pow
 
-/** 首页顶部横幅的三种时段主题。 */
-enum class HomeBannerPeriod { DAY, DUSK, NIGHT }
+/** 首页顶部横幅的两种时段主题；不再保留独立的傍晚/晚霞主题。 */
+enum class HomeBannerPeriod { DAY, NIGHT }
 
 /**
  * 顶部横幅使用的一整套颜色。
  *
- * 背景、光晕、云朵与强调色随时段连续混合；[content]、[onAccent] 与玻璃层颜色则按混合后
- * 背景的对比度选取，保证在昼夜交界处文字仍然清晰。
+ * 背景、星云与强调色只在清爽的晴空白昼和深蓝星夜之间直接过渡；[content]、[onAccent]
+ * 与玻璃层颜色按混合后背景的对比度选取，保证昼夜交界处文字仍然清晰。这里不含任何
+ * 太阳、月亮或晚霞专用色，避免已移除的装饰再次出现。
  */
 data class HomeBannerPalette(
     val skyTop: Color,
     val skyMid: Color,
     val skyBottom: Color,
-    val orbCore: Color,
-    val orbGlow: Color,
-    val moon: Color,
-    val moonGlow: Color,
     val star: Color,
     val cloud: Color,
     val cloudSecondary: Color,
@@ -38,45 +36,23 @@ data class HomeBannerVisual(
     val minuteOfDay: Float,
     val period: HomeBannerPeriod,
     val dayWeight: Float,
-    val duskWeight: Float,
     val nightWeight: Float,
     val palette: HomeBannerPalette,
 )
 
-/** 夜间月亮的位置与可见度；坐标为相对横幅宽高的比例。 */
-internal data class HomeBannerMoonPlacement(
-    val xFraction: Float,
-    val yFraction: Float,
-    val radiusFraction: Float,
-    val alpha: Float,
-)
-
-/** 月亮只在夜晚权重大于零时柔和显现；白昼与黄昏不绘制任何太阳或月亮圆盘。 */
-internal fun HomeBannerVisual.moonPlacement(): HomeBannerMoonPlacement? {
-    if (nightWeight <= 0.002f) return null
-    return HomeBannerMoonPlacement(
-        xFraction = 0.845f,
-        yFraction = 0.275f,
-        radiusFraction = 0.132f,
-        alpha = nightWeight.coerceIn(0f, 1f),
-    )
-}
-
 /**
  * 根据本地时间计算首页横幅主题。
  *
- * 时段不是整点硬切：清晨 04:40–06:20 由星夜平滑过渡到白昼，16:20–17:10 由白昼沉入晚霞，
- * 18:20–19:30 再由晚霞过渡到星夜。过渡使用 smoothstep，起止处颜色的一阶变化为零，
- * 每分钟只推进很小一步，因此横幅会随本地时间自然呼吸而不是突然换色。
+ * 画面只有晴空白昼与星夜两套主题：04:40–06:20 由星夜过渡到白昼，18:20–19:10 由白昼
+ * 直接过渡到星夜，不再经过橙粉晚霞或大范围暮色光晕。过渡使用 smoothstep，起止处颜色的
+ * 一阶变化为零，每分钟只推进很小一步，柔和但保持干净通透。
  */
 object HomeTimeTheme {
     // 以当天分钟为单位的关键帧。
     private const val DAWN_START = 4 * 60 + 40f
     private const val DAWN_END = 6 * 60 + 20f
-    private const val GOLDEN_START = 16 * 60 + 20f
-    private const val GOLDEN_END = 17 * 60 + 10f
-    private const val TWILIGHT_START = 18 * 60 + 20f
-    private const val TWILIGHT_END = 19 * 60 + 30f
+    private const val NIGHTFALL_START = 18 * 60 + 20f
+    private const val NIGHTFALL_END = 19 * 60 + 10f
 
     private val darkInk = Color(0xFF071425)
     private val lightInk = Color.White
@@ -89,38 +65,13 @@ object HomeTimeTheme {
         skyTop = Color(0xFF3FA9F5),
         skyMid = Color(0xFF7FD0FF),
         skyBottom = Color(0xFFE7F7FF),
-        orbCore = Color(0xFFFFF3A6),
-        orbGlow = Color(0xFFFFD45A),
-        moon = Color(0xFFFFF3C4),
-        moonGlow = Color(0xFFFFE9A8),
-        star = Color(0xFFFFFFFF),
-        cloud = Color(0xFFFFFFFF),
-        cloudSecondary = Color(0xFFFFFFFF),
-        horizonGlow = Color(0xFFFFF3C4),
-        accent = Color(0xFFFFD45A),
+        star = Color.White,
+        cloud = Color.White,
+        cloudSecondary = Color.White,
+        horizonGlow = Color(0xFFE8F8FF),
+        accent = Color(0xFFE8F5FF),
         onAccent = darkInk,
         positive = Color(0xFF0B8B66),
-        content = darkInk,
-        glass = Color(0x66FFFFFF),
-        glassStrong = Color(0xDBFFFFFF),
-        glassBorder = Color(0x8CFFFFFF),
-    )
-
-    private val duskBase = HomeBannerPalette(
-        skyTop = Color(0xFFB9A2F4),
-        skyMid = Color(0xFFFF9FB0),
-        skyBottom = Color(0xFFFFD2A0),
-        orbCore = Color(0xFFFFE4A8),
-        orbGlow = Color(0xFFFF8E6E),
-        moon = Color(0xFFFFF0D0),
-        moonGlow = Color(0xFFFFD9A8),
-        star = Color(0xFFFFF4E6),
-        cloud = Color(0xFFFFE3DC),
-        cloudSecondary = Color(0xFFFFB39C),
-        horizonGlow = Color(0xFFFFA36B),
-        accent = Color(0xFFFFB38E),
-        onAccent = darkInk,
-        positive = Color(0xFF0C7C67),
         content = darkInk,
         glass = Color(0x66FFFFFF),
         glassStrong = Color(0xDBFFFFFF),
@@ -131,10 +82,6 @@ object HomeTimeTheme {
         skyTop = Color(0xFF070E28),
         skyMid = Color(0xFF121F45),
         skyBottom = Color(0xFF243763),
-        orbCore = Color(0xFFFFF5CC),
-        orbGlow = Color(0xFF9FB6FF),
-        moon = Color(0xFFFFF0BE),
-        moonGlow = Color(0xFFFFE08A),
         star = Color(0xFFF2F6FF),
         cloud = Color(0xFF8EA4D8),
         cloudSecondary = Color(0xFFA8B7E8),
@@ -150,14 +97,14 @@ object HomeTimeTheme {
 
     fun resolve(time: LocalTime): HomeBannerVisual {
         val minute = time.toSecondOfDay() / 60f + time.nano / 60_000_000_000f
-        val (day, dusk, night) = weightsAt(minute)
-        val palette = blendPalette(dayBase, duskBase, nightBase, day, dusk, night)
+        val (day, night) = weightsAt(minute)
+        val palette = blendPalette(dayBase, nightBase, day, night)
 
         val surface = blendColor(palette.skyTop, palette.skyMid, palette.skyBottom, 0.22f, 0.56f, 0.22f)
         val useLightInk = contrastRatio(lightInk, surface) > contrastRatio(darkInk, surface)
         val content = if (useLightInk) lightInk else darkInk
         val accentInk = if (contrastRatio(darkInk, palette.accent) >= contrastRatio(lightInk, palette.accent)) darkInk else lightInk
-        val positive = blendColor(dayBase.positive, duskBase.positive, nightBase.positive, day, dusk, night)
+        val positive = blendColor(dayBase.positive, nightBase.positive, day, night)
 
         val finalPalette = palette.copy(
             content = content,
@@ -169,40 +116,31 @@ object HomeTimeTheme {
         )
         return HomeBannerVisual(
             minuteOfDay = minute,
-            period = periodFor(day, dusk, night),
+            period = if (night > day) HomeBannerPeriod.NIGHT else HomeBannerPeriod.DAY,
             dayWeight = day,
-            duskWeight = dusk,
             nightWeight = night,
             palette = finalPalette,
         )
     }
 
-    /** 当前本地时间对应的横幅视觉。 */
-    fun now(): HomeBannerVisual = resolve(LocalTime.now())
+    /** 指定时刻（epoch millis）按校园时区解释的横幅视觉。 */
+    fun at(epochMillis: Long): HomeBannerVisual = resolve(CampusTime.localTimeAt(epochMillis))
 
-    private fun weightsAt(minute: Float): Triple<Float, Float, Float> = when {
-        minute < DAWN_START -> Triple(0f, 0f, 1f)
+    /** 当前校园时间对应的横幅视觉。 */
+    fun now(): HomeBannerVisual = resolve(CampusTime.localTime())
+
+    private fun weightsAt(minute: Float): Pair<Float, Float> = when {
+        minute < DAWN_START -> 0f to 1f
         minute < DAWN_END -> {
             val t = smoothStep((minute - DAWN_START) / (DAWN_END - DAWN_START))
-            Triple(t, 0f, 1f - t)
+            t to (1f - t)
         }
-        minute < GOLDEN_START -> Triple(1f, 0f, 0f)
-        minute < GOLDEN_END -> {
-            val t = smoothStep((minute - GOLDEN_START) / (GOLDEN_END - GOLDEN_START))
-            Triple(1f - t, t, 0f)
+        minute < NIGHTFALL_START -> 1f to 0f
+        minute < NIGHTFALL_END -> {
+            val t = smoothStep((minute - NIGHTFALL_START) / (NIGHTFALL_END - NIGHTFALL_START))
+            (1f - t) to t
         }
-        minute < TWILIGHT_START -> Triple(0f, 1f, 0f)
-        minute < TWILIGHT_END -> {
-            val t = smoothStep((minute - TWILIGHT_START) / (TWILIGHT_END - TWILIGHT_START))
-            Triple(0f, 1f - t, t)
-        }
-        else -> Triple(0f, 0f, 1f)
-    }
-
-    private fun periodFor(day: Float, dusk: Float, night: Float): HomeBannerPeriod = when {
-        night > day && night >= dusk -> HomeBannerPeriod.NIGHT
-        day >= dusk -> HomeBannerPeriod.DAY
-        else -> HomeBannerPeriod.DUSK
+        else -> 0f to 1f
     }
 
     private fun smoothStep(value: Float): Float {
@@ -212,45 +150,44 @@ object HomeTimeTheme {
 
     private fun blendPalette(
         day: HomeBannerPalette,
-        dusk: HomeBannerPalette,
         night: HomeBannerPalette,
         wd: Float,
-        wk: Float,
         wn: Float,
     ): HomeBannerPalette = HomeBannerPalette(
-        skyTop = blend3(day.skyTop, dusk.skyTop, night.skyTop, wd, wk, wn),
-        skyMid = blend3(day.skyMid, dusk.skyMid, night.skyMid, wd, wk, wn),
-        skyBottom = blend3(day.skyBottom, dusk.skyBottom, night.skyBottom, wd, wk, wn),
-        orbCore = blend3(day.orbCore, dusk.orbCore, night.orbCore, wd, wk, wn),
-        orbGlow = blend3(day.orbGlow, dusk.orbGlow, night.orbGlow, wd, wk, wn),
-        moon = blend3(day.moon, dusk.moon, night.moon, wd, wk, wn),
-        moonGlow = blend3(day.moonGlow, dusk.moonGlow, night.moonGlow, wd, wk, wn),
-        star = blend3(day.star, dusk.star, night.star, wd, wk, wn),
-        cloud = blend3(day.cloud, dusk.cloud, night.cloud, wd, wk, wn),
-        cloudSecondary = blend3(day.cloudSecondary, dusk.cloudSecondary, night.cloudSecondary, wd, wk, wn),
-        horizonGlow = blend3(day.horizonGlow, dusk.horizonGlow, night.horizonGlow, wd, wk, wn),
-        accent = blend3(day.accent, dusk.accent, night.accent, wd, wk, wn),
+        skyTop = blendColor(day.skyTop, night.skyTop, wd, wn),
+        skyMid = blendColor(day.skyMid, night.skyMid, wd, wn),
+        skyBottom = blendColor(day.skyBottom, night.skyBottom, wd, wn),
+        star = blendColor(day.star, night.star, wd, wn),
+        cloud = blendColor(day.cloud, night.cloud, wd, wn),
+        cloudSecondary = blendColor(day.cloudSecondary, night.cloudSecondary, wd, wn),
+        horizonGlow = blendColor(day.horizonGlow, night.horizonGlow, wd, wn),
+        accent = blendColor(day.accent, night.accent, wd, wn),
         onAccent = darkInk,
-        positive = blend3(day.positive, dusk.positive, night.positive, wd, wk, wn),
+        positive = blendColor(day.positive, night.positive, wd, wn),
         content = darkInk,
         glass = day.glass,
         glassStrong = day.glassStrong,
         glassBorder = day.glassBorder,
     )
 
-    private fun blend3(a: Color, b: Color, c: Color, wa: Float, wb: Float, wc: Float): Color = Color(
+    private fun blendColor(a: Color, b: Color, wa: Float, wb: Float): Color = Color(
+        red = a.red * wa + b.red * wb,
+        green = a.green * wa + b.green * wb,
+        blue = a.blue * wa + b.blue * wb,
+        alpha = 1f,
+    )
+
+    private fun blendColor(a: Color, b: Color, c: Color, wa: Float, wb: Float, wc: Float): Color = Color(
         red = a.red * wa + b.red * wb + c.red * wc,
         green = a.green * wa + b.green * wb + c.green * wc,
         blue = a.blue * wa + b.blue * wb + c.blue * wc,
         alpha = 1f,
     )
 
-    private fun blendColor(a: Color, b: Color, c: Color, wa: Float, wb: Float, wc: Float): Color = blend3(a, b, c, wa, wb, wc)
-
     private fun whiteGlass(alphaHex: Int): Color = Color(1f, 1f, 1f, alpha = alphaHex / 255f)
 
     private fun inkGlass(alphaHex: Int): Color {
-        val tinted = blendColor(Color.White, nightBase.skyMid, Color(0xFF0B1633), 0.55f, 0.30f, 0.15f)
+        val tinted = blendColor(Color.White, nightBase.skyMid, 0.70f, 0.30f)
         return Color(tinted.red, tinted.green, tinted.blue, alpha = alphaHex / 255f)
     }
 

@@ -18,7 +18,7 @@ data class RechargeLaunchResult(
  * - 宿舍水电直达官方「完美校园」支付宝小程序（`appId=2019030163398604`，`pages/index/index`），无需打开完美校园 App；
  * - 趣智热水直达官方「趣智校园」支付宝小程序充值页（`appId=2018090661238647`，`pages/recharge/recharge`），并提供微信小程序备选；
  * - 胖乖生活直达官方支付宝小程序（`appId=2018072460764274`），支持钱包充值与预付费订单直付；
- * - 仅在本机未安装支付宝时才降级到对应原 App，且返回吉职口袋后自动刷新最新余额。
+ * - 仅在本机未安装支付宝时才降级到对应原 App，且返回吉通后自动刷新最新余额。
  */
 object CampusRechargeLauncher {
 

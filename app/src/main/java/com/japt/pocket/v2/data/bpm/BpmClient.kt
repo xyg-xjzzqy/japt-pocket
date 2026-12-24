@@ -12,8 +12,8 @@ import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
-import com.japt.pocket.v2.data.portal.PortalWire
-import com.japt.pocket.v2.data.swzx.SwzxAppClient
+import com.japt.pocket.v2.core.network.PortalWire
+import com.japt.pocket.v2.core.network.CampusUrlPolicy
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.auth.appendCasTicket
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +39,83 @@ import java.net.URLEncoder
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** 提交写请求后，业务层实际确定的结果；网络/解析异常不能被伪装成“明确未提交”。 */
+enum class BpmSubmitOutcome {
+    SUCCESS,
+    REJECTED,
+    RESULT_UNCONFIRMED,
+}
+
+/**
+ * 与旧 [BpmSubmitResult] 兼容的扩展返回值。仅 [BpmSubmitOutcome.RESULT_UNCONFIRMED]
+ * 表示服务端可能已经建单，调用方必须阻止再次提交并引导用户核对申请记录。
+ */
+data class BpmLeaveSubmitResult(
+    val outcome: BpmSubmitOutcome,
+    val message: String,
+)
+
+const val BPM_SUBMIT_UNCONFIRMED_MESSAGE =
+    "提交结果待确认：服务端可能已受理本次申请，请先到“我的申请”核对办理记录，确认未成功前勿重复提交。"
+
+/**
+ * 非幂等写请求的响应分类（纯函数，便于覆盖传输/网关异常而不访问真实服务）。
+ * 只有 HTTP 2xx/4xx 且是 JSON 对象时才尝试给明确结论；5xx、重定向、408、
+ * HTML、非 JSON、空响应以及 JSON 中没有明确业务状态时一律视为结果不确定。
+ */
+internal object BpmWriteOutcomePolicy {
+    fun canReplayAfterAuthRejection(httpCode: Int): Boolean = httpCode == 401 || httpCode == 403
+
+    /** 返回响应体是否带有明确的业务失败信号；非数字业务码/未知布尔值属于解析不明，不算明确拒绝。 */
+    fun hasExplicitFailureSignal(rawBody: String, json: Json): Boolean {
+        val root = runCatching { json.parseToJsonElement(rawBody) as? JsonObject }.getOrNull() ?: return false
+        val meta = root["meta"] as? JsonObject
+        val flag = sequenceOf(meta?.get("success"), root?.get("success"))
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() }
+            .firstOrNull()
+        if (flag != null) {
+            when (flag) {
+                "false", "0" -> return true
+                "true", "1" -> Unit
+                else -> return false
+            }
+        }
+        val codeText = sequenceOf(
+            meta?.get("statusCode"),
+            meta?.get("code"),
+            root["statusCode"],
+            root["code"],
+        ).mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .firstOrNull() ?: return false
+        val code = codeText.toIntOrNull() ?: return false
+        return code != 0 && code !in 200..299
+    }
+
+    fun classify(
+        httpCode: Int,
+        rawBody: String,
+        json: Json,
+        parsedSuccess: Boolean,
+        explicitFailure: Boolean,
+        transportUncertain: Boolean = false,
+    ): BpmSubmitOutcome {
+        if (transportUncertain) return BpmSubmitOutcome.RESULT_UNCONFIRMED
+        val root = runCatching { json.parseToJsonElement(rawBody) as? JsonObject }.getOrNull()
+            ?: return BpmSubmitOutcome.RESULT_UNCONFIRMED
+        if (root.isEmpty()) return BpmSubmitOutcome.RESULT_UNCONFIRMED
+        if (httpCode in 200..299) {
+            return when {
+                parsedSuccess -> BpmSubmitOutcome.SUCCESS
+                explicitFailure -> BpmSubmitOutcome.REJECTED
+                else -> BpmSubmitOutcome.RESULT_UNCONFIRMED
+            }
+        }
+        // 408 可能已到业务层但客户端等超时；其余明确 4xx 且为 JSON 对象才按业务拒绝处理。
+        if (httpCode in 400..499 && httpCode != 408) return BpmSubmitOutcome.REJECTED
+        return BpmSubmitOutcome.RESULT_UNCONFIRMED
+    }
+}
 
 /**
  * 联奕事务中心 / 奕搭 BPM（`https://swzx.japt.com.cn`）原生 JSON 客户端。
@@ -95,6 +172,9 @@ class BpmClient @Inject constructor(
         if (processId == SchoolConfig.HOLIDAY_LEAVE_FALLBACK_LCID) {
             return loadYdxgForm(processId)
         }
+
+        // 绑定本次加载发起时的 CAS 账号代次：网络期间若退出/换号，迟到结果不得写入 CAS 归属缓存。
+        val casAccountEpoch = auth.currentCasAccountEpoch()
 
         val diag = mutableListOf<String>()
         diag += "CAS：${auth.describeCasSessionForDiag()}"
@@ -205,7 +285,11 @@ class BpmClient @Inject constructor(
             fallbackUrl = "${SchoolConfig.PORTAL_BASE}${SchoolConfig.BPM_UI_PATH}#/formRender/run?processId=$processId",
         )
         if (form.hasSchemaFields && processId == SchoolConfig.BPM_LEAVE_PROCESS_ID) {
-            cacheStore.put(KEY_LEAVE_FORM, AuthKind.CAS, form, BpmLeaveForm.serializer())
+            // 与 AuthSessionController 的换号/退出清理共用会话提交锁：发布前原子校验账号代次，
+            // 校验与写入之间不会插入旧账号缓存清理。
+            auth.commitCasCacheIfCurrent(casAccountEpoch) {
+                cacheStore.put(KEY_LEAVE_FORM, AuthKind.CAS, form, BpmLeaveForm.serializer())
+            }
         }
         return form
     }
@@ -466,11 +550,28 @@ class BpmClient @Inject constructor(
         selectedApprover: BpmApproverOption? = null,
         remark: String = "",
     ): BpmSubmitResult {
+        val checked = submitLeaveFormChecked(form, values, selectedApprover, remark)
+        return BpmSubmitResult(
+            success = checked.outcome == BpmSubmitOutcome.SUCCESS,
+            message = checked.message,
+        )
+    }
+
+    /**
+     * 可区分“明确拒绝”与“结果待确认”的提交入口。LeaveViewModel 必须使用本方法，
+     * 不能仅凭 success=false 就把不确定写请求重新显示为可提交。
+     */
+    suspend fun submitLeaveFormChecked(
+        form: BpmLeaveForm,
+        values: Map<String, String>,
+        selectedApprover: BpmApproverOption? = null,
+        remark: String = "",
+    ): BpmLeaveSubmitResult {
         // 数据层再次审计：附件/一对多子表/只读必填缺失/必填未填时，绝不调用任何写接口。
         val audit = BpmFormParser.auditSubmission(form, values)
         if (!audit.canSubmit) {
-            return BpmSubmitResult(
-                success = false,
+            return BpmLeaveSubmitResult(
+                outcome = BpmSubmitOutcome.REJECTED,
                 message = audit.message ?: "表单尚未填写完整或当前版本暂不支持提交",
             )
         }
@@ -495,24 +596,25 @@ class BpmClient @Inject constructor(
         if (resp.code == 404 || resp.code == 405) {
             resp = bpmPostWithAuthRetry("processes/tasks/formdata/update", formFields)
         }
-        if (looksLikeHtmlPage(resp.body)) {
-            return BpmSubmitResult(
-                success = false,
-                message = "服务返回异常响应（HTTP ${resp.code}），请稍后重试",
-            )
-        }
         val meta = BpmFormParser.extractMeta(resp.body)
-        return when {
-            resp.code in 200..299 && meta.success ->
-                BpmSubmitResult(
-                    success = true,
-                    message = meta.message.ifBlank { "申请已提交" },
-                )
-            else ->
-                BpmSubmitResult(
-                    success = false,
-                    message = meta.message.ifBlank { "提交未成功（HTTP ${resp.code}）" },
-                )
+        val outcome = BpmWriteOutcomePolicy.classify(
+            httpCode = resp.code,
+            rawBody = resp.body,
+            json = json,
+            parsedSuccess = meta.success,
+            explicitFailure = BpmWriteOutcomePolicy.hasExplicitFailureSignal(resp.body, json),
+            transportUncertain = resp.uncertain,
+        )
+        return when (outcome) {
+            BpmSubmitOutcome.SUCCESS -> BpmLeaveSubmitResult(
+                outcome = outcome,
+                message = meta.message.ifBlank { "申请已提交" },
+            )
+            BpmSubmitOutcome.REJECTED -> BpmLeaveSubmitResult(
+                outcome = outcome,
+                message = meta.message.ifBlank { "提交未成功（HTTP ${resp.code}）" },
+            )
+            BpmSubmitOutcome.RESULT_UNCONFIRMED -> unconfirmedSubmitResult()
         }
     }
 
@@ -522,7 +624,7 @@ class BpmClient @Inject constructor(
         values: Map<String, String>,
         selectedApprover: BpmApproverOption?,
         remark: String,
-    ): BpmSubmitResult {
+    ): BpmLeaveSubmitResult {
         // 1. 首次提交先校验申请次数/时间限制
         if (session.isNewDocFlag == "true") {
             val checkBody = BpmFormParser.buildYdxgCheckLimitBody(session, selectedApprover)
@@ -532,11 +634,18 @@ class BpmClient @Inject constructor(
             )
             val checkObj = checkEnv.data as? JsonObject
             val checkBiz = evaluateNestedBusiness(checkEnv.data)
+            // 条件校验没有建单副作用：即便传输/解析失败也只能是“本次未提交的失败”，不能让用户误以为待核对。
+            if (checkEnv.uncertain) {
+                return BpmLeaveSubmitResult(
+                    outcome = BpmSubmitOutcome.REJECTED,
+                    message = "暂时无法校验申请条件，本次尚未提交，请稍后重试。",
+                )
+            }
             if (!checkEnv.success || !checkBiz.ok) {
                 val msg = checkBiz.message
                     ?: (checkObj?.get("msg") as? JsonPrimitive)?.contentOrNull
                     ?: checkEnv.message.ifBlank { "当前暂不满足申请条件" }
-                return BpmSubmitResult(success = false, message = msg)
+                return BpmLeaveSubmitResult(outcome = BpmSubmitOutcome.REJECTED, message = msg)
             }
         }
 
@@ -548,8 +657,8 @@ class BpmClient @Inject constructor(
                 values = values,
             )
         } catch (e: IllegalArgumentException) {
-            return BpmSubmitResult(
-                success = false,
+            return BpmLeaveSubmitResult(
+                outcome = BpmSubmitOutcome.REJECTED,
                 message = e.message ?: "表单包含暂不支持在线填写的内容，本次不会提交",
             )
         }
@@ -557,10 +666,12 @@ class BpmClient @Inject constructor(
             relPath = "api/sm-dynamic-form/openapi/dynamic/save/all",
             bodyJson = saveAllBody,
         )
+        if (saveEnv.uncertain) return unconfirmedSubmitResult()
         val saveBiz = evaluateNestedBusiness(saveEnv.data)
+        if (saveEnv.success && !saveBiz.ok && !saveBiz.explicitFailure) return unconfirmedSubmitResult()
         if (!saveEnv.success || !saveBiz.ok) {
-            return BpmSubmitResult(
-                success = false,
+            return BpmLeaveSubmitResult(
+                outcome = BpmSubmitOutcome.REJECTED,
                 message = saveBiz.message
                     ?: saveEnv.message.ifBlank { "保存表单内容失败，请检查填写项后重试" },
             )
@@ -573,22 +684,24 @@ class BpmClient @Inject constructor(
                 relPath = session.fzbdsjjk.trimStart('/'),
                 bodyJson = session.processApplyInfoJson,
             )
+            if (branchEnv.uncertain) return unconfirmedSubmitResult()
             if (!branchEnv.success || branchEnv.data == null) {
-                return BpmSubmitResult(
-                    success = false,
+                return BpmLeaveSubmitResult(
+                    outcome = BpmSubmitOutcome.REJECTED,
                     message = branchEnv.message.ifBlank { "未能获取分支表单数据，请稍后重试" },
                 )
             }
             val branchBiz = evaluateNestedBusiness(branchEnv.data)
             if (!branchBiz.ok) {
-                return BpmSubmitResult(
-                    success = false,
+                if (!branchBiz.explicitFailure) return unconfirmedSubmitResult()
+                return BpmLeaveSubmitResult(
+                    outcome = BpmSubmitOutcome.REJECTED,
                     message = branchBiz.message ?: branchEnv.message.ifBlank { "分支表单数据获取失败，请稍后重试" },
                 )
             }
             val obj = branchEnv.data as? JsonObject
-                ?: return BpmSubmitResult(
-                    success = false,
+                ?: return BpmLeaveSubmitResult(
+                    outcome = BpmSubmitOutcome.REJECTED,
                     message = "分支表单数据格式异常，本次不会继续提交，请稍后重试",
                 )
             branchData = obj["formData"]
@@ -605,16 +718,28 @@ class BpmClient @Inject constructor(
             relPath = "api/sm-bpm-expansion/processdefine/saveProcessInfo",
             bodyJson = processBody,
         )
+        // 关键的非幂等写：一旦服务端可能已经受理，绝不按普通失败返回，也不得自动重放。
+        if (submitEnv.uncertain) return unconfirmedSubmitResult()
         val submitBiz = evaluateNestedBusiness(submitEnv.data)
+        if (submitEnv.success && !submitBiz.ok && !submitBiz.explicitFailure) return unconfirmedSubmitResult()
         val bizMsg = submitBiz.message ?: submitEnv.message
         val ok = submitEnv.success && submitBiz.ok
-        return BpmSubmitResult(
-            success = ok,
-            message = if (ok) bizMsg.ifBlank { "登记已提交" } else bizMsg.ifBlank { "提交未成功，请稍后重试" },
-        )
+        return if (ok) {
+            BpmLeaveSubmitResult(BpmSubmitOutcome.SUCCESS, bizMsg.ifBlank { "登记已提交" })
+        } else {
+            BpmLeaveSubmitResult(BpmSubmitOutcome.REJECTED, bizMsg.ifBlank { "提交未成功，请稍后重试" })
+        }
     }
 
-    private data class NestedBusinessResult(val ok: Boolean, val message: String?)
+    private fun unconfirmedSubmitResult() =
+        BpmLeaveSubmitResult(BpmSubmitOutcome.RESULT_UNCONFIRMED, BPM_SUBMIT_UNCONFIRMED_MESSAGE)
+
+    /** explicitFailure=false 表示业务状态无法识别，不能当作服务端明确拒绝。 */
+    private data class NestedBusinessResult(
+        val ok: Boolean,
+        val message: String?,
+        val explicitFailure: Boolean = false,
+    )
 
     /**
      * 检查包在 data 里的业务返回对象（如 {code:0,msg:"ok"} / {success:false,msg:"..."}）。
@@ -629,7 +754,7 @@ class BpmClient @Inject constructor(
         if (successText != null) {
             when (successText) {
                 "true", "1" -> Unit
-                "false", "0" -> return NestedBusinessResult(false, msg)
+                "false", "0" -> return NestedBusinessResult(false, msg, explicitFailure = true)
                 else -> return NestedBusinessResult(false, msg ?: "服务返回了无法识别的业务状态")
             }
         }
@@ -638,7 +763,7 @@ class BpmClient @Inject constructor(
         if (metaSuccessText != null) {
             when (metaSuccessText) {
                 "true", "1" -> Unit
-                "false", "0" -> return NestedBusinessResult(false, msg)
+                "false", "0" -> return NestedBusinessResult(false, msg, explicitFailure = true)
                 else -> return NestedBusinessResult(false, msg ?: "服务返回了无法识别的业务状态")
             }
         }
@@ -647,7 +772,7 @@ class BpmClient @Inject constructor(
             val code = codePrim.contentOrNull?.trim()?.toIntOrNull()
                 ?: return NestedBusinessResult(false, msg ?: "服务返回了无法识别的业务状态码")
             if (code != 0 && code != 200) {
-                return NestedBusinessResult(false, msg)
+                return NestedBusinessResult(false, msg, explicitFailure = true)
             }
         }
         return NestedBusinessResult(true, msg)
@@ -691,12 +816,18 @@ class BpmClient @Inject constructor(
 
     // ── Session & HTTP internals ─────────────────────────────────────────────
 
-    private data class RawResp(val code: Int, val body: String, val finalUrl: String)
+    private data class RawResp(
+        val code: Int,
+        val body: String,
+        val finalUrl: String,
+        val uncertain: Boolean = false,
+    )
     private data class YdxgEnvelope(
         val success: Boolean,
         val data: JsonElement?,
         val message: String,
         val httpCode: Int,
+        val uncertain: Boolean = false,
     )
 
     /**
@@ -727,7 +858,11 @@ class BpmClient @Inject constructor(
         return parseYdxgEnvelope(raw)
     }
 
-    /** 移动学工 JSON 写请求：仅明确未登录时重登补发一次；网络中断结果未知，绝不重放。 */
+    /**
+     * 移动学工 JSON 写请求：仅在 HTTP 401/403 明确拒绝进入业务处理时重登补发一次。
+     * 网络中断、5xx、重定向、HTML/非 JSON 或业务状态不明均为结果待确认，不自动重放，
+     * 由提交入口保留为非幂等写的不确定状态。
+     */
     private suspend fun ydxgApiPost(relPath: String, bodyJson: String): YdxgEnvelope {
         val path = relPath.trim().trimStart('/')
         require(path.isNotEmpty() && !path.startsWith("http", ignoreCase = true) && !path.contains("://")) {
@@ -735,15 +870,48 @@ class BpmClient @Inject constructor(
         }
         ensureSessionForWrite(path, force = false)
         val url = buildRestUrl("/restfulBpm/$path", emptyMap(), addTimestamp = false)
-        var resp = executeWrite(path) { executeLegacyPostJson(url, bodyJson) }
-        if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+        var resp = executeYdxgWriteOnce(url, bodyJson)
+        if (BpmWriteOutcomePolicy.canReplayAfterAuthRejection(resp.code)) {
             ensureSessionForWrite(path, force = true)
-            resp = executeWrite(path) { executeLegacyPostJson(url, bodyJson) }
-            if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+            resp = executeYdxgWriteOnce(url, bodyJson)
+            if (BpmWriteOutcomePolicy.canReplayAfterAuthRejection(resp.code)) {
                 throw AppError.ReLoginRequired("事务中心请假会话已失效，请重新连接统一身份认证")
             }
         }
-        return parseYdxgEnvelope(resp)
+        if (resp.uncertain) {
+            return YdxgEnvelope(
+                success = false,
+                data = null,
+                message = BPM_SUBMIT_UNCONFIRMED_MESSAGE,
+                httpCode = 0,
+                uncertain = true,
+            )
+        }
+        val parsed = parseYdxgEnvelope(resp)
+        val outcome = BpmWriteOutcomePolicy.classify(
+            httpCode = resp.code,
+            rawBody = resp.body,
+            json = json,
+            parsedSuccess = parsed.success,
+            explicitFailure = BpmWriteOutcomePolicy.hasExplicitFailureSignal(resp.body, json),
+        )
+        return parsed.copy(uncertain = outcome == BpmSubmitOutcome.RESULT_UNCONFIRMED)
+    }
+
+    private suspend fun executeClassicWriteOnce(relPath: String, formFields: Map<String, String>): RawResp =
+        try {
+            executeWrite(relPath) { postBpmOnce(relPath, formFields) }
+        } catch (e: AppError.Network) {
+            RawResp(code = 0, body = "", finalUrl = "", uncertain = true)
+        }
+
+    /** 传输层中断统一折叠为 uncertain；ensureSessionForWrite 的前置失败仍保留普通网络错误。 */
+    private suspend fun executeYdxgWriteOnce(url: String, bodyJson: String): RawResp {
+        return try {
+            executeWrite(url) { executeLegacyPostJson(url, bodyJson) }
+        } catch (e: AppError.Network) {
+            RawResp(code = 0, body = "", finalUrl = url, uncertain = true)
+        }
     }
 
     private suspend fun executeLegacyPostJson(url: String, bodyJson: String): RawResp =
@@ -810,12 +978,12 @@ class BpmClient @Inject constructor(
         formFields: Map<String, String>,
     ): RawResp {
         ensureSessionForWrite(relPath, force = false)
-        var resp = executeWrite(relPath) { postBpmOnce(relPath, formFields) }
-        // 仅在网关因未登录拒绝进入业务处理时自动重登并补发一次
-        if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+        var resp = executeClassicWriteOnce(relPath, formFields)
+        // 仅在明确 401/403 拒绝进入业务处理时自动重登并补发一次；5xx/HTML/解析异常绝不重放。
+        if (BpmWriteOutcomePolicy.canReplayAfterAuthRejection(resp.code)) {
             ensureSessionForWrite(relPath, force = true)
-            resp = executeWrite(relPath) { postBpmOnce(relPath, formFields) }
-            if (BpmFormParser.looksLikeNotLoggedIn(resp.code, resp.body)) {
+            resp = executeClassicWriteOnce(relPath, formFields)
+            if (BpmWriteOutcomePolicy.canReplayAfterAuthRejection(resp.code)) {
                 throw AppError.ReLoginRequired("事务中心请假会话已失效，请重新连接统一身份认证")
             }
         }
@@ -1058,7 +1226,7 @@ class BpmClient @Inject constructor(
     }
 
     private suspend fun navigate(url: String): RawResp = withContext(Dispatchers.IO) {
-        var current = SwzxAppClient.upgradeSwzxHttps(url)
+        var current = CampusUrlPolicy.upgradeSwzxHttps(url)
         repeat(8) {
             val req = Request.Builder()
                 .url(current)
@@ -1069,7 +1237,7 @@ class BpmClient @Inject constructor(
                 val loc = resp.header("Location")
                 if (resp.code in 300..399 && !loc.isNullOrBlank()) {
                     val resolved = resp.request.url.resolve(loc)?.toString() ?: loc
-                    current = SwzxAppClient.upgradeSwzxHttps(resolved)
+            current = CampusUrlPolicy.upgradeSwzxHttps(resolved)
                 } else {
                     return@withContext RawResp(
                         code = resp.code,
@@ -1144,7 +1312,7 @@ class BpmClient @Inject constructor(
             orgId: String = "",
             encodedUserName: String = "",
         ): Headers {
-            val trusted = SwzxAppClient.isSameOrigin(targetUrl, SchoolConfig.PORTAL_BASE)
+        val trusted = CampusUrlPolicy.isSameOrigin(targetUrl, SchoolConfig.PORTAL_BASE)
             val builder = Headers.Builder()
                 .add("User-Agent", userAgent)
                 .add("Accept", accept)

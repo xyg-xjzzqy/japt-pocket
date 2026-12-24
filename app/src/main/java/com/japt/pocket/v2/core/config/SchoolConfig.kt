@@ -69,6 +69,12 @@ object SchoolConfig {
     const val ZF_FREE_ROOM_PATH = "/cdjy/cdjy_cxKxcdlb.html"
     const val ZF_FREE_ROOM_GNMKDM = "N2155"
 
+    // 空闲教室查询（N2155）与教室预约申请（N211205）是同一入口下的两套页面，不能混用页面或 gnmkdm。
+    const val ZF_CLASSROOM_BOOKING_PATH = "/cdjy/cdjy_cxKxcdlb.html"
+    const val ZF_CLASSROOM_BOOKING_GNMKDM = "N211205"
+    const val ZF_CLASSROOM_BOOKING_URL = "$ZF_BASE$ZF_CLASSROOM_BOOKING_PATH?ymly=cdjysq&gnmkdm=$ZF_CLASSROOM_BOOKING_GNMKDM"
+    const val ZF_CLASSROOM_BOOKING_SUBMIT_PATH = "/cdjy/cdjy_tjKxcd.html"
+
     // 实测学生角色已授权的高价值正方功能菜单
     const val ZF_CALENDAR_PATH = "/pkgl/xlglMobile_cxXlIndexForxs.html"
     const val ZF_CALENDAR_GNMKDM = "Y210501"

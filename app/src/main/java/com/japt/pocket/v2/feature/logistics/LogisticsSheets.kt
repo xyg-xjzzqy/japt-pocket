@@ -35,8 +35,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,7 +77,7 @@ internal fun CreateRepairSheet(
     profile: LogisticsMemberProfile?,
     submitting: Boolean,
     uploadingPhoto: Boolean,
-    onUploadPhoto: (Context, Uri, (String) -> Unit) -> Unit,
+    onUploadPhoto: (String, (String) -> Unit) -> Unit,
     onSubmit: (CreateRepairRequest) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -115,7 +115,7 @@ internal fun CreateRepairSheet(
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && photoPaths.size < 3) {
-            onUploadPhoto(context, uri) { path -> photoPaths += path }
+            onUploadPhoto(uri.toString()) { path -> photoPaths += path }
         }
     }
 
@@ -159,7 +159,7 @@ internal fun CreateRepairSheet(
                 }
             }
 
-            OutlinedTextField(
+            HyperTextField(
                 value = address,
                 onValueChange = { address = it },
                 label = { Text(if (bxType == "3000") "宿舍房号 *" else "详细地址 / 房号") },
@@ -178,9 +178,9 @@ internal fun CreateRepairSheet(
                     if (p3.isNotEmpty()) {
                         AttrSelectorRow("具体故障", p3, selProj3) { selProj3 = it }
                     }
-                    OutlinedButton(
+                    HyperSecondaryButton(
                         onClick = {
-                            val p1Node = selProj1 ?: return@OutlinedButton
+                            val p1Node = selProj1 ?: return@HyperSecondaryButton
                             selectedItems += RepairSubItem(
                                 pid1 = p1Node.id,
                                 pid2 = selProj2?.id.orEmpty(),
@@ -235,7 +235,7 @@ internal fun CreateRepairSheet(
                         FilterChip(selected = needModem == "1", onClick = { needModem = "1" }, label = { Text("需要光猫") })
                     }
                 }
-                OutlinedTextField(
+                HyperTextField(
                     value = expectedTime,
                     onValueChange = { expectedTime = it },
                     label = { Text("预约上门时间 *") },
@@ -244,7 +244,7 @@ internal fun CreateRepairSheet(
                 )
             }
 
-            OutlinedTextField(
+            HyperTextField(
                 value = remarks,
                 onValueChange = { remarks = it },
                 label = { Text("故障补充说明") },
@@ -254,14 +254,14 @@ internal fun CreateRepairSheet(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
+                HyperTextField(
                     value = linkman,
                     onValueChange = { linkman = it },
                     label = { Text("联系人 *") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = mobile,
                     onValueChange = { mobile = it },
                     label = { Text("联系电话 *") },
@@ -376,7 +376,7 @@ private fun AttrSelectorRow(
 internal fun CreateGuestbookSheet(
     submitting: Boolean,
     uploadingPhoto: Boolean,
-    onUploadPhoto: (Context, Uri, (String) -> Unit) -> Unit,
+    onUploadPhoto: (String, (String) -> Unit) -> Unit,
     onSubmit: (String, String, List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -386,7 +386,7 @@ internal fun CreateGuestbookSheet(
     var msg by remember { mutableStateOf("") }
     val photoPaths = remember { mutableStateListOf<String>() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null && photoPaths.size < 3) onUploadPhoto(context, uri) { photoPaths += it }
+        if (uri != null && photoPaths.size < 3) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -405,7 +405,7 @@ internal fun CreateGuestbookSheet(
                     FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t) })
                 }
             }
-            OutlinedTextField(
+            HyperTextField(
                 value = msg,
                 onValueChange = { msg = it },
                 label = { Text("留言内容 *") },
@@ -512,7 +512,7 @@ internal fun GuestbookDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                OutlinedTextField(
+                HyperTextField(
                     value = replyText,
                     onValueChange = { replyText = it },
                     placeholder = { Text("输入回复内容…") },
@@ -538,7 +538,7 @@ internal fun CreateLostFoundSheet(
     profile: LogisticsMemberProfile?,
     submitting: Boolean,
     uploadingPhoto: Boolean,
-    onUploadPhoto: (Context, Uri, (String) -> Unit) -> Unit,
+    onUploadPhoto: (String, (String) -> Unit) -> Unit,
     onSubmit: (String, String, String, String, String, List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -551,7 +551,7 @@ internal fun CreateLostFoundSheet(
     var address by remember(profile) { mutableStateOf(profile?.school.orEmpty()) }
     val photoPaths = remember { mutableStateListOf<String>() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null && photoPaths.size < 3) onUploadPhoto(context, uri) { photoPaths += it }
+        if (uri != null && photoPaths.size < 3) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -569,7 +569,7 @@ internal fun CreateLostFoundSheet(
                 FilterChip(selected = typeId == "1", onClick = { typeId = "1" }, label = { Text("招领启事") })
                 FilterChip(selected = typeId == "2", onClick = { typeId = "2" }, label = { Text("寻物启事") })
             }
-            OutlinedTextField(
+            HyperTextField(
                 value = msg,
                 onValueChange = { msg = it },
                 label = { Text("物品描述、时间与地点 *") },
@@ -578,14 +578,14 @@ internal fun CreateLostFoundSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                HyperTextField(
                     value = linkman,
                     onValueChange = { linkman = it },
                     label = { Text("联系人 *") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = tel,
                     onValueChange = { tel = it },
                     label = { Text("联系电话 *") },
@@ -594,7 +594,7 @@ internal fun CreateLostFoundSheet(
                     modifier = Modifier.weight(1.2f),
                 )
             }
-            OutlinedTextField(
+            HyperTextField(
                 value = address,
                 onValueChange = { address = it },
                 label = { Text("地址 / 校区") },
@@ -626,7 +626,7 @@ internal fun CreateSecondHandSheet(
     profile: LogisticsMemberProfile?,
     submitting: Boolean,
     uploadingPhoto: Boolean,
-    onUploadPhoto: (Context, Uri, (String) -> Unit) -> Unit,
+    onUploadPhoto: (String, (String) -> Unit) -> Unit,
     onSubmit: (CreateSecondHandRequest) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -642,7 +642,7 @@ internal fun CreateSecondHandSheet(
     var wxqq by remember { mutableStateOf("") }
     val photoPaths = remember { mutableStateListOf<String>() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null && photoPaths.size < 6) onUploadPhoto(context, uri) { photoPaths += it }
+        if (uri != null && photoPaths.size < 6) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -677,7 +677,7 @@ internal fun CreateSecondHandSheet(
                     FilterChip(selected = tradingWay == w, onClick = { tradingWay = w }, label = { Text(w) })
                 }
             }
-            OutlinedTextField(
+            HyperTextField(
                 value = price,
                 onValueChange = { price = it.filter { ch -> ch.isDigit() || ch == '.' } },
                 label = { Text("转让价格（元）*") },
@@ -685,7 +685,7 @@ internal fun CreateSecondHandSheet(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            HyperTextField(
                 value = content,
                 onValueChange = { content = it },
                 label = { Text("宝贝详细描述 *") },
@@ -694,14 +694,14 @@ internal fun CreateSecondHandSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                HyperTextField(
                     value = linkman,
                     onValueChange = { linkman = it },
                     label = { Text("联系人 *") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                HyperTextField(
                     value = mobile,
                     onValueChange = { mobile = it },
                     label = { Text("联系电话 *") },
@@ -710,7 +710,7 @@ internal fun CreateSecondHandSheet(
                     modifier = Modifier.weight(1.2f),
                 )
             }
-            OutlinedTextField(
+            HyperTextField(
                 value = wxqq,
                 onValueChange = { wxqq = it },
                 label = { Text("微信 / QQ（选填）") },
@@ -868,7 +868,7 @@ internal fun SecondHandDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                OutlinedTextField(
+                HyperTextField(
                     value = msgText,
                     onValueChange = { msgText = it },
                     placeholder = { Text("询问细节或约看…") },
@@ -917,7 +917,7 @@ internal fun RateRepairDialog(
                     FilterChip(selected = repaired, onClick = { repaired = true }, label = { Text("已修好") })
                     FilterChip(selected = !repaired, onClick = { repaired = false }, label = { Text("未修好") })
                 }
-                OutlinedTextField(
+                HyperTextField(
                     value = review,
                     onValueChange = { review = it },
                     placeholder = { Text("评价内容（选填）") },
@@ -951,7 +951,7 @@ private fun PhotoUploadRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedButton(
+        HyperSecondaryButton(
             enabled = !uploading && photoCount < maxCount,
             onClick = onPick,
         ) {

@@ -78,10 +78,11 @@ class StartupUpdateViewModel @Inject constructor(
     private var downloadGeneration = 0L
 
     fun checkOnLaunchIfNeeded() {
-        if (!updateRepository.consumeLaunchCheckSlot()) return
         viewModelScope.launch {
             // 错开冷启动首帧渲染，静默检查不打扰正常使用
             delay(650L)
+            // 延迟期间退出/取消不占用启动检查机会；并发调用仍由仓库的原子占位保证只检查一次。
+            if (!updateRepository.consumeLaunchCheckSlot()) return@launch
             updateRepository.checkGithubUpdate().onSuccess { checked ->
                 if (!checked.hasNewVersion) return@onSuccess
                 val cachedApk = updateRepository.findCachedApk(checked.release)

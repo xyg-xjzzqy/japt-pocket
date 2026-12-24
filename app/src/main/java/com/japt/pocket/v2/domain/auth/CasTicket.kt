@@ -1,6 +1,5 @@
 package com.japt.pocket.v2.domain.auth
 
-import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 fun appendCasTicket(url: String, ticket: String): String {
@@ -21,27 +20,6 @@ fun looksLikeTgtGone(body: String, httpCode: Int): Boolean {
 }
 
 const val TGT_GONE_MESSAGE = "登录凭证已过期（学校统一认证不再认这张票据），请重新登录"
-
-val CAS_LOCATION_HINTS = listOf("lyuapServer/login", "/cas/login", "cas.japt.com.cn")
-
-fun looksLikeCasLoginUrl(url: String?): Boolean =
-    !url.isNullOrBlank() && CAS_LOCATION_HINTS.any { url.contains(it, ignoreCase = true) }
-
-fun casServiceFromCasLocation(location: String?): String? {
-    val loc = location?.trim().orEmpty()
-    if (loc.isEmpty()) return null
-    if (CAS_LOCATION_HINTS.none { loc.contains(it, ignoreCase = true) }) return null
-    val marker = "service="
-    val at = loc.indexOf(marker, ignoreCase = true)
-    if (at < 0) return null
-    val raw = loc.substring(at + marker.length)
-        .substringBefore('&')
-        .substringBefore('#')
-    if (raw.isBlank()) return null
-    return runCatching {
-        URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
-    }.getOrDefault(raw)
-}
 
 object CasTokenPolicy {
     val ESTIMATED_TTL_MS: Long = TimeUnit.HOURS.toMillis(2)

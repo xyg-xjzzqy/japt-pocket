@@ -26,8 +26,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -427,7 +427,7 @@ fun ServiceHallScreen(
                                     text = { Text("校内应用 (${state.snapshot.systemApps.size})") },
                                 )
                             }
-                            OutlinedTextField(
+                            HyperTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 placeholder = { Text("搜索事务流程、部门或服务名称…") },
@@ -652,7 +652,7 @@ private fun HolidayLeaveSectionCard(
                                 }
                             }
                             if (!batch.canApply && !batch.canConfirmBack) {
-                                OutlinedButton(
+                                HyperSecondaryButton(
                                     onClick = { onApplyHoliday(holidayProcessId, batch.title) },
                                     shape = CorporateButtonShape,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

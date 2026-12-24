@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,14 +37,19 @@ import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.LoadingStateCard
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.library.LibBookDetail
+import com.japt.pocket.v2.data.library.LibBorrowKind
+import com.japt.pocket.v2.data.library.LibBorrowPage
 import com.japt.pocket.v2.data.library.LibClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -60,17 +67,227 @@ class BookDetailViewModel @Inject constructor(
     private val _state = MutableStateFlow<BookDetailState>(BookDetailState.Loading)
     val state: StateFlow<BookDetailState> = _state.asStateFlow()
 
+    private val _borrowState = MutableStateFlow<LibraryBorrowUiState>(LibraryBorrowUiState.Closed)
+    val borrowState: StateFlow<LibraryBorrowUiState> = _borrowState.asStateFlow()
+    private var borrowLoadJob: Job? = null
+    private var expressCheckJob: Job? = null
+    private var expressAvailability: ExpressAvailability = ExpressAvailability.Checking
+    private var loadedRecno: String? = null
+
+    /** 只有切换到另一本书才递增；用于丢弃旧书已经无法取消的写请求回调和迟到页面。 */
+    private var bookSession = 0L
+
     fun load(recno: String) {
+        if (loadedRecno != null && loadedRecno != recno) {
+            bookSession++
+            borrowLoadJob?.cancel()
+            borrowLoadJob = null
+            expressCheckJob?.cancel()
+            expressCheckJob = null
+            expressAvailability = ExpressAvailability.Checking
+            _borrowState.value = LibraryBorrowUiState.Closed
+        }
+        loadedRecno = recno
+        val session = bookSession
         viewModelScope.launch {
+            if (session != bookSession) return@launch
             _state.value = BookDetailState.Loading
             try {
-                _state.value = BookDetailState.Ready(libClient.bookDetail(recno))
+                val detail = libClient.bookDetail(recno)
+                if (session == bookSession) _state.value = BookDetailState.Ready(detail)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.value = BookDetailState.Error(e.toUserMessage())
+                if (session == bookSession) _state.value = BookDetailState.Error(e.toUserMessage())
             }
         }
+    }
+
+    fun openBorrow(recno: String) {
+        val detail = (state.value as? BookDetailState.Ready)?.detail ?: return
+        borrowLoadJob?.cancel()
+        expressAvailability = ExpressAvailability.Checking
+        _borrowState.value = LibraryBorrowUiState.Menu(detail, expressAvailability)
+        checkExpressAvailability(detail)
+    }
+
+    /**
+     * 借书易的实际可配送范围由账号和复本位置共同决定。打开菜单时只读预检一次，
+     * 把官网拒绝原因直接展示在入口上，避免用户点击后才遇到“不可配送”的失败页。
+     */
+    private fun checkExpressAvailability(detail: LibBookDetail) {
+        expressCheckJob?.cancel()
+        val session = bookSession
+        expressCheckJob = viewModelScope.launch {
+            val result = try {
+                when (val page = libClient.loadBorrowPage(detail.bookRecno, LibBorrowKind.EXPRESS)) {
+                    is LibBorrowPage.ExpressCopies -> ExpressAvailability.Available(page)
+                    is LibBorrowPage.Unavailable -> ExpressAvailability.Unavailable(page.message)
+                    is LibBorrowPage.Form -> ExpressAvailability.Unknown
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 预检只是增强说明，网络失败时仍保留手动重试入口，不把整个菜单锁死。
+                ExpressAvailability.Unknown
+            }
+            if (session != bookSession) return@launch
+            expressAvailability = result
+            val current = _borrowState.value
+            if (session == bookSession && current is LibraryBorrowUiState.Menu && current.detail.bookRecno == detail.bookRecno) {
+                _borrowState.value = current.copy(expressAvailability = result)
+            }
+        }
+    }
+
+    private fun currentBorrowDetail(): LibBookDetail? = when (val current = _borrowState.value) {
+        is LibraryBorrowUiState.Menu -> current.detail
+        is LibraryBorrowUiState.Loading -> current.detail
+        is LibraryBorrowUiState.Ready -> current.detail
+        is LibraryBorrowUiState.Unavailable -> current.detail
+        is LibraryBorrowUiState.ExpressCopies -> current.detail
+        is LibraryBorrowUiState.Submitting -> current.detail
+        is LibraryBorrowUiState.ResultState -> current.detail
+        is LibraryBorrowUiState.Error -> current.detail
+        LibraryBorrowUiState.Closed -> null
+    }
+
+    fun chooseBorrow(kind: LibBorrowKind) {
+        val detail = currentBorrowDetail() ?: return
+        if (_borrowState.value is LibraryBorrowUiState.Submitting) return
+        borrowLoadJob?.cancel()
+        val session = bookSession
+        if (kind == LibBorrowKind.EXPRESS) {
+            val prefetched = (expressAvailability as? ExpressAvailability.Available)?.page
+            if (prefetched != null && prefetched.copies.isNotEmpty()) {
+                _borrowState.value = LibraryBorrowUiState.ExpressCopies(detail, prefetched)
+                return
+            }
+            expressCheckJob?.cancel()
+        }
+        _borrowState.value = LibraryBorrowUiState.Loading(detail, kind)
+        borrowLoadJob = viewModelScope.launch {
+            try {
+                val page = libClient.loadBorrowPage(detail.bookRecno, kind)
+                if (session != bookSession) return@launch
+                if (kind == LibBorrowKind.EXPRESS) {
+                    expressAvailability = when (page) {
+                        is LibBorrowPage.ExpressCopies -> ExpressAvailability.Available(page)
+                        is LibBorrowPage.Unavailable -> ExpressAvailability.Unavailable(page.message)
+                        is LibBorrowPage.Form -> ExpressAvailability.Unknown
+                    }
+                }
+                _borrowState.value = when (page) {
+                    is LibBorrowPage.Form -> LibraryBorrowUiState.Ready(detail, page)
+                    is LibBorrowPage.Unavailable -> LibraryBorrowUiState.Unavailable(detail, page.kind, page.message)
+                    is LibBorrowPage.ExpressCopies -> LibraryBorrowUiState.ExpressCopies(detail, page)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (session != bookSession) return@launch
+                _borrowState.value = LibraryBorrowUiState.Error(
+                    detail = detail,
+                    kind = kind,
+                    message = e.toUserMessage(),
+                    needsLogin = e is AppError.ReLoginRequired,
+                )
+            }
+        }
+    }
+
+    fun chooseExpressCopy(barcode: String) {
+        val detail = currentBorrowDetail() ?: return
+        if (_borrowState.value is LibraryBorrowUiState.Submitting || _borrowState.value is LibraryBorrowUiState.Loading) return
+        borrowLoadJob?.cancel()
+        val session = bookSession
+        _borrowState.value = LibraryBorrowUiState.Loading(
+            detail = detail,
+            kind = LibBorrowKind.EXPRESS,
+            label = "正在把复本加入借书车…",
+        )
+        borrowLoadJob = viewModelScope.launch {
+            try {
+                val page = libClient.prepareExpressTrolley(detail.bookRecno, barcode)
+                if (session != bookSession) return@launch
+                when (page) {
+                    is LibBorrowPage.Form -> _borrowState.value = LibraryBorrowUiState.Ready(detail, page)
+                    is LibBorrowPage.Unavailable ->
+                        _borrowState.value = LibraryBorrowUiState.Unavailable(detail, LibBorrowKind.EXPRESS, page.message)
+                    is LibBorrowPage.ExpressCopies ->
+                        _borrowState.value = LibraryBorrowUiState.ExpressCopies(detail, page)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (session != bookSession) return@launch
+                _borrowState.value = LibraryBorrowUiState.Error(
+                    detail = detail,
+                    kind = LibBorrowKind.EXPRESS,
+                    message = e.toUserMessage(),
+                    needsLogin = e is AppError.ReLoginRequired,
+                )
+            }
+        }
+    }
+
+    fun editBorrowField(name: String, value: String) {
+        _borrowState.update { it.withEditedBorrowField(name, value) }
+    }
+
+    fun submitBorrow(form: LibBorrowPage.Form, values: Map<String, String>) {
+        val current = _borrowState.value as? LibraryBorrowUiState.Ready ?: return
+        // 旧页面的迟到点击不能把另一份表单/另一本书的数据提交出去。
+        if (current.form != form) return
+        val detail = current.detail
+        val session = bookSession
+        // ViewModel 中保留的草稿是唯一提交依据；传入快照只兼容旧调用，不能覆盖重建后已恢复的编辑值。
+        val draft = form.fields.associate { field ->
+            field.name to (current.values[field.name] ?: values[field.name] ?: field.value)
+        }
+        borrowLoadJob?.cancel()
+        _borrowState.value = LibraryBorrowUiState.Submitting(detail, form)
+        // 写请求不放进可取消的加载任务：即使页面关闭，也让已经发出的请求把确定结果写回。
+        viewModelScope.launch {
+            val next = try {
+                LibraryBorrowUiState.ResultState(detail, form.kind, libClient.submitBorrowForm(form, draft))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                LibraryBorrowUiState.Error(
+                    detail = detail,
+                    kind = form.kind,
+                    message = e.toUserMessage(),
+                    needsLogin = e is AppError.ReLoginRequired,
+                )
+            }
+            if (session == bookSession && _borrowState.value is LibraryBorrowUiState.Submitting) {
+                _borrowState.value = next
+            }
+        }
+    }
+
+    fun retryBorrow() {
+        val current = _borrowState.value
+        val kind = (current as? LibraryBorrowUiState.Unavailable)?.kind
+            ?: (current as? LibraryBorrowUiState.Error)?.kind
+            ?: return
+        chooseBorrow(kind)
+    }
+
+    fun backToBorrowMenu() {
+        if (_borrowState.value is LibraryBorrowUiState.Submitting) return
+        val detail = currentBorrowDetail() ?: return
+        borrowLoadJob?.cancel()
+        _borrowState.value = LibraryBorrowUiState.Menu(detail, expressAvailability)
+        if (expressAvailability is ExpressAvailability.Checking) checkExpressAvailability(detail)
+    }
+
+    fun closeBorrow() {
+        if (_borrowState.value is LibraryBorrowUiState.Submitting) return
+        borrowLoadJob?.cancel()
+        expressCheckJob?.cancel()
+        _borrowState.value = LibraryBorrowUiState.Closed
     }
 }
 
@@ -79,11 +296,31 @@ class BookDetailViewModel @Inject constructor(
 fun BookDetailScreen(
     recno: String,
     onBack: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     viewModel: BookDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val borrowState by viewModel.borrowState.collectAsStateWithLifecycle()
 
     LaunchedEffect(recno) { viewModel.load(recno) }
+
+    if (borrowState !is LibraryBorrowUiState.Closed) {
+        LibraryBorrowScreen(
+            state = borrowState,
+            onClose = viewModel::closeBorrow,
+            onPickKind = viewModel::chooseBorrow,
+            onPickExpressCopy = viewModel::chooseExpressCopy,
+            onSubmit = viewModel::submitBorrow,
+            onBackToMenu = viewModel::backToBorrowMenu,
+            onRetry = viewModel::retryBorrow,
+            onEditField = viewModel::editBorrowField,
+            onOpenLogin = {
+                viewModel.closeBorrow()
+                onOpenLogin()
+            },
+        )
+        return
+    }
 
     Scaffold(
         topBar = {
@@ -146,6 +383,29 @@ fun BookDetailScreen(
                         if (d.summary.isNotBlank()) {
                             HorizontalDivider(Modifier.padding(vertical = 10.dp))
                             Text(d.summary, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Text("借阅服务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (d.availableCount > 0) {
+                                "在馆图书可尝试预借或借书易；具体可用的借阅方式以图书馆页面为准。"
+                            } else {
+                                "已外借图书可预约，到馆后按图书馆通知取书。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = { viewModel.openBorrow(recno) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            MorphIcon(AppIcons.EventNote, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("预约 / 借书")
                         }
                     }
 

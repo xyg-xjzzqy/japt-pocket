@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.qzxy
 
+import com.japt.pocket.v2.core.usage.ActiveRunObservation
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -65,6 +66,23 @@ internal fun isQzxyCloudDeviceIdle(using: JsonObject?, expectedOrderNo: String):
 }
 
 /**
+ * 自动检测只读判定：必须同时拿到 success=true 和显式 data 对象。
+ * 当前订单号仍在使用 → RUNNING；data 明确成功返回但订单号为空或已换成别的订单 → STOPPED。
+ * 缺字段、success 非 true 或协议异常一律 UNKNOWN，避免一次抖动误报“已停止”。
+ */
+internal fun classifyQzxyCloudRunObservation(using: JsonObject?, expectedOrderNo: String): ActiveRunObservation {
+    if (using == null || expectedOrderNo.isBlank()) return ActiveRunObservation.UNKNOWN
+    if ((using["success"] as? JsonPrimitive)?.booleanOrNull != true) return ActiveRunObservation.UNKNOWN
+    val data = using["data"] as? JsonObject ?: return ActiveRunObservation.UNKNOWN
+    val activeOrderNo = (data["orderNo"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    return if (activeOrderNo == expectedOrderNo) {
+        ActiveRunObservation.RUNNING
+    } else {
+        ActiveRunObservation.STOPPED
+    }
+}
+
+/**
  * 蓝牙本地记录清理的降级判定：0x86 写回必须明确收到设备 ACK，且随后查询确认 state=0。
  * 写回失败、未提供回写数据或查询失败/仍为待结算状态，都不能当作已清理。
  */
@@ -74,3 +92,121 @@ internal fun isQzxyBleRecordCleared(writeBackAccepted: Boolean, observedState: I
 /** 只有账单已确认受理、设备记录已确认清理且仍是当前设备的订单，才允许自动移除活跃订单。 */
 internal fun shouldClearQzxyBleActiveOrder(recordCleared: Boolean, sameDevice: Boolean): Boolean =
     recordCleared && sameDevice
+
+/**
+ * 蓝牙命令应答的三态语义：只有设备明确给出状态码才区分成功/失败；
+ * 超时、断连、取消、写失败、空载荷或截断帧都是 UNKNOWN，绝不能当作“设备拒绝”。
+ */
+enum class QzxyBleAckOutcome {
+    /** 设备明确确认成功。 */
+    CONFIRMED,
+
+    /** 设备明确返回非成功状态码（拒绝/未启动/未关阀）。 */
+    REJECTED,
+
+    /** 未收到可信应答：结果未知，只能进入待确认，不能作废订单或清卡。 */
+    UNKNOWN,
+}
+
+private val QZXY_BLE_RATE_OK_CODES = setOf(0x80)
+private val QZXY_BLE_CLOSE_OK_CODES = setOf(0x80, 0x81)
+
+/**
+ * 解析蓝牙命令的应答载荷。
+ * - null：发送前未就绪、写失败、超时、断连或协程被取消（sendAndAwait 统一返回 null）；
+ * - 空数组：完整帧但没有状态字节（例如 len=3 的空载荷帧，或极端截断），不能当作明确拒绝；
+ * - 非空：首字节是设备状态码，成功码集合内为 CONFIRMED，否则才是 REJECTED。
+ */
+internal fun classifyQzxyBleAck(payload: ByteArray?, successCodes: Set<Int>): QzxyBleAckOutcome = when {
+    payload == null || payload.isEmpty() -> QzxyBleAckOutcome.UNKNOWN
+    ((payload[0].toInt() and 0xFF) in successCodes) -> QzxyBleAckOutcome.CONFIRMED
+    else -> QzxyBleAckOutcome.REJECTED
+}
+
+/** 0x21 开阀：只有 0x80 是明确成功；0x81 等其它非空状态码均属明确拒绝（未启动）。 */
+internal fun classifyQzxyBleRateAck(payload: ByteArray?): QzxyBleAckOutcome =
+    classifyQzxyBleAck(payload, QZXY_BLE_RATE_OK_CODES)
+
+/** 0x22 关阀：只有 0x80（已关）与 0x81（本来已关）是明确成功。 */
+internal fun classifyQzxyBleCloseAck(payload: ByteArray?): QzxyBleAckOutcome =
+    classifyQzxyBleAck(payload, QZXY_BLE_CLOSE_OK_CODES)
+
+internal data class QzxyBleOpenAckPlan(
+    val confirmedStarted: Boolean,
+    /** 只有设备明确拒绝（明确未启动）时才沿用旧路径上报作废。 */
+    val reportVoidNow: Boolean,
+    val pending: QzxyBlePending,
+)
+
+internal fun planQzxyBleOpenAck(ack: QzxyBleAckOutcome): QzxyBleOpenAckPlan = when (ack) {
+    QzxyBleAckOutcome.CONFIRMED ->
+        QzxyBleOpenAckPlan(confirmedStarted = true, reportVoidNow = false, pending = QzxyBlePending.NONE)
+    QzxyBleAckOutcome.REJECTED ->
+        QzxyBleOpenAckPlan(confirmedStarted = false, reportVoidNow = true, pending = QzxyBlePending.NONE)
+    QzxyBleAckOutcome.UNKNOWN ->
+        QzxyBleOpenAckPlan(confirmedStarted = false, reportVoidNow = false, pending = QzxyBlePending.START_UNCONFIRMED)
+}
+
+internal data class QzxyBleCloseAckPlan(
+    val confirmedClosed: Boolean,
+    /** 设备明确拒绝关阀：沿用旧的明确失败路径（不作“已关闭”处理）。 */
+    val reportVoidNow: Boolean,
+    /** 仅当 !confirmedClosed 时需要落盘的待确认标记；明确成功时继续查询状态再决定。 */
+    val pendingWhileOpenUnresolved: QzxyBlePending,
+)
+
+internal fun planQzxyBleCloseAck(current: QzxyBlePending, ack: QzxyBleAckOutcome): QzxyBleCloseAckPlan = when (ack) {
+    QzxyBleAckOutcome.CONFIRMED ->
+        QzxyBleCloseAckPlan(confirmedClosed = true, reportVoidNow = false, pendingWhileOpenUnresolved = QzxyBlePending.NONE)
+    QzxyBleAckOutcome.REJECTED ->
+        QzxyBleCloseAckPlan(confirmedClosed = false, reportVoidNow = true, pendingWhileOpenUnresolved = current)
+    QzxyBleAckOutcome.UNKNOWN ->
+        QzxyBleCloseAckPlan(
+            confirmedClosed = false,
+            reportVoidNow = false,
+            pendingWhileOpenUnresolved = when (current) {
+                QzxyBlePending.START_UNCONFIRMED,
+                QzxyBlePending.START_AND_STOP_UNCONFIRMED,
+                -> QzxyBlePending.START_AND_STOP_UNCONFIRMED
+                else -> QzxyBlePending.STOP_UNCONFIRMED
+            },
+        )
+}
+
+internal enum class QzxyBlePendingResolution {
+    /** 订单没有待确认标记，无需恢复。 */
+    NOT_PENDING,
+
+    /** 可信查询 state=1：设备正在出水；清除待确认标记，转为正常进行中。 */
+    RUNNING_CONFIRMED,
+
+    /** 可信查询 state=3/6：设备有待结算记录；清除待确认标记并走原有结算/清表。 */
+    SETTLE_REQUIRED,
+
+    /** 可信查询 state=0 且开阀从未确认：确认未启动，先上报作废再清卡。 */
+    NOT_STARTED_VOID,
+
+    /** 可信查询 state=0 且开阀此前已确认（只是关阀未确认）：确认已停止且无消费记录，直接清卡。 */
+    STOPPED_NO_RECORD,
+
+    /** 查询失败/未知状态码：保持待确认，绝不作废或清卡。 */
+    UNRESOLVED,
+}
+
+/**
+ * 后续可信状态查询（0x23 解析成功）对待确认订单的恢复决策。
+ * 只有明确的 state=1/3/6/0 才推进状态；null 或其它状态码一律保持待确认。
+ */
+internal fun resolveQzxyBlePendingState(pending: QzxyBlePending, observedState: Int?): QzxyBlePendingResolution {
+    if (pending == QzxyBlePending.NONE) return QzxyBlePendingResolution.NOT_PENDING
+    return when (observedState) {
+        1 -> QzxyBlePendingResolution.RUNNING_CONFIRMED
+        3, 6 -> QzxyBlePendingResolution.SETTLE_REQUIRED
+        0 -> if (pending == QzxyBlePending.STOP_UNCONFIRMED) {
+            QzxyBlePendingResolution.STOPPED_NO_RECORD
+        } else {
+            QzxyBlePendingResolution.NOT_STARTED_VOID
+        }
+        else -> QzxyBlePendingResolution.UNRESOLVED
+    }
+}

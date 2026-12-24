@@ -2,6 +2,8 @@ package com.japt.pocket.v2.core.network
 
 import android.os.Build
 import com.japt.pocket.v2.BuildConfig
+import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
+import com.japt.pocket.v2.core.diagnostics.sanitizeDiagnosticPath
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -88,22 +90,43 @@ internal object NetworkClientFactory {
             jar.bindRequestGeneration { chain.proceed(chain.request()) }
     }
 
-    /** 仅记录方法与路径（绝不记录 query 参数、Cookie、Authorization 或响应体）。 */
-    private class SafeLogInterceptor : Interceptor {
+    /**
+     * 仅记录主机、路径、状态码、耗时和异常类型（绝不记录 query 参数、Cookie、
+     * Authorization 或请求/响应正文）。日志同时写入应用内诊断文件供设置页导出。
+     */
+    private class SafeLogInterceptor(
+        private val mirrorToLogcat: Boolean,
+    ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
+            val target = "${request.url.host}${sanitizeDiagnosticPath(request.url.encodedPath)}"
+            val startedAt = System.nanoTime()
             return try {
                 val response = chain.proceed(request)
-                android.util.Log.d(
-                    "japtv2",
-                    "${request.method} ${request.url.encodedPath} -> ${response.code}",
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                AppDiagnosticLog.info(
+                    "Http",
+                    "${request.method} $target -> ${response.code} (${elapsedMs}ms)",
                 )
+                if (mirrorToLogcat) {
+                    android.util.Log.d(
+                        "japtv2",
+                        "${request.method} ${request.url.encodedPath} -> ${response.code}",
+                    )
+                }
                 response
             } catch (e: Exception) {
-                android.util.Log.w(
-                    "japtv2",
-                    "${request.method} ${request.url.encodedPath} failed: ${e.javaClass.simpleName}",
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                AppDiagnosticLog.warn(
+                    "Http",
+                    "${request.method} $target failed: ${e.javaClass.simpleName} (${elapsedMs}ms)",
                 )
+                if (mirrorToLogcat) {
+                    android.util.Log.w(
+                        "japtv2",
+                        "${request.method} ${request.url.encodedPath} failed: ${e.javaClass.simpleName}",
+                    )
+                }
                 throw e
             }
         }
@@ -155,7 +178,7 @@ internal object NetworkClientFactory {
         }
         .addInterceptor(HeaderInterceptor())
         .addInterceptor(RateLimitInterceptor(minIntervalMs))
-        .apply { if (BuildConfig.DEBUG) addInterceptor(SafeLogInterceptor()) }
+        .addInterceptor(SafeLogInterceptor(mirrorToLogcat = BuildConfig.DEBUG))
 
     fun casClient(): OkHttpClient =
         baseBuilder(minIntervalMs = 100).followRedirects(false).build()
@@ -204,5 +227,27 @@ internal object NetworkClientFactory {
             .followRedirects(true)
             .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
+            .build()
+
+    /**
+     * 12306 公众查询使用的独立匿名会话：不读取、不携带任何校园或快递 Cookie。
+     * 先访问 init 建立会话，再用会话 Cookie 调用车票查询接口。
+     */
+    fun trainClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 320, transportRetries = 2)
+            .dns(Ipv4PreferredDns)
+            .followRedirects(true)
+            .addInterceptor(SessionCookieGenerationInterceptor(jar))
+            .cookieJar(jar)
+            .build()
+
+    /**
+     * 闪开来电公开查询使用的完全匿名客户端：不挂任何 CookieJar，不读取也不发送
+     * 校园、快递或其它服务的 Cookie / Token。只做附近电站、插座与公开计费状态查询。
+     */
+    fun chargingClient(): OkHttpClient =
+        baseBuilder(minIntervalMs = 120, transportRetries = 2)
+            .dns(Ipv4PreferredDns)
+            .followRedirects(true)
             .build()
 }

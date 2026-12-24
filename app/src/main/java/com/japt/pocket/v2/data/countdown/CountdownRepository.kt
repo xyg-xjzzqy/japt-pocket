@@ -1,8 +1,11 @@
 package com.japt.pocket.v2.data.countdown
 
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -32,7 +35,7 @@ data class CampusCountdown(
     val note: String = "",
     val pinned: Boolean = false,
 ) {
-    fun daysRemaining(today: LocalDate = LocalDate.now()): Long? =
+    fun daysRemaining(today: LocalDate = CampusTime.today()): Long? =
         runCatching { ChronoUnit.DAYS.between(today, LocalDate.parse(date)) }.getOrNull()
 
     val isPast: Boolean
@@ -59,24 +62,28 @@ data class CountdownPreset(
 class CountdownRepository @Inject constructor(
     private val cacheStore: EncryptedCacheStore,
 ) {
+    // upsert/delete/togglePin 都是“读取整份快照 → 修改 → 写回”。没有串行化时，
+    // 快速连续点击会让两个协程基于同一旧快照提交，后写者静默覆盖先写者。
+    private val writeMutex = Mutex()
+
     fun observeAll(): Flow<List<CampusCountdown>> =
         cacheStore.observe(CACHE_KEY, CountdownSnapshot.serializer()).map { snap ->
             sortItems(snap?.value?.items.orEmpty())
         }
 
-    suspend fun upsert(item: CampusCountdown) {
+    suspend fun upsert(item: CampusCountdown) = writeMutex.withLock {
         val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
         val next = current.filterNot { it.id == item.id } + item
         cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
     }
 
-    suspend fun delete(id: String) {
+    suspend fun delete(id: String) = writeMutex.withLock {
         val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
         val next = current.filterNot { it.id == id }
         cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
     }
 
-    suspend fun togglePin(id: String) {
+    suspend fun togglePin(id: String) = writeMutex.withLock {
         val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
         val next = current.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }
         cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
@@ -93,7 +100,7 @@ class CountdownRepository @Inject constructor(
             CountdownPreset("实训答辩 / 汇报", CountdownCategory.EVENT, defaultDaysAhead = 14, defaultTime = "14:00"),
         )
 
-        fun sortItems(items: List<CampusCountdown>, today: LocalDate = LocalDate.now()): List<CampusCountdown> =
+        fun sortItems(items: List<CampusCountdown>, today: LocalDate = CampusTime.today()): List<CampusCountdown> =
             items.sortedWith(
                 compareBy<CampusCountdown> { (it.daysRemaining(today) ?: Long.MAX_VALUE) < 0L }
                     .thenByDescending { it.pinned }
