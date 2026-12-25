@@ -75,12 +75,12 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.time.CampusTime
-import com.japt.pocket.v2.data.chat.ServerExamClassDto
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.countdown.CountdownCategory
 import com.japt.pocket.v2.data.countdown.CountdownPreset
 import com.japt.pocket.v2.data.countdown.CountdownRepository
 import com.japt.pocket.v2.data.countdown.CountdownSnapshot
+import com.japt.pocket.v2.data.countdown.ServerExamClassOption
 import com.japt.pocket.v2.data.countdown.ServerExamSyncMeta
 import com.japt.pocket.v2.data.countdown.ServerExamSyncRepository
 import com.japt.pocket.v2.data.zf.ZfStudentProfile
@@ -107,7 +107,7 @@ data class ExamSyncUiState(
     val syncing: Boolean = false,
     val loadingClasses: Boolean = false,
     val serverTerm: String = "",
-    val availableClasses: List<ServerExamClassDto> = emptyList(),
+    val availableClasses: List<ServerExamClassOption> = emptyList(),
     val notice: String? = null,
     val error: String? = null,
 )
@@ -218,12 +218,12 @@ class CountdownViewModel @Inject constructor(
         viewModelScope.launch {
             _syncState.update { it.copy(loadingClasses = true, error = null) }
             try {
-                val payload = examSyncRepo.listClasses(query)
+                val catalog = examSyncRepo.listClasses(query)
                 _syncState.update {
                     it.copy(
                         loadingClasses = false,
-                        serverTerm = payload.batch?.term.orEmpty(),
-                        availableClasses = payload.classes,
+                        serverTerm = catalog.term,
+                        availableClasses = catalog.classes,
                     )
                 }
             } catch (ce: CancellationException) {
@@ -964,7 +964,7 @@ private fun ServerExamClassPickerSheet(
     currentClassName: String,
     serverTerm: String,
     loading: Boolean,
-    classes: List<ServerExamClassDto>,
+    classes: List<ServerExamClassOption>,
     onDismiss: () -> Unit,
     onSelectClass: (String) -> Unit,
 ) {

@@ -1,10 +1,20 @@
 package com.japt.pocket.v2.data.countdown
 
 import com.japt.pocket.v2.data.chat.ChatClient
-import com.japt.pocket.v2.data.chat.ServerExamClassesPayload
 import com.japt.pocket.v2.data.chat.ServerExamEntryDto
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class ServerExamClassOption(
+    val className: String,
+    val classKey: String,
+    val examCount: Int,
+)
+
+data class ServerExamClassCatalog(
+    val term: String,
+    val classes: List<ServerExamClassOption>,
+)
 
 data class ServerExamSyncResult(
     val hasServerBatch: Boolean,
@@ -24,8 +34,19 @@ class ServerExamSyncRepository @Inject constructor(
     private val chatClient: ChatClient,
     private val countdownRepository: CountdownRepository,
 ) {
-    suspend fun listClasses(query: String = ""): ServerExamClassesPayload =
-        chatClient.listServerExamClasses(query)
+    suspend fun listClasses(query: String = ""): ServerExamClassCatalog {
+        val payload = chatClient.listServerExamClasses(query)
+        return ServerExamClassCatalog(
+            term = payload.batch?.term.orEmpty(),
+            classes = payload.classes.map {
+                ServerExamClassOption(
+                    className = it.className,
+                    classKey = it.classKey,
+                    examCount = it.examCount,
+                )
+            },
+        )
+    }
 
     suspend fun syncForClass(
         className: String,
