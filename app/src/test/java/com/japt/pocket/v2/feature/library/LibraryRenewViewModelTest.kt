@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -150,9 +151,11 @@ class LibraryRenewViewModelTest {
         val model = LibraryViewModel(LibraryRepository(lib, cache), auth)
         vm = model
         stateJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { model.state.collect { } }
-        // EncryptedCacheStore.observe 在默认调度器上首次解码，等待 combine 首次发射落地后再断言，消除线程竞态。
-        withTimeout(3_000L) {
-            model.state.first { it.casConnected && it.loans == initialLoans }
+        // EncryptedCacheStore.observe 在默认调度器上首次解码，切到真实墙钟等待首次发射落地后再推进虚拟时钟。
+        withContext(Dispatchers.Default) {
+            withTimeout(3_000L) {
+                model.state.first { it.casConnected && it.loans == initialLoans }
+            }
         }
         advanceUntilIdle()
         assertTrue(model.state.value.casConnected)

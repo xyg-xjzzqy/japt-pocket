@@ -85,6 +85,13 @@ class PddQrClient @Inject constructor(
         val questionOrder: Int = 0,       // 服务端 question_order（第几题）
     )
 
+    /** challenge_verify 详细结果：保留服务端提示文案与可能内联的下一题信息，避免把多题验证第 1 题通过误报为答错。 */
+    data class ChallengeVerifyResult(
+        val code: Int,
+        val message: String = "",
+        val nextQuestion: QuizQuestion? = null,
+    )
+
     // ---------- 扫码 ----------
 
     /** 生成登录二维码。qrContent 需渲染成二维码供拼多多 App 相册识别 */
@@ -274,8 +281,8 @@ class PddQrClient @Inject constructor(
     }
 
     /**
-     * 提交答案（challenge_verify，明文 JSON）。
-     * 返回 code：0=全部通过（接着 authTicket 收尾）；3002=答错（取下一题）；其他=异常。
+     * 提交答案（challenge_verify，明文 JSON，响应兼容明文与 AES 信封）。
+     * 返回 code：0=全部通过（接着 authTicket 收尾）；3002=需继续下一题（多题验证通过第 1 题或答错换题）；其他=异常。
      * questionOrderNumber 从 1 起，每次提交 +1。
      */
     suspend fun challengeVerify(
@@ -284,7 +291,15 @@ class PddQrClient @Inject constructor(
         questionId: Int,
         optionKeys: List<String>,
         questionOrderNumber: Int,
-    ): Int {
+    ): Int = challengeVerifyDetailed(vat, salt, questionId, optionKeys, questionOrderNumber).code
+
+    suspend fun challengeVerifyDetailed(
+        vat: String,
+        salt: String,
+        questionId: Int,
+        optionKeys: List<String>,
+        questionOrderNumber: Int,
+    ): ChallengeVerifyResult {
         val ac = anti()
         val body = JSONObject()
             .put("anti_content", ac)
@@ -295,10 +310,32 @@ class PddQrClient @Inject constructor(
             .put("user_options", org.json.JSONArray(optionKeys))
             .put("question_order_number", questionOrderNumber)
         val resp = post("api/phantom/challenge_verify", body, ac)
-        val data = parseJson(resp)
+        val outer = parseJson(resp)
+        val keyIv = sessionKey
+        val data = if (outer != null && keyIv != null) {
+            decryptResponse(outer, keyIv.first, keyIv.second) ?: outer
+        } else {
+            outer
+        }
         val code = data?.optInt("code", -1) ?: -1
+        val message = data?.let { obj ->
+            obj.optString("error_msg")
+                .ifBlank { obj.optString("msg") }
+                .ifBlank { obj.optString("message") }
+        }.orEmpty()
+        val inlineNext = data?.optJSONObject("options")?.let { opts ->
+            val map = buildMap { for (k in opts.keys()) put(k, opts.optString(k)) }
+            if (map.isEmpty()) null else QuizQuestion(
+                questionId = data.optInt("question_id", -1),
+                desc = data.optString("question_desc"),
+                style = data.optString("question_style"),
+                options = map,
+                correctAnswerCnt = data.optInt("correct_answer_cnt", 1).coerceAtLeast(1),
+                questionOrder = data.optInt("question_order", 0),
+            )
+        }
         AppLog.d(TAG, "challengeVerify qid=$questionId opts=$optionKeys order=$questionOrderNumber code=$code")
-        return code
+        return ChallengeVerifyResult(code = code, message = message, nextQuestion = inlineNext)
     }
 
     // ---------- HTTP ----------

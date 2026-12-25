@@ -247,7 +247,7 @@ class JdAdapter @Inject constructor(
         // v2/login：空 code 直接拿预发会话（jd/js/test_login_nocode.js 实测）
         val ts = (System.currentTimeMillis() / 1000).toString()
         val sign = md5(APPID_NUM + APPID_WX + CLIENT_VER + ts + CMD_LOGIN + SUB_CMD_LOGIN + GSALT)
-        val (_, loginBody) = postForm(
+        val (_, loginBody, loginCookies) = postForm(
             LOGIN_URL,
             listOf(
                 "code" to "",
@@ -276,7 +276,10 @@ class JdAdapter @Inject constructor(
             ?: JCAP_SID_FALLBACK_REGEX.find(loginBody)?.groupValues?.get(1).orEmpty()
         val salt = SALT_REGEX.find(loginBody)?.groupValues?.get(1).orEmpty()
         val wxToken = WX_TOKEN_REGEX.find(loginBody)?.groupValues?.get(1).orEmpty()
-        val guid = GUID_REGEX.find(loginBody)?.groupValues?.get(1).orEmpty()
+        val loginCookieMap = loginCookies.mapNotNull(::cookiePair).toMap()
+        val guid = GUID_REGEX.find(loginBody)?.groupValues?.get(1)
+            ?.takeIf { it.isNotBlank() }
+            ?: loginCookieMap["guid"].orEmpty()
         if (sid.isEmpty() || salt.isEmpty()) {
             throw PlatformError.ParseFailed(platform, "v2/login 响应缺少 jcap_sid/salt：${loginBody.take(200)}")
         }
@@ -291,7 +294,7 @@ class JdAdapter @Inject constructor(
             "\"capfp\":\"\",\"mem\":\"12GB\",\"sdv\":\"\"}"
         val fpPayload = JcapCodec.random((tsMs % 19).toInt()) +
             JcapCodec.pad(sid.length.toString(), 4) + sid + devInfo + tsMs
-        val (_, fpBody) = postForm(
+        val (_, fpBody, _) = postForm(
             JCAP_FP_URL,
             listOf(
                 "client" to "wxapp",
@@ -330,7 +333,7 @@ class JdAdapter @Inject constructor(
             APPID_NUM + APPID_WX + CLIENT_VER + ts + "86" + s.phone +
                 CMD_LOGIN + SUB_CMD_SEND_SMS + s.salt,
         )
-        val (_, body) = postForm(
+        val (_, body, _) = postForm(
             SEND_SMS_URL,
             listOf(
                 "jcap_sid" to s.sid,
@@ -366,7 +369,7 @@ class JdAdapter @Inject constructor(
             APPID_NUM + APPID_WX + CLIENT_VER + ts + "86" + s.phone +
                 CMD_LOGIN + SUB_CMD_DO_PHONE_LOGIN + s.salt,
         )
-        val (_, body) = postForm(
+        val (_, body, setCookies) = postForm(
             DO_PHONE_LOGIN_URL,
             listOf(
                 "auth_code" to smsCode.trim(),
@@ -385,9 +388,13 @@ class JdAdapter @Inject constructor(
             guid = s.guid,
         )
         val errCode = ERR_CODE_REGEX.find(body)?.groupValues?.get(1)
-        val ptKey = PT_KEY_REGEX.find(body)?.groupValues?.get(1)
-        val ptPin = PT_PIN_REGEX.find(body)?.groupValues?.get(1)
+        val cookieMap = setCookies.mapNotNull(::cookiePair).toMap()
+        val ptKey = cookieMap["pt_key"]?.takeIf { it.isNotBlank() }
+            ?: PT_KEY_REGEX.find(body)?.groupValues?.get(1)
+        val ptPin = (cookieMap["pt_pin"] ?: cookieMap["pin"])?.takeIf { it.isNotBlank() }
+            ?: PT_PIN_REGEX.find(body)?.groupValues?.get(1)
         if (errCode == "0" && !ptKey.isNullOrBlank() && !ptPin.isNullOrBlank()) {
+            smsSession = null
             return Credential(
                 platform = platform,
                 token = "pt_key=$ptKey; pin=$ptPin",
@@ -399,12 +406,12 @@ class JdAdapter @Inject constructor(
         throw PlatformError.ParseFailed(platform, "验证码登录失败 err_code=$errCode err_msg=$errMsg")
     }
 
-    /** 表单 POST 统一封装（wxapplogin 网关）；返回 (HTTP 状态码, 响应体) */
+    /** 表单 POST 统一封装（wxapplogin 网关）；返回 (HTTP 状态码, 响应体, Set-Cookie 列表) */
     private suspend fun postForm(
         url: String,
         fields: List<Pair<String, String>>,
         guid: String,
-    ): Pair<Int, String> {
+    ): Triple<Int, String, List<String>> {
         val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
         val request = Request.Builder()
             .url(url)
@@ -416,7 +423,7 @@ class JdAdapter @Inject constructor(
         return try {
             withContext(Dispatchers.IO) {
                 http.newCall(request).execute().use { resp ->
-                    resp.code to (resp.body?.string().orEmpty())
+                    Triple(resp.code, resp.body?.string().orEmpty(), resp.headers("Set-Cookie"))
                 }
             }
         } catch (e: IOException) {

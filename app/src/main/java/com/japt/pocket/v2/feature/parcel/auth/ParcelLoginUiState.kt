@@ -13,12 +13,14 @@ data class ParcelLoginUiState(
     val loginStates: Map<Platform, PlatformLoginState> = emptyMap(),
     /** 当前打开的登录弹窗；null 表示全部关闭。 */
     val activePlatform: Platform? = null,
-    /** 一次性提示，由 ParcelLoginHost 展示后调用 consumeMessage() 清除。 */
+    /** 一次性提示：弹窗打开时在弹窗内联展示，关闭后交由外部宿主 Snackbar 展示。 */
     val message: String? = null,
+    val messageIsError: Boolean = false,
     val busy: Boolean = false,
 
-    // 淘宝：协议短信登录 → 多账号选择 → 官方 iv 风控页
+    // 淘宝：协议短信登录 → 多账号选择 → 官方 iv 风控页 / 官方网页兜底
     val smsSent: Boolean = false,
+    val tbPhoneInput: String = "",
     val tbAccounts: List<ParcelTbAccount> = emptyList(),
     val tbRiskUrl: String? = null,
     /** (触发页面 URL, 待注入的 Set-Cookie 串)，仅在风险页存活期间存在。 */
@@ -27,6 +29,7 @@ data class ParcelLoginUiState(
     // 京东：prepare → JCAP 滑块取 vt → 发短信 → 验码；也支持手工 pt_key + pin
     val jdCaptchaUrl: String? = null,
     val jdSmsSent: Boolean = false,
+    val jdPhoneInput: String = "",
 
     // 顺丰：极验 v4 取 gt 四件套 → MIMP 短信 → 验码；也支持手工 YJY-Auth
     val sfSmsSent: Boolean = false,
@@ -43,4 +46,5 @@ data class ParcelLoginUiState(
     val pddQuiz: ParcelQuizQuestion? = null,
     val pddQuizOrder: Int = 1,
     val pddQuizMsg: String? = null,
+    val pddQuizMsgIsError: Boolean = false,
 )

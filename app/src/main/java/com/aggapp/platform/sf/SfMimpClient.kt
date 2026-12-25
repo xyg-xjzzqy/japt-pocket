@@ -36,6 +36,15 @@ internal class SfMimpClient(private val http: OkHttpClient) {
 
     private val json = Json.Default
 
+    /** 发码阶段服务端下发的临时会话 Cookie，衔接到 loginByMobile 请求与最终会话中。 */
+    @Volatile
+    private var preLoginCookies: String = ""
+
+    private data class ExecResult(
+        val env: JsonObject,
+        val setCookies: List<String>,
+    )
+
     // ============ ① 发码（sf.md §2.5 ①） ============
 
     /**
@@ -54,16 +63,19 @@ internal class SfMimpClient(private val http: OkHttpClient) {
                     put("gen_time", gt["gen_time"].orEmpty())
                 })
             }.toString()
-            val env = exec(mimpRequest("/mcs-mimp/sendValidCode", body))
-            mimpBizCheck(env, "发送验证码失败")
-            env
+            val res = exec(mimpRequest("/mcs-mimp/sendValidCode", body))
+            if (res.setCookies.isNotEmpty()) {
+                preLoginCookies = mergeCookieHeader("", res.setCookies)
+            }
+            mimpBizCheck(res.env, "发送验证码失败")
+            res.env
         }
 
     // ============ ② 登录（sf.md §2.5 ②） ============
 
     /**
      * POST /mcs-mimp/loginByMobile body {"channel":"WEIXIN","mobile":..,"validCode":..,"from":"weixin"}。
-     * 成功后从 Set-Cookie 收集 MIMP 会话并拼成 Cookie 串（Credential.token 形态，淘宝同款）。
+     * 成功后合并发码与登录阶段的 Set-Cookie 拼成 MIMP 会话串（过滤空值与 Max-Age=0 删除头）。
      * 未见会话 Cookie（验证码错误/过期）→ ParseFailed 透传 errorMessage。
      */
     suspend fun loginByMobile(phone: String, smsCode: String): String = withContext(Dispatchers.IO) {
@@ -73,7 +85,7 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             put("validCode", smsCode)
             put("from", "weixin")
         }.toString()
-        val req = mimpRequest("/mcs-mimp/loginByMobile", body)
+        val req = mimpRequest("/mcs-mimp/loginByMobile", body, cookieHeader = preLoginCookies.takeIf { it.isNotBlank() })
         val resp = try {
             http.newCall(req).execute()
         } catch (e: IOException) {
@@ -84,18 +96,14 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             val text = r.body?.string().orEmpty()
             val env = parseJson(text)
             mimpBizCheck(env, "登录失败")
-            // 逐条收 Set-Cookie（首段 kv），与浏览器 Cookie 形态对齐
-            val cookies = linkedMapOf<String, String>()
-            for (sc in r.headers("Set-Cookie")) {
-                val kv = sc.substringBefore(';')
-                val eq = kv.indexOf('=')
-                if (eq > 0) cookies[kv.substring(0, eq).trim()] = kv.substring(eq + 1).trim()
-            }
-            val hasSession = cookies.keys.any {
+            val merged = mergeCookieHeader(preLoginCookies, r.headers("Set-Cookie"))
+            val cookieKeys = parseCookieHeader(merged).keys
+            val hasSession = cookieKeys.any {
                 it == "sessionId" || it == "JSESSIONID" || it == "_login_user_id_"
             }
             if (!hasSession) throw PlatformError.ParseFailed(Platform.SF, "登录失败：响应未携带 MIMP 会话 Cookie")
-            cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            preLoginCookies = ""
+            merged
         }
     }
 
@@ -103,9 +111,9 @@ internal class SfMimpClient(private val http: OkHttpClient) {
 
     /**
      * POST MIMP createIdentityCode（固定密钥签名 + 全量 Cookie），
-     * 成功返回 obj 即身份码字符串；success=false（MIMP 会话失效为唯一鉴权失败面）→ NeedRelogin。
+     * 返回 (身份码字符串, 合并 Set-Cookie 后的最新 Cookie 串)；仅明确鉴权失败或静默拒登才抛 NeedRelogin。
      */
-    suspend fun createIdentityCode(cookieHeader: String): String = withContext(Dispatchers.IO) {
+    suspend fun createIdentityCode(cookieHeader: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val ts = System.currentTimeMillis()
         val signature = SfSigner.md5Hex("token=$MIMP_SECRET&timestamp=$ts&sysCode=$MIMP_SYS_CODE")
         val req = Request.Builder()
@@ -122,21 +130,23 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             .header("Referer", MIMP_REFERER)
             .header("Cookie", cookieHeader)
             .build()
-        val env = exec(req)
-        val code = (env["obj"] as? JsonPrimitive)?.contentOrNull
-        if (env.optBool("success") == true && !code.isNullOrBlank()) code
-        else throw PlatformError.NeedRelogin(Platform.SF)
+        val res = exec(req)
+        val updatedCookie = mergeCookieHeader(cookieHeader, res.setCookies)
+        val code = (res.env["obj"] as? JsonPrimitive)?.contentOrNull
+        if (res.env.optBool("success") == true && !code.isNullOrBlank()) {
+            code to updatedCookie
+        } else {
+            throw classifyMimpFailure(res.env, "获取顺丰身份码失败")
+        }
     }
 
     // ============ ④ 待取快递列表（sf.md §5.3，2026-09-30 实测） ============
 
     /**
      * POST MIMP queryStudentWaittingWaybill（固定密钥签名 + 全量 Cookie），body {}。
-     * 成功返回 obj 数组（空态无 obj 字段 → 空列表）；列表项含 pickUpCode（取件码直出）、
-     * waitingPickType（"1"=丰巢柜扫码取件）、storeName 等，字段见 sf.md §5.3。
-     * success=false（MIMP 会话失效为唯一鉴权失败面）→ NeedRelogin。
+     * 返回 (待取件数组, 合并 Set-Cookie 后的最新 Cookie 串)；区分限频/临时繁忙与真正登录失效。
      */
-    suspend fun queryStudentWaittingWaybill(cookieHeader: String): JsonArray = withContext(Dispatchers.IO) {
+    suspend fun queryStudentWaittingWaybill(cookieHeader: String): Pair<JsonArray, String> = withContext(Dispatchers.IO) {
         val ts = System.currentTimeMillis()
         val signature = SfSigner.md5Hex("token=$MIMP_SECRET&timestamp=$ts&sysCode=$MIMP_SYS_CODE")
         val req = Request.Builder()
@@ -153,15 +163,19 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             .header("Referer", MIMP_REFERER)
             .header("Cookie", cookieHeader)
             .build()
-        val env = exec(req)
-        if (env.optBool("success") == true) env["obj"] as? JsonArray ?: JsonArray(emptyList())
-        else throw PlatformError.NeedRelogin(Platform.SF)
+        val res = exec(req)
+        val updatedCookie = mergeCookieHeader(cookieHeader, res.setCookies)
+        if (res.env.optBool("success") == true) {
+            (res.env["obj"] as? JsonArray ?: JsonArray(emptyList())) to updatedCookie
+        } else {
+            throw classifyMimpFailure(res.env, "查询顺丰待取件失败")
+        }
     }
 
     // ============ 内部工具 ============
 
     /** MIMP 通用请求（签名头 + channel/platform，形状与真实抓包对拍）：body 非空 POST */
-    private fun mimpRequest(apiPath: String, body: String): Request {
+    private fun mimpRequest(apiPath: String, body: String, cookieHeader: String? = null): Request {
         val ts = System.currentTimeMillis()
         val signature = SfSigner.md5Hex("token=$MIMP_SECRET&timestamp=$ts&sysCode=$MIMP_SYS_CODE")
         return Request.Builder()
@@ -177,6 +191,7 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             .header("platform", MIMP_PLATFORM)
             .header("Origin", MIMP_ORIGIN)
             .header("Referer", "$MIMP_BASE/login")
+            .apply { if (!cookieHeader.isNullOrBlank()) header("Cookie", cookieHeader) }
             .build()
     }
 
@@ -200,16 +215,20 @@ internal class SfMimpClient(private val http: OkHttpClient) {
         }
     }
 
-    /** 统一执行：IO 异常 → NetworkError；非 2xx → NetworkError；响应须为 JSON 对象 */
-    private fun exec(request: Request): JsonObject {
+    /** 统一执行：401/403 → NeedRelogin；其他 IO/非 2xx → NetworkError；保留 Set-Cookie 供滑动续期。 */
+    private fun exec(request: Request): ExecResult {
         val resp = try {
             http.newCall(request).execute()
         } catch (e: IOException) {
             throw PlatformError.NetworkError(Platform.SF, e)
         }
         resp.use { r ->
+            if (r.code == 401 || r.code == 403) throw PlatformError.NeedRelogin(Platform.SF)
             if (!r.isSuccessful) throw PlatformError.NetworkError(Platform.SF, IOException("HTTP ${r.code}"))
-            return parseJson(r.body?.string().orEmpty())
+            return ExecResult(
+                env = parseJson(r.body?.string().orEmpty()),
+                setCookies = r.headers("Set-Cookie"),
+            )
         }
     }
 
@@ -220,6 +239,67 @@ internal class SfMimpClient(private val http: OkHttpClient) {
     }
 
     companion object {
+        internal fun classifyMimpFailure(env: JsonObject, what: String): PlatformError {
+            val code = env.optStr("errorCode")?.takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+            val msg = (env.optStr("errorMessage") ?: env.optStr("message")).orEmpty()
+            val combined = "$code $msg".lowercase()
+            if (RATE_KEYWORDS.any { it in combined }) {
+                return PlatformError.RateLimited(Platform.SF)
+            }
+            // 无明确错误码/文案的静默拒登，或明确命中登录/会话/鉴权失效关键词 → NeedRelogin。
+            if (combined.isBlank() || AUTH_KEYWORDS.any { it in combined }) {
+                return PlatformError.NeedRelogin(Platform.SF)
+            }
+            // 其他明确非鉴权业务错误（如系统繁忙、服务暂不可用）保留登录态，避免误判掉登录。
+            val detail = listOf(code, msg).filter { it.isNotBlank() }.joinToString(" ")
+            return PlatformError.ParseFailed(Platform.SF, "$what：$detail")
+        }
+
+        internal fun parseCookieHeader(header: String): LinkedHashMap<String, String> {
+            val map = LinkedHashMap<String, String>()
+            for (part in header.split(';')) {
+                val kv = part.trim()
+                val eq = kv.indexOf('=')
+                if (eq <= 0) continue
+                val k = kv.substring(0, eq).trim()
+                val v = kv.substring(eq + 1).trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+            }
+            return map
+        }
+
+        /** 合并 Set-Cookie 到既有 Cookie 串：正确处理 Max-Age=0/deleted 删除指令，保留未变会话键。 */
+        internal fun mergeCookieHeader(existing: String, setCookies: List<String>): String {
+            val map = parseCookieHeader(existing)
+            for (sc in setCookies) {
+                val segments = sc.split(';')
+                val first = segments.firstOrNull()?.trim().orEmpty()
+                val eq = first.indexOf('=')
+                if (eq <= 0) continue
+                val key = first.substring(0, eq).trim()
+                val value = first.substring(eq + 1).trim()
+                val isDeletion = value.isEmpty() ||
+                    value.equals("deleted", ignoreCase = true) ||
+                    segments.drop(1).any { attr ->
+                        val lower = attr.trim().lowercase()
+                        lower == "max-age=0" || lower.startsWith("max-age=-")
+                    }
+                if (isDeletion) {
+                    map.remove(key)
+                } else {
+                    map[key] = value
+                }
+            }
+            return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+
+        private val RATE_KEYWORDS = listOf("频繁", "限流", "太快", "rate", "limit", "too many", "frequent")
+        private val AUTH_KEYWORDS = listOf(
+            "未登录", "请登录", "重新登录", "登录失效", "登录已失效", "登录过期", "登录已过期",
+            "会话失效", "会话已失效", "会话过期", "session", "token", "unlogin", "nologin",
+            "not login", "notlogin", "auth", "401", "403", "s0001", "a0001", "sso",
+        )
+
         private const val MIMP_BASE = "https://mcs-mimp-web.sf-express.com"
         private const val MIMP_CREATE_IDENTITY_CODE =
             "$MIMP_BASE/mcs-mimp/commonPost/~memberManage~studentService~createIdentityCode"

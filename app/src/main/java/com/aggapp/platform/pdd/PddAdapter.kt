@@ -230,12 +230,13 @@ class PddAdapter private constructor(
     }
 
     override suspend fun checkAlive(cred: Credential): Boolean {
-        // 业务接口探测（pdd.md §0）：error_code 40001 = session 超时
+        // 业务接口探测（pdd.md §0）：仅 error_code 40001 / NeedRelogin 为确定失效；
+        // 网络波动或 54001 限频原样外抛，避免把临时故障误判为掉登录。
         return try {
             postApi(cred, API_STATION_PACKAGE, "{}").str("error_code") != "40001"
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: PlatformError.NeedRelogin) {
             false
         }
     }

@@ -92,8 +92,13 @@ fun ParcelLoginHost(
     onMessage: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.message) {
-        state.message?.let(onMessage)
+    LaunchedEffect(state.message, state.activePlatform) {
+        val msg = state.message ?: return@LaunchedEffect
+        // 弹窗展开时由弹窗顶部 InlineMessage 直接展示，避免被 ModalBottomSheet 遮挡或被外部 consumeMessage 秒清；
+        // 弹窗已关闭（如登录成功/退出/取消）后再交由宿主 Snackbar 提示。
+        if (state.activePlatform == null) {
+            onMessage(msg)
+        }
     }
 
     val platform = state.activePlatform
@@ -195,7 +200,7 @@ private fun ParcelLoginSheet(
             if (state.busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
             }
-            InlineMessage(state.message)
+            InlineMessage(state.message, state.messageIsError)
             when (state.activePlatform) {
                 Platform.TAOBAO -> TaobaoLoginContent(state, viewModel)
                 Platform.PDD -> PddLoginContent(state, viewModel)
@@ -208,18 +213,26 @@ private fun ParcelLoginSheet(
 }
 
 @Composable
-private fun InlineMessage(message: String?) {
+private fun InlineMessage(message: String?, isError: Boolean = false) {
     if (message.isNullOrBlank()) return
     Surface(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         shape = RoundedCornerShape(AppRadii.Badge),
-        color = MaterialTheme.colorScheme.secondaryContainer,
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        },
     ) {
         Text(
             text = message,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            color = if (isError) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            },
         )
     }
 }
@@ -303,19 +316,19 @@ private fun TaobaoLoginContent(state: ParcelLoginUiState, viewModel: ParcelLogin
         return
     }
 
-    var phone by remember { mutableStateOf("") }
-    var requestedFor by remember { mutableStateOf("") }
+    val phone = state.tbPhoneInput
     var code by remember { mutableStateOf("") }
+    LaunchedEffect(state.smsSent) {
+        if (!state.smsSent) code = ""
+    }
     val inputEnabled = !state.busy
-    val showCode = state.smsSent && requestedFor.isNotEmpty() && requestedFor == phone
 
-    SectionHint("短信登录后如触发淘宝身份验证，将在应用内打开 taobao.com 官方页面；页面不注入脚本。")
-    PhoneField(phone, inputEnabled) { phone = it }
+    SectionHint("短信登录后如触发淘宝身份验证，将在应用内打开 taobao.com 官方页面；若验证码受限，也可切换官方网页登录。")
+    PhoneField(phone, inputEnabled, viewModel::tbUpdatePhone)
     Spacer(Modifier.height(8.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         HyperSecondaryButton(
             onClick = {
-                requestedFor = phone
                 code = ""
                 viewModel.sendTaobaoSms(phone)
             },
@@ -323,20 +336,22 @@ private fun TaobaoLoginContent(state: ParcelLoginUiState, viewModel: ParcelLogin
             modifier = Modifier.weight(1f),
         ) { Text(if (state.smsSent) "重新获取验证码" else "获取验证码") }
     }
-    if (showCode) {
+    if (state.smsSent) {
         Spacer(Modifier.height(10.dp))
         SmsCodeField(code, inputEnabled) { code = it }
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = {
-                val submitted = code
-                code = ""
-                viewModel.loginTaobao(submitted)
-            },
+            onClick = { viewModel.loginTaobao(code) },
             enabled = inputEnabled && code.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (state.busy) "处理中…" else "登录淘宝") }
     }
+    Spacer(Modifier.height(6.dp))
+    TextButton(
+        onClick = viewModel::openTaobaoWebLogin,
+        enabled = inputEnabled,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("验证码登录受限？使用淘宝官方网页登录") }
 }
 
 // -------------------------------------------------------------------------
@@ -425,8 +440,8 @@ private fun PddQuizContent(
     viewModel: ParcelLoginViewModel,
 ) {
     val multi = quiz.correctAnswerCnt > 1
-    var single by remember(quiz.questionId) { mutableStateOf<String?>(null) }
-    var multiSet by remember(quiz.questionId) { mutableStateOf(emptySet<String>()) }
+    var single by remember(quiz.questionId, state.pddQuizOrder) { mutableStateOf<String?>(null) }
+    var multiSet by remember(quiz.questionId, state.pddQuizOrder) { mutableStateOf(emptySet<String>()) }
     val selected: List<String> = if (multi) multiSet.toList() else listOfNotNull(single)
     val canSubmit = selected.isNotEmpty() &&
         (!multi || selected.size == quiz.correctAnswerCnt) && !state.busy
@@ -439,7 +454,15 @@ private fun PddQuizContent(
     )
     state.pddQuizMsg?.let { message ->
         Spacer(Modifier.height(4.dp))
-        Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Text(
+            text = message,
+            color = if (state.pddQuizMsgIsError) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
     Spacer(Modifier.height(8.dp))
 
@@ -672,16 +695,22 @@ private fun readQuizBytes(input: InputStream, limit: Int): ByteArray? {
 @Composable
 private fun JdLoginContent(state: ParcelLoginUiState, viewModel: ParcelLoginViewModel) {
     val busy = state.busy
-    var phone by remember { mutableStateOf("") }
+    val phone = state.jdPhoneInput
     var code by remember { mutableStateOf("") }
+    LaunchedEffect(state.jdSmsSent) {
+        if (!state.jdSmsSent) code = ""
+    }
     var ptKey by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
 
     SectionHint("短信登录：输入手机号 → 打开京东官方 JCAP 滑块 → 自动发送验证码。")
-    PhoneField(phone, !busy) { phone = it }
+    PhoneField(phone, !busy, viewModel::jdUpdatePhone)
     Spacer(Modifier.height(8.dp))
     HyperSecondaryButton(
-        onClick = { viewModel.jdPrepareSms(phone) },
+        onClick = {
+            code = ""
+            viewModel.jdPrepareSms(phone)
+        },
         enabled = !busy && phone.length == 11,
         modifier = Modifier.fillMaxWidth(),
     ) { Text(if (state.jdSmsSent) "重新进行滑块验证" else "进行滑块验证并获取验证码") }
@@ -691,11 +720,7 @@ private fun JdLoginContent(state: ParcelLoginUiState, viewModel: ParcelLoginView
         SmsCodeField(code, !busy) { code = it }
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = {
-                val submitted = code
-                code = ""
-                viewModel.jdVerifySms(submitted)
-            },
+            onClick = { viewModel.jdVerifySms(code) },
             enabled = !busy && code.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) "验证中…" else "验证并登录") }
@@ -744,13 +769,19 @@ private fun SfLoginContent(state: ParcelLoginUiState, viewModel: ParcelLoginView
     val busy = state.busy
     val phone = state.sfPhoneInput
     var code by remember { mutableStateOf("") }
+    LaunchedEffect(state.sfSmsSent) {
+        if (!state.sfSmsSent) code = ""
+    }
     var token by remember { mutableStateOf("") }
 
     SectionHint("短信登录：输入手机号 → 完成顺丰官方极验滑块 → 自动发送 MIMP 短信验证码。")
     PhoneField(phone, !busy, viewModel::sfUpdatePhone)
     Spacer(Modifier.height(8.dp))
     HyperSecondaryButton(
-        onClick = { viewModel.sfStartCaptcha(phone) },
+        onClick = {
+            code = ""
+            viewModel.sfStartCaptcha(phone)
+        },
         enabled = !busy && phone.length == 11,
         modifier = Modifier.fillMaxWidth(),
     ) { Text(if (state.sfSmsSent) "重新进行安全验证" else "进行安全验证并获取验证码") }
@@ -760,11 +791,7 @@ private fun SfLoginContent(state: ParcelLoginUiState, viewModel: ParcelLoginView
         SmsCodeField(code, !busy) { code = it }
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = {
-                val submitted = code
-                code = ""
-                viewModel.loginSfSms(submitted)
-            },
+            onClick = { viewModel.loginSfSms(code) },
             enabled = !busy && code.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) "验证中…" else "验证并登录") }

@@ -69,6 +69,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import com.japt.pocket.v2.BuildConfig
@@ -84,55 +85,84 @@ internal object ParcelWebPolicy {
     const val SF_CAPTCHA_URL = "https://appassets.androidplatform.net/assets/sf_geetest.html"
 
     private val TAOBAO_MAIN = setOf("taobao.com", "tmall.com")
-    private val TAOBAO_RESOURCE = setOf("taobao.com", "tmall.com", "alicdn.com")
+    private val TAOBAO_EXACT_ALIBABA_HOSTS = setOf("passport.alibaba.com", "login.alibaba.com")
+    private val TAOBAO_RESOURCE = setOf(
+        "taobao.com", "tmall.com", "alicdn.com", "alibaba.com",
+        "aliyuncs.com", "tbcdn.cn", "taobaocdn.com", "mmstat.com", "cainiao.com",
+    )
     private val JD_RESOURCE = setOf("jd.com", "360buyimg.com", "jd.hk")
     private val PDD_MAIN = setOf("yangkeduo.com", "pinduoduo.com")
     private val PDD_RESOURCE = setOf("yangkeduo.com", "pinduoduo.com", "pddpic.com", "t00img.com")
     private val GEETEST = setOf("geetest.com")
 
     fun isAllowedAssetUrl(raw: String): Boolean {
-        val u = Uri.parse(raw)
-        return isHttps(u) && u.host.equals(ASSET_HOST, ignoreCase = true) && u.path == SF_ASSET_PATH
+        val u = parseHttpsUri(raw) ?: return false
+        return u.host.equals(ASSET_HOST, ignoreCase = true) && u.path == SF_ASSET_PATH
     }
 
     fun isAllowedJdCaptchaUrl(raw: String): Boolean {
-        val u = Uri.parse(raw)
-        return isHttps(u) && u.host.equals("wxapplogin.m.jd.com", ignoreCase = true) &&
-            u.path == JD_CAPTCHA_PAGE && u.userInfo == null
+        val u = parseHttpsUri(raw) ?: return false
+        return u.host.equals("wxapplogin.m.jd.com", ignoreCase = true) &&
+            u.path == JD_CAPTCHA_PAGE
     }
 
     fun isAllowedJdNavigation(raw: String): Boolean = isAllowedJdCaptchaUrl(raw)
 
     fun isAllowedJdResource(raw: String): Boolean {
-        val u = Uri.parse(raw)
-        return isHttps(u) && hostMatches(u.host, JD_RESOURCE)
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, JD_RESOURCE)
     }
 
-    fun isAllowedTaobaoRiskUrl(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, TAOBAO_MAIN)
+    fun isAllowedTaobaoRiskUrl(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return isTaobaoMainHost(u.host)
+    }
 
-    fun isAllowedTaobaoNavigation(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, TAOBAO_MAIN)
+    fun isAllowedTaobaoNavigation(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return isTaobaoMainHost(u.host)
+    }
 
-    fun isAllowedTaobaoResource(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, TAOBAO_RESOURCE)
+    private fun isTaobaoMainHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h in TAOBAO_EXACT_ALIBABA_HOSTS || hostMatches(h, TAOBAO_MAIN)
+    }
 
-    fun isAllowedPddNavigation(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, PDD_MAIN)
+    fun isAllowedTaobaoResource(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, TAOBAO_RESOURCE)
+    }
 
-    fun isAllowedPddResource(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, PDD_RESOURCE)
+    fun isAllowedPddNavigation(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, PDD_MAIN)
+    }
+
+    fun isAllowedPddResource(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, PDD_RESOURCE)
+    }
 
     /** 知识题图片同样只允许拼多多官方 HTTPS 资源，独立于 WebView，禁止任意 URL 拉取。 */
-    fun isAllowedPddImageUrl(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, PDD_RESOURCE)
+    fun isAllowedPddImageUrl(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, PDD_RESOURCE)
+    }
 
-    fun isAllowedGeetestResource(raw: String): Boolean = isHttps(Uri.parse(raw)) &&
-        hostMatches(Uri.parse(raw).host, GEETEST)
+    fun isAllowedGeetestResource(raw: String): Boolean {
+        val u = parseHttpsUri(raw) ?: return false
+        return hostMatches(u.host, GEETEST)
+    }
 
-    private fun isHttps(u: Uri): Boolean =
-        u.scheme.equals("https", ignoreCase = true) && u.userInfo == null &&
-            (u.port == -1 || u.port == 443)
+    private fun parseHttpsUri(raw: String): URI? {
+        if (raw.isBlank() || raw.any { it.isISOControl() || it == '\\' }) return null
+        val u = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (!u.isAbsolute || u.isOpaque) return null
+        if (!u.scheme.equals("https", ignoreCase = true)) return null
+        if (u.userInfo != null) return null
+        if (u.port != -1 && u.port != 443) return null
+        return u
+    }
 
     private fun hostMatches(host: String?, roots: Set<String>): Boolean {
         val h = host?.lowercase() ?: return false
@@ -500,9 +530,20 @@ internal fun TaobaoRiskWebDialog(
 
     fun checkCookies() {
         if (safeUrl == null || delivered.get()) return
-        val header = cm.getCookie(safeUrl) ?: return
-        val map = parseCookieHeader(header)
-        if (!map["cookie2"].isNullOrBlank() && !map["unb"].isNullOrBlank()) {
+        val merged = LinkedHashMap<String, String>()
+        listOf(
+            safeUrl,
+            "https://login.m.taobao.com/",
+            "https://m.taobao.com/",
+            "https://www.taobao.com/",
+            "https://h5api.m.taobao.com/",
+        ).distinct().forEach { origin ->
+            parseCookieHeader(cm.getCookie(origin)).forEach { (k, v) ->
+                if (v.isNotBlank()) merged[k] = v
+            }
+        }
+        if (!merged["cookie2"].isNullOrBlank() && !merged["unb"].isNullOrBlank()) {
+            val header = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
             if (delivered.compareAndSet(false, true)) onPassed(header)
         }
     }
@@ -519,11 +560,15 @@ internal fun TaobaoRiskWebDialog(
             delivered.set(true)
             holder.value?.let { w -> w.stopLoading(); w.destroy() }
             holder.value = null
+            runCatching {
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
         }
     }
     FullScreenWebDialog(
-        title = "淘宝身份验证",
-        tip = "请在官方页面完成身份验证；检测到登录态后自动返回，不记录页面内容",
+        title = "淘宝官方登录 / 身份验证",
+        tip = "请在官方页面完成登录或身份验证；检测到登录态后自动返回，不记录页面内容",
         canClose = !busy,
         onDismiss = onDismiss,
     ) {
@@ -543,6 +588,8 @@ internal fun TaobaoRiskWebDialog(
                 cm.flush()
                 WebView(ctx).apply {
                     applyLoginHardening(stripWebViewMarker = true)
+                    // 淘宝/阿里跨子域登录与滑块验证需要第三方 Cookie 握手，仅在隔离验证页临时启用并在关闭时清空。
+                    cm.setAcceptThirdPartyCookies(this, true)
                     webChromeClient = WebChromeClient().denySensitiveRequests()
                     webViewClient = HardenedNavigationClient(
                         allowedNavigation = ParcelWebPolicy::isAllowedTaobaoNavigation,

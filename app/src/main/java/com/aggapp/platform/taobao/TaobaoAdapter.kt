@@ -134,11 +134,12 @@ class TaobaoAdapter @Inject constructor() : PlatformAdapter {
      */
     suspend fun completeRiskCheck(webviewCookieHeader: String): Credential {
         val session = loginSession
-            ?: run {
-                AppLog.e("TB", "riskcheck complete: loginSession already null (context consumed/expired)")
-                throw PlatformError.ParseFailed(Platform.TAOBAO, "登录会话已失效，请重新发送验证码")
-            }
-        val cookies = session.mergeWebviewCookies(webviewCookieHeader)
+        val cookies = if (session != null) {
+            session.mergeWebviewCookies(webviewCookieHeader)
+        } else {
+            // 也支持“官方网页登录”兜底：无前置短信会话时直接接收 WebView 产出的全量 Cookie 并走 mtop 实测验证。
+            TaobaoCookieStore.parse(webviewCookieHeader)
+        }
         if (cookies["cookie2"].isNullOrBlank() || cookies["unb"].isNullOrBlank()) {
             AppLog.e("TB", "riskcheck complete: required cookies missing after merge")
             throw PlatformError.ParseFailed(

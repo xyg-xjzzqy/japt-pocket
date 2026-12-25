@@ -36,6 +36,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -83,6 +84,25 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
     /** MIMP H5 独立登录直连客户端（新主链路，sf.md §2.5/§4.4） */
     private val mimp = SfMimpClient(http)
 
+    /** 滑动续期后的最新 MIMP Cookie 缓存（key = 初始 Credential.token），避免重复使用过期 sessionId。 */
+    private val refreshedMimpCookies = ConcurrentHashMap<String, String>()
+
+    /** 会话 Cookie 续期持久化回调（由外层 SessionRepository 装配，仅静默更新落盘凭据）。 */
+    @Volatile
+    var onCookieRefreshed: ((originalToken: String, latestToken: String) -> Unit)? = null
+
+    private fun effectiveMimpCookie(cred: Credential): String =
+        refreshedMimpCookies[cred.token] ?: cred.token
+
+    private fun recordMimpCookie(originalToken: String, updatedToken: String) {
+        if (updatedToken.isBlank()) return
+        val prev = refreshedMimpCookies[originalToken] ?: originalToken
+        if (updatedToken != prev) {
+            refreshedMimpCookies[originalToken] = updatedToken
+            onCookieRefreshed?.invoke(originalToken, updatedToken)
+        }
+    }
+
     // sf.md §9.3.2 频控：相邻业务请求最小间隔 ≥3s + 随机抖动（单例内全局串行）
     private val throttleMutex = Mutex()
     private var lastCallAt = 0L
@@ -123,7 +143,11 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
         )
         // 静态段一次获取、此后永久本地出码（§4.4）；此处失败不阻断登录
         return try {
-            cred.copy(extra = cred.extra + ("staticSeg" to mintStaticSeg(cookieHeader)))
+            val (seg, updatedCookie) = mintStaticSegWithCookie(cookieHeader)
+            cred.copy(
+                token = updatedCookie.ifBlank { cookieHeader },
+                extra = cred.extra + ("staticSeg" to seg),
+            )
         } catch (_: Exception) {
             cred
         }
@@ -133,12 +157,15 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
      * MIMP 出静态段（契约外公开方法，sf.md §4.4）：Cookie → createIdentityCode，
      * 取 "ACS" 之后 10 位静态段（与用户永久绑定）。Cookie 失效 → NeedRelogin（重新短信登录）。
      */
-    suspend fun mintStaticSeg(cookieHeader: String): String {
-        val code = mimp.createIdentityCode(cookieHeader)
+    suspend fun mintStaticSeg(cookieHeader: String): String =
+        mintStaticSegWithCookie(cookieHeader).first
+
+    private suspend fun mintStaticSegWithCookie(cookieHeader: String): Pair<String, String> {
+        val (code, updatedCookie) = mimp.createIdentityCode(cookieHeader)
         // ACS 为固定分隔标识，其后即 10 位静态段（按分隔符解析，容忍时间段位数变化）
         val seg = code.substringAfter(ACS, "")
         if (seg.length != 10) throw PlatformError.ParseFailed(platform, "身份码结构异常：缺少 10 位静态段")
-        return seg
+        return seg to updatedCookie
     }
 
     /**
@@ -193,12 +220,15 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
     override suspend fun fetchIdentityCode(cred: Credential): IdentityCode {
         // ① 静态段已缓存 → 本地公式生成，不请求（§4.3 伪动态结论）
         cred.extra["staticSeg"]?.let { return localIdentityCode(it) }
-        // ② 新链路：MIMP Cookie → createIdentityCode（§4.4）；Cookie 失效 → NeedRelogin
+        // ② 新链路：MIMP Cookie → createIdentityCode（§4.4）；同步捕获滑动续期 Cookie
         if (cred.extra["mimp"] == "1" && cred.token.isNotBlank()) {
+            throttle()
+            val (code, updatedCookie) = mimp.createIdentityCode(effectiveMimpCookie(cred))
+            recordMimpCookie(cred.token, updatedCookie)
             return IdentityCode(
                 platform = platform,
                 type = CodeType.BARCODE,
-                content = mimp.createIdentityCode(cred.token), // 形如 150610521ACS2853414300（服务端时间最准）
+                content = code, // 形如 150610521ACS2853414300（服务端时间最准）
                 expireAt = System.currentTimeMillis() + REFRESH_PERIOD_MS, // 刷新周期 3 分钟
             )
         }
@@ -251,7 +281,10 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
     override suspend fun fetchExpressList(cred: Credential, page: Int): List<ExpressItem> {
         if (cred.extra["mimp"] == "1" && cred.token.isNotBlank()) {
             if (page > 1) return emptyList() // 校园接口无分页：首页即全量
-            val rows = mimp.queryStudentWaittingWaybill(cred.token).mapNotNull { it as? JsonObject }
+            throttle()
+            val (arr, updatedCookie) = mimp.queryStudentWaittingWaybill(effectiveMimpCookie(cred))
+            recordMimpCookie(cred.token, updatedCookie)
+            val rows = arr.mapNotNull { it as? JsonObject }
             return rows.map(::mapCampusExpress)
         }
         val env = call(cred.token, "POST", PATH_SEARCH_WAYBILL, searchWaybillBody(page))

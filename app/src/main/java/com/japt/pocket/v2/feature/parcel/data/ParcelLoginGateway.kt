@@ -53,6 +53,13 @@ data class ParcelQuizQuestion(
     val questionOrder: Int = 0,
 )
 
+/** 拼多多知识题提交结果（区分多题验证正常进入下一题与答错重做）。 */
+data class ParcelQuizVerifyResult(
+    val code: Int,
+    val message: String = "",
+    val nextQuestion: ParcelQuizQuestion? = null,
+)
+
 /**
  * 快递登录数据的统一出口：把各平台具体适配器的类型/调用收敛在数据层。
  *
@@ -97,6 +104,8 @@ class ParcelLoginGateway @Inject constructor(
 
     val taobaoLoginCookieHeader: String
         get() = taobao().loginCookieHeader
+
+    fun taobaoLoginUrl(): String = taobao().loginUrl()
 
     suspend fun taobaoCompleteRiskCheck(webviewCookieHeader: String): Credential =
         taobao().completeRiskCheck(webviewCookieHeader)
@@ -151,6 +160,30 @@ class ParcelLoginGateway @Inject constructor(
         optionKeys: List<String>,
         questionOrderNumber: Int,
     ): Int = qrClient.challengeVerify(vat, salt, questionId, optionKeys, questionOrderNumber)
+
+    suspend fun pddChallengeVerifyDetailed(
+        vat: String,
+        salt: String,
+        questionId: Int,
+        optionKeys: List<String>,
+        questionOrderNumber: Int,
+    ): ParcelQuizVerifyResult {
+        val r = qrClient.challengeVerifyDetailed(vat, salt, questionId, optionKeys, questionOrderNumber)
+        return ParcelQuizVerifyResult(
+            code = r.code,
+            message = r.message,
+            nextQuestion = r.nextQuestion?.let { q ->
+                ParcelQuizQuestion(
+                    questionId = q.questionId,
+                    desc = q.desc,
+                    style = q.style,
+                    options = q.options,
+                    correctAnswerCnt = q.correctAnswerCnt,
+                    questionOrder = q.questionOrder,
+                )
+            },
+        )
+    }
 
     suspend fun pddUserVerify(vat: String, salt: String, code: String): Boolean =
         qrClient.userVerify(vat, salt, code)

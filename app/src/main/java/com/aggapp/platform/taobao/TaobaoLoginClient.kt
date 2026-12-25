@@ -10,7 +10,7 @@ import java.io.IOException
 internal const val TB_LOGIN_PAGE_PARSE_FAILED_MESSAGE = "登录页解析失败，请稍后重试"
 internal const val TB_SMS_SEND_FAILED_MESSAGE = "发送验证码失败，请稍后重试"
 internal const val TB_SMS_CODE_REQUIRED_MESSAGE = "请先获取短信验证码"
-internal const val TB_SMS_CODE_FORMAT_MESSAGE = "验证码须为 4 位数字"
+internal const val TB_SMS_CODE_FORMAT_MESSAGE = "验证码须为 4–8 位数字"
 internal const val TB_LOGIN_REJECTED_MESSAGE = "登录未成功，请检查验证码后重试"
 internal const val TB_LOGIN_INCOMPLETE_MESSAGE = "登录未完成，请重新登录"
 internal const val TB_ACCOUNT_SELECT_PARSE_FAILED_MESSAGE = "账号选择页解析失败，请重新登录"
@@ -130,7 +130,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
         if (smsToken.isEmpty()) {
             throw PlatformError.ParseFailed(Platform.TAOBAO, TB_SMS_CODE_REQUIRED_MESSAGE)
         }
-        if (!Regex("^\\d{4}$").matches(smsCode)) {
+        if (!Regex("^\\d{4,8}$").matches(smsCode)) {
             throw PlatformError.ParseFailed(Platform.TAOBAO, TB_SMS_CODE_FORMAT_MESSAGE)
         }
         val form = FormBody.Builder()
@@ -141,7 +141,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
             .add("countryCode", "CN")
             .add("smsCode", smsCode)
             .add("smsToken", smsToken)
-            .add("keepLogin", "false")
+            .add("keepLogin", "true")
             .add("contextToken", "")
             .build()
         val body = post(LOGIN_URL, form).body
@@ -149,29 +149,36 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
         // 成功判定双格式兼容（2026-09-29 真机实测出现新版 havana 响应）：
         // - 旧格式 {"loginResult":"success",...}
         // - 新格式 {"hasError":false,"content":{...}}（无 loginResult 字段）
-        // 最终以 cookie2/unb 登录态 Cookie 是否落地为准（下方加固判定）
+        // - 风控挑战有时伴随 hasError:true + iframeRedirectUrl/h5Url/redirectUrl，需优先识别可信风控地址
         val loginResult = Regex("\"loginResult\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
         val hasError = Regex("\"hasError\"\\s*:\\s*(true|false)").find(body)?.groupValues?.get(1)
+        val rawRedirectUrl = extractRedirectUrl(body)
         if (loginResult != "success" && hasError != "false") {
+            if (rawRedirectUrl != null) {
+                val trustedRisk = TaobaoUrlPolicy.requireTrustedLoginUrl(rawRedirectUrl)
+                if (isRiskChallengeUrl(trustedRisk)) {
+                    return SmsLoginOutcome.RiskCheck(trustedRisk)
+                }
+            }
             throw PlatformError.ParseFailed(
                 Platform.TAOBAO,
                 TB_LOGIN_REJECTED_MESSAGE,
             )
         }
         // 异步收尾分支：
-        // - iv 校验：redirectUrl=login_check.htm?havana_iv_token=... → GET 落地完整登录态（2026-09-29）
         // - 多账号：redirectUrl=multiAccountSelect.htm?contextToken=... → 解析候选账号，
-        //   由 UI 弹原生选择弹窗，用户选中后 selectAccount(uniqId) 收尾（2026-10-22）
-        val redirectUrl = Regex("\"redirectUrl\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)?.replace("\\/", "/")
-        if (redirectUrl != null) {
-            val trustedRedirect = TaobaoUrlPolicy.requireTrustedLoginUrl(redirectUrl)
+        //   由 UI 弹原生选择弹窗，用户选中后 selectAccount(uniqId) 收尾
+        // - 风控/验证页：直接命中 iv/verify_modes、aq/sec/punish → 立即转 WebView
+        // - iv 校验：redirectUrl=login_check.htm?havana_iv_token=... → 逐跳跟随落地完整登录态
+        if (rawRedirectUrl != null) {
+            val trustedRedirect = TaobaoUrlPolicy.requireTrustedLoginUrl(rawRedirectUrl)
             if (trustedRedirect.contains("multiAccountSelect.htm")) {
                 parseAccountSelectPage(trustedRedirect)
                 return SmsLoginOutcome.NeedSelectAccount(pendingAccounts)
             }
-            // iv 校验：逐跳跟随收 Set-Cookie；若 200 落地身份验证页（ivModel，
-            // 2026-10-22 真机实测风控触发）→ 返回 RiskCheck 交 WebView 人工过验证，
-            // 放行后登录在 WebView 内完成，由 mergeWebviewCookies 合并收尾
+            if (isRiskChallengeUrl(trustedRedirect)) {
+                return SmsLoginOutcome.RiskCheck(trustedRedirect)
+            }
             var ivCur: String = trustedRedirect
             var ivSteps = 0
             while (ivSteps < 5) {
@@ -182,11 +189,24 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                 val l = r.location
                 if (r.code in 300..399 && !l.isNullOrBlank()) {
                     ivCur = TaobaoUrlPolicy.resolveTrustedLoginUrl(cur, l)
+                    if (isRiskChallengeUrl(ivCur)) {
+                        AppLog.d("TB", "smsLogin: risk check required (302)")
+                        return SmsLoginOutcome.RiskCheck(ivCur)
+                    }
                     continue
                 }
-                if (r.body.contains("window.ivModel") || r.body.contains("list_strategy_tpl")) {
+                if (isRiskChallengePage(cur, r.body)) {
                     AppLog.d("TB", "smsLogin: iv verification page (200)")
                     return SmsLoginOutcome.RiskCheck(cur)
+                }
+                // 200 "Loading..." 落地页若尚未拿到完整登录 Cookie 且含 JS havana_iv_token 跳转，继续跟随
+                if (cookies["cookie2"].isNullOrBlank() || cookies["unb"].isNullOrBlank()) {
+                    val jsIvUrl = Regex("https://passport\\.taobao\\.com/iv/[^\"'\\s]+havana_iv_token=[A-Za-z0-9\\-_]+")
+                        .find(r.body)?.value
+                    if (jsIvUrl != null) {
+                        ivCur = TaobaoUrlPolicy.requireTrustedLoginUrl(jsIvUrl)
+                        continue
+                    }
                 }
                 break
             }
@@ -243,7 +263,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
             throw PlatformError.ParseFailed(Platform.TAOBAO, TB_ACCOUNT_SELECT_PARSE_FAILED_MESSAGE)
         }
         val rawReturnUrl = Regex("\"returnUrl\"\\s*:\\s*\"([^\"]+)\"").find(page)
-            ?.groupValues?.get(1)?.replace("\\/", "/")
+            ?.groupValues?.get(1)?.let(::unescapeJsonUrl)
             ?: throw PlatformError.ParseFailed(Platform.TAOBAO, TB_ACCOUNT_SELECT_PARSE_FAILED_MESSAGE)
         selectReturnUrl = TaobaoUrlPolicy.requireTrustedLoginUrl(rawReturnUrl)
         pendingAccounts = accounts
@@ -336,6 +356,39 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
             TaobaoUrlPolicy.TOO_MANY_REDIRECTS_MESSAGE,
         )
     }
+
+    /** 提取登录/风控跳转地址并解码常见 JSON 转义（\/、\u0026、\u003d、\u003f），避免误触发非法反斜杠拒绝。 */
+    private fun extractRedirectUrl(body: String): String? {
+        val raw = Regex("\"(?:redirectUrl|iframeRedirectUrl|h5Url)\"\\s*:\\s*\"([^\"]+)\"")
+            .find(body)?.groupValues?.get(1) ?: return null
+        return unescapeJsonUrl(raw).takeIf { it.isNotBlank() }
+    }
+
+    private fun unescapeJsonUrl(raw: String): String = raw
+        .replace("\\/", "/")
+        .replace("\\u0026", "&", ignoreCase = true)
+        .replace("\\u003d", "=", ignoreCase = true)
+        .replace("\\u003f", "?", ignoreCase = true)
+        .replace("\\u002f", "/", ignoreCase = true)
+        .replace("\\u003a", ":", ignoreCase = true)
+
+    private fun isRiskChallengeUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("iv/verify_modes") ||
+            lower.contains("aq.taobao.com") ||
+            lower.contains("sec.taobao.com") ||
+            lower.contains("punish") ||
+            lower.contains("validate.htm") ||
+            lower.contains("baxia")
+    }
+
+    private fun isRiskChallengePage(url: String, body: String): Boolean =
+        isRiskChallengeUrl(url) ||
+            body.contains("window.ivModel") ||
+            body.contains("list_strategy_tpl") ||
+            body.contains("/iv/verify_modes") ||
+            body.contains("nc_1_n1z") ||
+            body.contains("baxia-dialog")
 
     /** 登录页公共字段（H5 入口形态，对拍 taobao/js/test_h5_login.js；ua/umidToken 可为空） */
     private fun commonFields(): List<Pair<String, String>> = listOf(

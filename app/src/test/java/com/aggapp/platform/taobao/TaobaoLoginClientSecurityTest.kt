@@ -214,6 +214,18 @@ class TaobaoLoginClientSecurityTest {
         assertNoSecret(error.message.orEmpty(), "UPSTREAM_SECRET_BODY")
     }
 
+    @Test
+    fun sixDigitSmsCodeAndEscapedRiskRedirect_areHandledCleanly() {
+        val backend = Backend()
+        backend.loginJson =
+            """{"hasError":true,"content":{"data":{"iframeRedirectUrl":"https:\/\/passport.taobao.com\/iv\/verify_modes.htm?a=1\u0026b=2"}}}"""
+        val login = runBlocking { backend.readyClient() }
+        val outcome = runBlocking { login.login(PHONE, "123456") }
+        assertTrue(outcome is SmsLoginOutcome.RiskCheck)
+        val risk = outcome as SmsLoginOutcome.RiskCheck
+        assertEquals("https://passport.taobao.com/iv/verify_modes.htm?a=1&b=2", risk.url)
+    }
+
     private fun accountPage(returnUrl: String): String =
         """<script>window.viewData={"mutiAccountDOS":[{"uniqId":"U1","taobaoNick":"nick","imageUrl":"https://img.example/a.png","isMostFrequently":true,"lastActiveTime":"今天"}],"returnUrl":"$returnUrl"};</script>"""
 

@@ -3,6 +3,7 @@ package com.japt.pocket.v2.feature.parcel.data
 import android.content.Context
 import com.aggapp.core.model.Credential
 import com.aggapp.core.model.Platform
+import com.aggapp.core.model.PlatformError
 import com.aggapp.core.model.PlatformLoginState
 import com.aggapp.core.storage.CredentialStore
 import com.aggapp.core.storage.SavedCredential
@@ -13,6 +14,7 @@ import com.aggapp.platform.pdd.PddQrClient
 import com.aggapp.platform.sf.SfAdapter
 import com.aggapp.platform.taobao.TaobaoAdapter
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +39,14 @@ class PlatformRegistry @Inject constructor(
     jd: JdAdapter,
     sf: SfAdapter,
     val qrClient: PddQrClient,
+    sessionRepository: SessionRepository,
 ) {
+    init {
+        sf.onCookieRefreshed = { originalToken, latestToken ->
+            sessionRepository.persistRefreshedToken(Platform.SF, originalToken, latestToken)
+        }
+    }
+
     val adapters: Map<Platform, PlatformAdapter> = linkedMapOf(
         Platform.PDD to pdd,
         Platform.TAOBAO to taobao,
@@ -101,17 +110,28 @@ class SessionRepository @Inject constructor(@ApplicationContext context: Context
                     if (revision != credentialRevision) return@withLock
                     val cred = creds[p] ?: continue
                     val adapter = adapters?.get(p) ?: continue
-                    val alive = runCatching { adapter.checkAlive(cred) }.getOrDefault(false)
+                    // 仅明确返回 false 或抛出 NeedRelogin 视为失效；网络抖动/限频/解析异常绝不误判掉登录。
+                    val alive: Boolean? = try {
+                        adapter.checkAlive(cred)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: PlatformError.NeedRelogin) {
+                        false
+                    } catch (_: Throwable) {
+                        null
+                    }
                     // checkAlive 挂起期间可能已退出或换了另一份凭据；不能让旧请求覆盖新状态。
                     if (revision != credentialRevision) return@withLock
-                    _loginStates.value = _loginStates.value + (
-                        p to PlatformLoginState(
-                            p,
-                            loggedIn = alive,
-                            needRelogin = !alive,
-                            lastCheckAt = System.currentTimeMillis(),
+                    if (alive != null) {
+                        _loginStates.value = _loginStates.value + (
+                            p to PlatformLoginState(
+                                p,
+                                loggedIn = alive,
+                                needRelogin = !alive,
+                                lastCheckAt = System.currentTimeMillis(),
+                            )
                         )
-                    )
+                    }
                     delay(200)
                 }
             }
@@ -129,6 +149,15 @@ class SessionRepository @Inject constructor(@ApplicationContext context: Context
         invalidateLoginState(cred.platform)
         credentialRevision++
         lastVerifyAt = 0L
+    }
+
+    @Synchronized
+    fun persistRefreshedToken(platform: Platform, originalToken: String, latestToken: String) {
+        if (latestToken.isBlank() || originalToken == latestToken) return
+        val current = _credentials.value[platform] ?: return
+        if (current.token != originalToken) return
+        val updated = current.copy(token = latestToken)
+        store.save(SavedCredential(updated.platform.name, updated.token, updated.extra, updated.capturedAt))
     }
 
     @Synchronized

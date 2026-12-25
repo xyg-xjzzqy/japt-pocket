@@ -91,7 +91,9 @@ class ParcelLoginViewModel @Inject constructor(
     }
 
     fun consumeMessage() {
-        if (_state.value.message != null) _state.value = _state.value.copy(message = null)
+        if (_state.value.message != null) {
+            _state.value = _state.value.copy(message = null, messageIsError = false)
+        }
     }
 
     fun logout(platform: Platform) {
@@ -135,27 +137,45 @@ class ParcelLoginViewModel @Inject constructor(
     }
 
     // ---------------------------------------------------------------------
-    // 淘宝：短信协议登录 → 多账号 → 官方 iv 风控
+    // 淘宝：短信协议登录 → 多账号 → 官方 iv 风控 / 官方网页兜底
     // ---------------------------------------------------------------------
+
+    fun tbUpdatePhone(phone: String) {
+        if (_state.value.busy) return
+        val normalized = phone.filter(Char::isDigit).take(11)
+        val current = _state.value
+        if (normalized == current.tbPhoneInput) return
+        if (normalized != smsPhone) smsPhone = ""
+        _state.value = current.copy(
+            tbPhoneInput = normalized,
+            smsSent = false,
+            message = null,
+            messageIsError = false,
+        )
+    }
 
     fun sendTaobaoSms(phone: String) {
         val p = phone.trim()
         if (!p.isPhoneNumber()) {
-            _state.value = _state.value.copy(message = "请输入 11 位手机号")
+            _state.value = _state.value.copy(message = "请输入 11 位手机号", messageIsError = true)
             return
         }
         if (!begin(Platform.TAOBAO)) return
         smsPhone = p
+        _state.value = _state.value.copy(tbPhoneInput = p)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null)
+            _state.value = _state.value.copy(busy = true, message = null, messageIsError = false)
             try {
                 gateway.taobaoSendSms(p)
-                _state.value = _state.value.copy(busy = false, smsSent = true, message = "验证码已发送")
+                _state.value = _state.value.copy(
+                    busy = false, smsSent = true, message = "验证码已发送", messageIsError = false,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, smsSent = false, message = "发送失败：${safeError(e)}",
+                    busy = false, smsSent = false,
+                    message = "发送失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
@@ -164,16 +184,16 @@ class ParcelLoginViewModel @Inject constructor(
     fun loginTaobao(smsCode: String) {
         val code = smsCode.trim()
         if (smsPhone.isEmpty()) {
-            _state.value = _state.value.copy(message = "请先获取验证码")
+            _state.value = _state.value.copy(message = "请先获取验证码", messageIsError = true)
             return
         }
         if (code.isEmpty()) {
-            _state.value = _state.value.copy(message = "请输入短信验证码")
+            _state.value = _state.value.copy(message = "请输入短信验证码", messageIsError = true)
             return
         }
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null)
+            _state.value = _state.value.copy(busy = true, message = null, messageIsError = false)
             try {
                 when (val r = gateway.taobaoSmsLogin(smsPhone, code)) {
                     is ParcelTbSmsResult.Done -> {
@@ -187,7 +207,8 @@ class ParcelLoginViewModel @Inject constructor(
                     }
                     is ParcelTbSmsResult.NeedSelect -> {
                         _state.value = _state.value.copy(
-                            busy = false, smsSent = false, tbAccounts = r.accounts, message = null,
+                            busy = false, smsSent = false, tbAccounts = r.accounts,
+                            message = null, messageIsError = false,
                         )
                     }
                     is ParcelTbSmsResult.RiskCheck -> enterTbRiskCheck(r.url)
@@ -196,10 +217,35 @@ class ParcelLoginViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, message = "登录失败：${safeError(e)}",
+                    busy = false,
+                    message = "登录失败：${safeError(e)}",
+                    messageIsError = true,
                 )
             }
         }
+    }
+
+    /** 协议短信登录受限时，打开淘宝官方 H5 登录页（独立隔离 WebView），验证通过后回传登录态。 */
+    fun openTaobaoWebLogin() {
+        if (_state.value.busy) return
+        val savedPhone = _state.value.tbPhoneInput
+        val url = gateway.taobaoLoginUrl()
+        if (!ParcelWebPolicy.isAllowedTaobaoRiskUrl(url)) {
+            _state.value = _state.value.copy(
+                message = "官方登录页地址校验失败", messageIsError = true,
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            activePlatform = Platform.TAOBAO,
+            tbPhoneInput = savedPhone,
+            busy = false,
+            tbAccounts = emptyList(),
+            tbRiskUrl = url,
+            tbWebviewCookies = emptyList(),
+            message = null,
+            messageIsError = false,
+        )
     }
 
     /** 手机号绑定多个淘宝账号时由用户选定一个，再走 continue.htm 收尾。 */
@@ -230,6 +276,7 @@ class ParcelLoginViewModel @Inject constructor(
                     busy = false, tbAccounts = emptyList(), tbRiskUrl = null,
                     tbWebviewCookies = emptyList(),
                     message = "账号登录失败：${safeError(e)}，可重新发送验证码",
+                    messageIsError = true,
                 )
             }
         }
@@ -239,7 +286,9 @@ class ParcelLoginViewModel @Inject constructor(
         if (!ParcelWebPolicy.isAllowedTaobaoRiskUrl(url)) {
             _state.value = _state.value.copy(
                 busy = false, tbAccounts = emptyList(), tbRiskUrl = null,
-                tbWebviewCookies = emptyList(), message = "验证页地址不受信任，已停止加载",
+                tbWebviewCookies = emptyList(),
+                message = "验证页地址不受信任，已停止加载",
+                messageIsError = true,
             )
             return
         }
@@ -248,7 +297,7 @@ class ParcelLoginViewModel @Inject constructor(
             .map { "https://www.taobao.com/" to "$it; Domain=.taobao.com; Path=/" }
         _state.value = _state.value.copy(
             busy = false, tbAccounts = emptyList(), tbRiskUrl = url, tbWebviewCookies = cookies,
-            message = null,
+            message = null, messageIsError = false,
         )
     }
 
@@ -260,7 +309,7 @@ class ParcelLoginViewModel @Inject constructor(
         if (_state.value.tbRiskUrl.isNullOrEmpty()) return
         _state.value = _state.value.copy(tbRiskUrl = null)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null)
+            _state.value = _state.value.copy(busy = true, message = null, messageIsError = false)
             try {
                 val cred = gateway.taobaoCompleteRiskCheck(webviewCookieHeader)
                 session.upsert(cred)
@@ -276,6 +325,7 @@ class ParcelLoginViewModel @Inject constructor(
                 _state.value = _state.value.copy(
                     busy = false, tbRiskUrl = null, tbWebviewCookies = emptyList(),
                     message = "淘宝登录失败：${safeError(e)}，可重新发送验证码",
+                    messageIsError = true,
                 )
             }
         }
@@ -393,7 +443,8 @@ class ParcelLoginViewModel @Inject constructor(
         if (quiz != null) {
             _state.value = _state.value.copy(
                 pddQrHint = "安全验证：请选择正确答案", pddQuiz = quiz,
-                pddQuizOrder = 1, pddQuizMsg = null, message = null,
+                pddQuizOrder = if (quiz.questionOrder > 0) quiz.questionOrder else 1,
+                pddQuizMsg = null, pddQuizMsgIsError = false, message = null, messageIsError = false,
             )
             return
         }
@@ -419,62 +470,98 @@ class ParcelLoginViewModel @Inject constructor(
         }
     }
 
-    /** type=101：提交所选选项；0=通过收尾，3002=答错并取下一题。options key 来自服务端题目。 */
+    /**
+     * type=101：提交所选选项；0=全部通过收尾，3002=拉取下一题（多题验证第 1 题答对也会返回 3002，
+     * 须结合服务端题号推进与提示词区分“继续下一题”与“答案不正确”，不可把第 1 题答对误报为答错）。
+     */
     fun pddAnswerQuiz(optionKeys: List<String>) {
         val q = _state.value.pddQuiz ?: return
         if (_state.value.busy) return
         val keys = optionKeys.distinct()
         if (keys.isEmpty() || keys.any { it !in q.options }) {
-            _state.value = _state.value.copy(pddQuizMsg = "请选择有效选项")
+            _state.value = _state.value.copy(pddQuizMsg = "请选择有效选项", pddQuizMsgIsError = true)
             return
         }
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, pddQuizMsg = null, message = null)
+            _state.value = _state.value.copy(
+                busy = true, pddQuizMsg = null, pddQuizMsgIsError = false,
+                message = null, messageIsError = false,
+            )
             try {
-                val code = gateway.pddChallengeVerify(
+                val verify = gateway.pddChallengeVerifyDetailed(
                     vat = pddVat,
                     salt = pddSalt,
                     questionId = q.questionId,
                     optionKeys = keys,
                     questionOrderNumber = _state.value.pddQuizOrder,
                 )
-                when (code) {
+                when (verify.code) {
                     0 -> when (val auth = gateway.pddAuthTicket(pddTicket, pddSecretKey, pddVat, 1)) {
                         is ParcelPddAuthResult.Ok -> onPddQrSuccess(auth.credential)
                         is ParcelPddAuthResult.NeedVerify -> {
                             _state.value = _state.value.copy(
                                 busy = false, pddQuiz = null,
                                 message = "验证通过但服务端仍要求验证，请重新扫码",
+                                messageIsError = true,
                             )
                         }
                     }
                     3002 -> {
-                        val next = gateway.pddChallengeCaptcha(pddVat, pddSalt)
+                        val next = verify.nextQuestion ?: gateway.pddChallengeCaptcha(pddVat, pddSalt)
                         _state.value = if (next != null) {
+                            val serverSaidWrong = isPddQuizWrongMessage(verify.message)
+                            val stayedSameStep = q.questionOrder > 0 &&
+                                next.questionOrder > 0 &&
+                                next.questionOrder <= q.questionOrder
+                            val isWrong = serverSaidWrong || stayedSameStep
+                            val nextOrder = if (next.questionOrder > 0) {
+                                next.questionOrder
+                            } else {
+                                _state.value.pddQuizOrder + 1
+                            }
+                            val prompt = when {
+                                isWrong -> verify.message.ifBlank { "答案不正确，请重新作答" }
+                                next.questionOrder > 1 -> "第 ${next.questionOrder - 1} 题已提交，请继续回答第 ${next.questionOrder} 题"
+                                else -> "上一题已提交，请继续完成下一题验证"
+                            }
                             _state.value.copy(
-                                busy = false, pddQuiz = next,
-                                pddQuizOrder = _state.value.pddQuizOrder + 1,
-                                pddQuizMsg = "答案不正确，请再试一次",
+                                busy = false,
+                                pddQuiz = next,
+                                pddQuizOrder = nextOrder,
+                                pddQuizMsg = prompt,
+                                pddQuizMsgIsError = isWrong,
                             )
                         } else {
                             _state.value.copy(
                                 busy = false, pddQuiz = null,
                                 message = "验证异常，请关闭后重新扫码",
+                                messageIsError = true,
                             )
                         }
                     }
                     else -> _state.value = _state.value.copy(
-                        busy = false, pddQuizMsg = "提交失败（code=$code），请重试",
+                        busy = false,
+                        pddQuizMsg = verify.message.ifBlank { "提交失败（code=${verify.code}），请重试" },
+                        pddQuizMsgIsError = true,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, pddQuizMsg = "提交失败：${safeError(e)}",
+                    busy = false,
+                    pddQuizMsg = "提交失败：${safeError(e)}",
+                    pddQuizMsgIsError = true,
                 )
             }
         }
+    }
+
+    private fun isPddQuizWrongMessage(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val lower = raw.lowercase()
+        return listOf("错误", "不正确", "有误", "答错", "失败", "wrong", "incorrect", "invalid")
+            .any { it in lower }
     }
 
     /** 官方二次验证页；参数供页面自身定位，必须 URL 编码，且只存于内存。 */
@@ -603,15 +690,31 @@ class ParcelLoginViewModel @Inject constructor(
     // 京东：prepare → JCAP 滑块 → vt 发码 → 验码；手工 pt_key + pin
     // ---------------------------------------------------------------------
 
+    fun jdUpdatePhone(phone: String) {
+        if (_state.value.busy) return
+        val normalized = phone.filter(Char::isDigit).take(11)
+        val current = _state.value
+        if (normalized == current.jdPhoneInput) return
+        _state.value = current.copy(
+            jdPhoneInput = normalized,
+            jdSmsSent = false,
+            message = null,
+            messageIsError = false,
+        )
+    }
+
     fun jdPrepareSms(phone: String) {
         val p = phone.trim()
         if (!p.isPhoneNumber()) {
-            _state.value = _state.value.copy(message = "请输入 11 位手机号")
+            _state.value = _state.value.copy(message = "请输入 11 位手机号", messageIsError = true)
             return
         }
         if (!begin(Platform.JD)) return
+        _state.value = _state.value.copy(jdPhoneInput = p)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null, jdSmsSent = false)
+            _state.value = _state.value.copy(
+                busy = true, message = null, messageIsError = false, jdSmsSent = false,
+            )
             try {
                 val url = gateway.jdPrepareSms(p)
                 if (!ParcelWebPolicy.isAllowedJdCaptchaUrl(url)) {
@@ -622,7 +725,7 @@ class ParcelLoginViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, message = "准备失败：${safeError(e)}",
+                    busy = false, message = "准备失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
@@ -657,7 +760,8 @@ class ParcelLoginViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, jdCaptchaUrl = null, message = "发送验证码失败：${safeError(e)}",
+                    busy = false, jdCaptchaUrl = null,
+                    message = "发送验证码失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
@@ -671,12 +775,12 @@ class ParcelLoginViewModel @Inject constructor(
     fun jdVerifySms(smsCode: String) {
         val code = smsCode.trim()
         if (code.isEmpty()) {
-            _state.value = _state.value.copy(message = "请输入短信验证码")
+            _state.value = _state.value.copy(message = "请输入短信验证码", messageIsError = true)
             return
         }
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null)
+            _state.value = _state.value.copy(busy = true, message = null, messageIsError = false)
             try {
                 val cred = gateway.jdVerifySms(code)
                 session.upsert(cred)
@@ -689,7 +793,7 @@ class ParcelLoginViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, message = "登录失败：${safeError(e)}",
+                    busy = false, message = "登录失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
@@ -789,7 +893,7 @@ class ParcelLoginViewModel @Inject constructor(
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
                     busy = false, sfGeetestOpen = false, sfSmsSent = false,
-                    message = "发送失败：${safeError(e)}",
+                    message = "发送失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
@@ -803,16 +907,16 @@ class ParcelLoginViewModel @Inject constructor(
     fun loginSfSms(smsCode: String) {
         val code = smsCode.trim()
         if (sfPhone.isEmpty()) {
-            _state.value = _state.value.copy(message = "请先获取验证码")
+            _state.value = _state.value.copy(message = "请先获取验证码", messageIsError = true)
             return
         }
         if (code.isEmpty()) {
-            _state.value = _state.value.copy(message = "请输入短信验证码")
+            _state.value = _state.value.copy(message = "请输入短信验证码", messageIsError = true)
             return
         }
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = null)
+            _state.value = _state.value.copy(busy = true, message = null, messageIsError = false)
             try {
                 val cred = gateway.sfLoginWithSms(sfPhone, code)
                 session.upsert(cred)
@@ -830,7 +934,7 @@ class ParcelLoginViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false, message = "登录失败：${safeError(e)}",
+                    busy = false, message = "登录失败：${safeError(e)}", messageIsError = true,
                 )
             }
         }
