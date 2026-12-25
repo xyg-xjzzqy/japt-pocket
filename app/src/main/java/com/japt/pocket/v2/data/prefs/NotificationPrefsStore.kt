@@ -48,6 +48,10 @@ data class NotificationPrefs(
     val quietEndMinutes: Int = 7 * 60,
     /** 宿舍低电量预警阈值（度，默认 20 度；低于 10 度自动升级为紧急预警）。 */
     val lowElectricityThresholdKwh: Int = 20,
+    /** 后台主动巡检周期（分钟，支持 30 / 60 / 120，默认 60 分钟更省电）。 */
+    val backgroundPollIntervalMinutes: Int = DEFAULT_BG_POLL_INTERVAL_MINUTES,
+    /** 是否仅在 Wi-Fi 下执行后台静默巡检（默认开启，减少移动流量与蜂窝唤醒耗电）。 */
+    val backgroundPollWifiOnly: Boolean = true,
     /** 消息聚合中心被用户置顶的重要条目稳定 ID。 */
     val pinnedItemIds: Set<String> = emptySet(),
 ) {
@@ -59,6 +63,14 @@ data class NotificationPrefs(
         NotificationCategory.CHAT -> chatEnabled
         NotificationCategory.CAMPUS_ALERT -> campusAlertEnabled
         NotificationCategory.PROMO -> promoEnabled
+    }
+
+    companion object {
+        const val DEFAULT_BG_POLL_INTERVAL_MINUTES = 60
+        val SUPPORTED_BG_POLL_INTERVALS = listOf(30, 60, 120)
+
+        fun normalizePollIntervalMinutes(minutes: Int): Int =
+            if (minutes in SUPPORTED_BG_POLL_INTERVALS) minutes else DEFAULT_BG_POLL_INTERVAL_MINUTES
     }
 }
 
@@ -193,6 +205,10 @@ class NotificationPrefsStore @Inject constructor(
                 quietStartMinutes = NotificationQuietPolicy.normalizeMinutes(p[KEY_QUIET_START] ?: 23 * 60),
                 quietEndMinutes = NotificationQuietPolicy.normalizeMinutes(p[KEY_QUIET_END] ?: 7 * 60),
                 lowElectricityThresholdKwh = (p[KEY_LOW_ELEC_THRESHOLD] ?: 20).coerceIn(5, 50),
+                backgroundPollIntervalMinutes = NotificationPrefs.normalizePollIntervalMinutes(
+                    p[KEY_BG_POLL_INTERVAL] ?: NotificationPrefs.DEFAULT_BG_POLL_INTERVAL_MINUTES,
+                ),
+                backgroundPollWifiOnly = p[KEY_BG_POLL_WIFI_ONLY] ?: true,
                 pinnedItemIds = p[KEY_PINNED_IDS] ?: emptySet(),
             )
         }
@@ -221,6 +237,18 @@ class NotificationPrefsStore @Inject constructor(
         NotificationPolicyMirror.sync(context, mapPrefs(updated))
     }
 
+    suspend fun setBackgroundPollConfig(intervalMinutes: Int? = null, wifiOnly: Boolean? = null) {
+        val updated = store.edit { p ->
+            if (intervalMinutes != null) {
+                p[KEY_BG_POLL_INTERVAL] = NotificationPrefs.normalizePollIntervalMinutes(intervalMinutes)
+            }
+            if (wifiOnly != null) {
+                p[KEY_BG_POLL_WIFI_ONLY] = wifiOnly
+            }
+        }
+        NotificationPolicyMirror.sync(context, mapPrefs(updated))
+    }
+
     suspend fun togglePinned(itemId: String) {
         val clean = itemId.trim()
         if (clean.isEmpty()) return
@@ -244,6 +272,8 @@ class NotificationPrefsStore @Inject constructor(
             p[KEY_QUIET_START] = NotificationQuietPolicy.normalizeMinutes(prefs.quietStartMinutes)
             p[KEY_QUIET_END] = NotificationQuietPolicy.normalizeMinutes(prefs.quietEndMinutes)
             p[KEY_LOW_ELEC_THRESHOLD] = prefs.lowElectricityThresholdKwh.coerceIn(5, 50)
+            p[KEY_BG_POLL_INTERVAL] = NotificationPrefs.normalizePollIntervalMinutes(prefs.backgroundPollIntervalMinutes)
+            p[KEY_BG_POLL_WIFI_ONLY] = prefs.backgroundPollWifiOnly
             p[KEY_PINNED_IDS] = prefs.pinnedItemIds.take(80).toSet()
         }
         NotificationPolicyMirror.sync(context, mapPrefs(updated))
@@ -261,6 +291,10 @@ class NotificationPrefsStore @Inject constructor(
         quietStartMinutes = NotificationQuietPolicy.normalizeMinutes(p[KEY_QUIET_START] ?: 23 * 60),
         quietEndMinutes = NotificationQuietPolicy.normalizeMinutes(p[KEY_QUIET_END] ?: 7 * 60),
         lowElectricityThresholdKwh = (p[KEY_LOW_ELEC_THRESHOLD] ?: 20).coerceIn(5, 50),
+        backgroundPollIntervalMinutes = NotificationPrefs.normalizePollIntervalMinutes(
+            p[KEY_BG_POLL_INTERVAL] ?: NotificationPrefs.DEFAULT_BG_POLL_INTERVAL_MINUTES,
+        ),
+        backgroundPollWifiOnly = p[KEY_BG_POLL_WIFI_ONLY] ?: true,
         pinnedItemIds = p[KEY_PINNED_IDS] ?: emptySet(),
     )
 
@@ -286,6 +320,8 @@ class NotificationPrefsStore @Inject constructor(
         val KEY_QUIET_START = intPreferencesKey("quiet_start_minutes")
         val KEY_QUIET_END = intPreferencesKey("quiet_end_minutes")
         val KEY_LOW_ELEC_THRESHOLD = intPreferencesKey("low_electricity_threshold_kwh")
+        val KEY_BG_POLL_INTERVAL = intPreferencesKey("bg_poll_interval_minutes")
+        val KEY_BG_POLL_WIFI_ONLY = booleanPreferencesKey("bg_poll_wifi_only")
         val KEY_PINNED_IDS = stringSetPreferencesKey("pinned_item_ids")
     }
 }

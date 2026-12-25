@@ -4,6 +4,8 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.json.AppJson
 import com.japt.pocket.v2.core.navigation.NotificationRoute
@@ -27,6 +29,7 @@ import com.japt.pocket.v2.data.portal.AffairTab
 import com.japt.pocket.v2.data.portal.PortalAffairRepository
 import com.japt.pocket.v2.data.prefs.NetworkStatusChecker
 import com.japt.pocket.v2.data.prefs.NotificationCategory
+import com.japt.pocket.v2.data.prefs.NotificationPrefs
 import com.japt.pocket.v2.data.prefs.NotificationPrefsStore
 import com.japt.pocket.v2.data.prefs.NotificationQuietPolicy
 import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
@@ -43,7 +46,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 原生 JobScheduler 30 分钟后台巡检调度与差分推送协调器（零 WorkManager 体积负担）。
+ * 原生 JobScheduler 后台定时巡检调度与差分推送协调器（零 WorkManager 体积负担，默认 60 分钟且仅 Wi-Fi）。
  */
 @Singleton
 class AndroidBackgroundPollCoordinator @Inject constructor(
@@ -69,6 +72,8 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         strategy: SyncRefreshStrategy,
         backgroundSyncEnabled: Boolean,
         anyPollEnabled: Boolean,
+        intervalMinutes: Int,
+        wifiOnly: Boolean,
     ) {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
         val shouldSchedule = backgroundSyncEnabled &&
@@ -76,26 +81,43 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
             strategy != SyncRefreshStrategy.MANUAL_ONLY
         if (!shouldSchedule) {
             scheduler.cancel(JOB_ID)
+            synchronized(stateLock) {
+                prefs.edit().remove(KEY_SCHEDULED_CONFIG).apply()
+            }
             return
         }
-        val requiredNetwork = if (strategy == SyncRefreshStrategy.WIFI_ONLY_AUTO) {
-            JobInfo.NETWORK_TYPE_UNMETERED
-        } else {
-            JobInfo.NETWORK_TYPE_ANY
-        }
+        val normalizedMinutes = NotificationPrefs.normalizePollIntervalMinutes(intervalMinutes)
+        val requireUnmetered = wifiOnly || strategy == SyncRefreshStrategy.WIFI_ONLY_AUTO
+        val configKey = "$normalizedMinutes|$requireUnmetered"
         val existing = scheduler.getPendingJob(JOB_ID)
-        if (existing != null && existing.networkType == requiredNetwork) {
+        val lastConfig = synchronized(stateLock) { prefs.getString(KEY_SCHEDULED_CONFIG, null) }
+        if (existing != null && lastConfig == configKey) {
             return
         }
+        val networkRequest = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .apply {
+                if (requireUnmetered) {
+                    addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            }
+            .build()
+        val intervalMs = normalizedMinutes * 60_000L
+        val flexMs = (normalizedMinutes / 3).coerceIn(10, 30) * 60_000L
         val info = JobInfo.Builder(
             JOB_ID,
             ComponentName(context, CampusBackgroundPollService::class.java),
         )
-            .setRequiredNetworkType(requiredNetwork)
-            .setPeriodic(POLL_INTERVAL_MS, POLL_FLEX_MS)
+            .setRequiredNetwork(networkRequest)
+            .setPeriodic(intervalMs, flexMs)
             .setPersisted(true)
             .build()
-        runCatching { scheduler.schedule(info) }
+        val ok = runCatching { scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
+        if (ok) {
+            synchronized(stateLock) {
+                prefs.edit().putString(KEY_SCHEDULED_CONFIG, configKey).apply()
+            }
+        }
     }
 
     override fun inspectStatus(): BackgroundPollInfo {
@@ -154,12 +176,17 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
             ExamReminderScheduler(context).reschedule(examTargets)
         }
 
-        if (!manualTrigger && !networkStatusChecker.shouldAllowAutoRefresh(
-                uiPrefs.syncRefreshStrategy,
-                uiPrefs.backgroundSyncEnabled,
-            )
-        ) {
-            return@withLock recordSummary(0, "按当前同步策略跳过联网巡检")
+        if (!manualTrigger) {
+            if (!networkStatusChecker.shouldAllowAutoRefresh(
+                    uiPrefs.syncRefreshStrategy,
+                    uiPrefs.backgroundSyncEnabled,
+                )
+            ) {
+                return@withLock recordSummary(0, "按当前同步策略跳过联网巡检")
+            }
+            if (notifPrefs.backgroundPollWifiOnly && !networkStatusChecker.isWifiConnected()) {
+                return@withLock recordSummary(0, "仅 Wi-Fi 巡检开启，当前移动网络已跳过")
+            }
         }
 
         val inQuietHours = !manualTrigger && NotificationQuietPolicy.isQuietAt(
@@ -338,12 +365,11 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
 
     companion object {
         const val JOB_ID = 4201
-        private const val POLL_INTERVAL_MS = 30 * 60_000L
-        private const val POLL_FLEX_MS = 10 * 60_000L
         private const val PREFS_NAME = "japt_bg_alert_state"
         private const val KEY_ALERT_STATE = "alert_state_v1"
         private const val KEY_LAST_RUN_AT = "last_run_at_v1"
         private const val KEY_LAST_SUMMARY = "last_summary_v1"
+        private const val KEY_SCHEDULED_CONFIG = "scheduled_config_v1"
         private const val NOTIF_ID_ELECTRICITY = 42_101
         private const val NOTIF_ID_APPROVAL = 42_102
         private const val NOTIF_ID_PARCEL = 42_103

@@ -58,6 +58,9 @@ data class BackupNotificationSettings(
     val quietHoursEnabled: Boolean = false,
     val quietStartMinutes: Int = 23 * 60,
     val quietEndMinutes: Int = 7 * 60,
+    val lowElectricityThresholdKwh: Int = 20,
+    val backgroundPollIntervalMinutes: Int = NotificationPrefs.DEFAULT_BG_POLL_INTERVAL_MINUTES,
+    val backgroundPollWifiOnly: Boolean = true,
     val pinnedItemIds: List<String> = emptyList(),
 )
 
@@ -148,6 +151,9 @@ object AppBackupCodec {
         quietHoursEnabled = prefs.quietHoursEnabled,
         quietStartMinutes = prefs.quietStartMinutes,
         quietEndMinutes = prefs.quietEndMinutes,
+        lowElectricityThresholdKwh = prefs.lowElectricityThresholdKwh,
+        backgroundPollIntervalMinutes = prefs.backgroundPollIntervalMinutes,
+        backgroundPollWifiOnly = prefs.backgroundPollWifiOnly,
         pinnedItemIds = prefs.pinnedItemIds.sorted(),
     )
 
@@ -162,6 +168,9 @@ object AppBackupCodec {
         quietHoursEnabled = src.quietHoursEnabled,
         quietStartMinutes = src.quietStartMinutes,
         quietEndMinutes = src.quietEndMinutes,
+        lowElectricityThresholdKwh = src.lowElectricityThresholdKwh.coerceIn(5, 50),
+        backgroundPollIntervalMinutes = NotificationPrefs.normalizePollIntervalMinutes(src.backgroundPollIntervalMinutes),
+        backgroundPollWifiOnly = src.backgroundPollWifiOnly,
         pinnedItemIds = src.pinnedItemIds.toSet(),
     )
 }

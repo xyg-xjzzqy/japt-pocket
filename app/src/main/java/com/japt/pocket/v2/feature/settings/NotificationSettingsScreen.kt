@@ -118,6 +118,12 @@ class NotificationSettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsStore.setLowElectricityThreshold(kwh) }
     }
 
+    fun setBackgroundPollConfig(intervalMinutes: Int? = null, wifiOnly: Boolean? = null) {
+        viewModelScope.launch {
+            prefsStore.setBackgroundPollConfig(intervalMinutes = intervalMinutes, wifiOnly = wifiOnly)
+        }
+    }
+
     fun triggerPollNow(onDone: (BackgroundPollSummary) -> Unit) {
         if (_pollingNow.value) return
         viewModelScope.launch {
@@ -347,7 +353,7 @@ fun NotificationSettingsScreen(
                 }
             }
 
-            // ── 2.5 后台 30 分钟巡检与低电量预警阈值 ─────────────────────────────
+            // ── 2.5 后台定时巡检与低电量预警阈值 ─────────────────────────────────
             item(key = "notif_bg_poll") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                     SettingsSectionLabel("主动后台巡检与阈值")
@@ -363,7 +369,10 @@ fun NotificationSettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text("30 分钟轻量后台巡检", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "后台定时巡检（每 ${prefs.backgroundPollIntervalMinutes} 分钟）",
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
                                         StatusPill(
                                             text = if (pollInfo.scheduled) "已启用" else "已暂停",
                                             containerColor = if (pollInfo.scheduled) {
@@ -404,6 +413,43 @@ fun NotificationSettingsScreen(
                                 ) {
                                     Text(if (pollingNow) "巡检中…" else "立即巡检", maxLines = 1, softWrap = false)
                                 }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("巡检周期", style = MaterialTheme.typography.titleSmall)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NotificationPrefs.SUPPORTED_BG_POLL_INTERVALS.forEach { minutes ->
+                                        FilterChip(
+                                            selected = prefs.backgroundPollIntervalMinutes == minutes,
+                                            onClick = { viewModel.setBackgroundPollConfig(intervalMinutes = minutes) },
+                                            label = { Text("${minutes} 分钟") },
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("仅 Wi-Fi 静默巡检", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "开启后在移动流量下跳过后台联网，更省电省流量",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.backgroundPollWifiOnly,
+                                    onCheckedChange = { viewModel.setBackgroundPollConfig(wifiOnly = it) },
+                                )
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))

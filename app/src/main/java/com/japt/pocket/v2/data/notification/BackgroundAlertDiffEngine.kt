@@ -242,13 +242,15 @@ data class BackgroundPollSummary(
 )
 
 /**
- * 30 分钟原生 JobScheduler 后台巡检端口，由 widgets 层实现并在 di 层装配。
+ * 原生 JobScheduler 后台定时巡检端口（默认 60 分钟 / 仅 Wi-Fi，可由用户调整），由 widgets 层实现并在 di 层装配。
  */
 interface BackgroundPollPort {
     fun syncSchedule(
         strategy: SyncRefreshStrategy,
         backgroundSyncEnabled: Boolean,
         anyPollEnabled: Boolean,
+        intervalMinutes: Int = 60,
+        wifiOnly: Boolean = true,
     )
 
     suspend fun runPollNow(manualTrigger: Boolean = false): BackgroundPollSummary
@@ -263,6 +265,8 @@ interface BackgroundPollPort {
                 strategy: SyncRefreshStrategy,
                 backgroundSyncEnabled: Boolean,
                 anyPollEnabled: Boolean,
+                intervalMinutes: Int,
+                wifiOnly: Boolean,
             ) = Unit
             override suspend fun runPollNow(manualTrigger: Boolean) = BackgroundPollSummary()
             override fun inspectStatus() = BackgroundPollInfo()

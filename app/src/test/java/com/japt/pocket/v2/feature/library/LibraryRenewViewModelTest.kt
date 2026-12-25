@@ -24,8 +24,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -143,11 +145,15 @@ class LibraryRenewViewModelTest {
         CachedSnapshot(LibLoansSnapshot(loans = loans, casVersion = 1L), updatedAtMillis = updatedAt)
 
     /** 先走完初始的延时刷新，后续每个测试只由显式操作和响应闸门推进。 */
-    private fun TestScope.boot(initialLoans: List<LibLoan>): LibraryViewModel {
+    private suspend fun TestScope.boot(initialLoans: List<LibLoan>): LibraryViewModel {
         cachedLoans.value = snapshot(initialLoans, updatedAt = 1_000L)
         val model = LibraryViewModel(LibraryRepository(lib, cache), auth)
         vm = model
         stateJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { model.state.collect { } }
+        // EncryptedCacheStore.observe 在默认调度器上首次解码，等待 combine 首次发射落地后再断言，消除线程竞态。
+        withTimeout(3_000L) {
+            model.state.first { it.casConnected && it.loans == initialLoans }
+        }
         advanceUntilIdle()
         assertTrue(model.state.value.casConnected)
         assertEquals(1, loanCalls)

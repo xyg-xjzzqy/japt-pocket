@@ -8,6 +8,7 @@ class AccountEpochGuard<E : Any>(
     initialEpoch: E? = null,
     initiallyActive: Boolean = false,
 ) {
+    @ConsistentCopyVisibility
     data class Token<E : Any> internal constructor(
         val generation: Long,
         val epoch: E?,

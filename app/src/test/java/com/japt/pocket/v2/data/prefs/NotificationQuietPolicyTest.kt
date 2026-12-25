@@ -60,8 +60,21 @@ class NotificationQuietPolicyTest {
         assertEquals(AppDestination.MessageCenter, NotificationRoute.resolve(NotificationRoute.MESSAGE_CENTER))
         assertEquals(AppDestination.Parcel, NotificationRoute.resolve(NotificationRoute.PARCEL))
         assertEquals(AppDestination.Electricity, NotificationRoute.resolve(NotificationRoute.ELECTRICITY))
+        assertEquals(AppDestination.CampusCode, NotificationRoute.resolve(NotificationRoute.CAMPUS_CODE))
         assertEquals(AppDestination.NotificationSettings, NotificationRoute.resolve(NotificationRoute.NOTIFICATION_SETTINGS))
         assertNull(NotificationRoute.resolve(""))
         assertNull(NotificationRoute.resolve("unknown_route"))
+    }
+
+    @Test
+    fun `background poll defaults to 60 minutes wifi-only and normalizes unsupported intervals`() {
+        val defaults = NotificationPrefs()
+        assertEquals(60, defaults.backgroundPollIntervalMinutes)
+        assertTrue(defaults.backgroundPollWifiOnly)
+        assertEquals(30, NotificationPrefs.normalizePollIntervalMinutes(30))
+        assertEquals(60, NotificationPrefs.normalizePollIntervalMinutes(60))
+        assertEquals(120, NotificationPrefs.normalizePollIntervalMinutes(120))
+        assertEquals(60, NotificationPrefs.normalizePollIntervalMinutes(15))
+        assertEquals(60, NotificationPrefs.normalizePollIntervalMinutes(-1))
     }
 }

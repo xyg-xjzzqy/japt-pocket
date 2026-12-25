@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import com.japt.pocket.v2.core.designsystem.JaptPocketTheme
 import com.japt.pocket.v2.core.designsystem.DarkMode
 import com.japt.pocket.v2.core.navigation.NotificationRoute
+import com.japt.pocket.v2.data.campuscode.CampusCodeRepository
 import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
 import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
@@ -49,6 +50,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var backgroundPollPort: BackgroundPollPort
 
+    @Inject
+    lateinit var campusCodeRepository: CampusCodeRepository
+
     private val pendingNotificationRoute = MutableStateFlow<String?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -67,6 +71,7 @@ class MainActivity : ComponentActivity() {
         captureDeepLinkRoute(intent)
         CampusNotificationDispatcher.ensureAllChannels(this)
         requestNotificationPermissionOnceAsync()
+        prewarmCampusCodeSessionAsync()
 
         setContent {
             // 必须等 DataStore 首次读出再创建 NavHost：否则 remember 会把默认 HOME 当作初始路由，
@@ -88,6 +93,8 @@ class MainActivity : ComponentActivity() {
                     strategy = prefs.syncRefreshStrategy,
                     backgroundSyncEnabled = prefs.backgroundSyncEnabled,
                     anyPollEnabled = anyPollEnabled,
+                    intervalMinutes = notifPrefs.backgroundPollIntervalMinutes,
+                    wifiOnly = notifPrefs.backgroundPollWifiOnly,
                 )
             }
             val systemDark = isSystemInDarkTheme()
@@ -169,10 +176,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun prewarmCampusCodeSessionAsync() {
+        lifecycleScope.launch {
+            delay(CAMPUS_CODE_PREWARM_DELAY_MS)
+            campusCodeRepository.prewarmSessionIfConnected()
+        }
+    }
+
     private companion object {
         const val KEY_NOTIFICATION_PROMPTED = "notification_permission_requested_v1"
         const val NOTIFICATION_STATE_PREFS = "japt_notification_state"
         const val LEGACY_WIDGET_PREFS = "japt_widget_snapshots"
         const val NOTIFICATION_PROMPT_DELAY_MS = 700L
+        const val CAMPUS_CODE_PREWARM_DELAY_MS = 2_500L
     }
 }

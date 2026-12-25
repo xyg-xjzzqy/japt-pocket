@@ -64,6 +64,9 @@ class AppBackupCodecTest {
                     quietHoursEnabled = true,
                     quietStartMinutes = 22 * 60 + 30,
                     quietEndMinutes = 7 * 60 + 30,
+                    lowElectricityThresholdKwh = 15,
+                    backgroundPollIntervalMinutes = 120,
+                    backgroundPollWifiOnly = false,
                     pinnedItemIds = setOf("exam_c1"),
                 ),
             ),
@@ -83,6 +86,9 @@ class AppBackupCodecTest {
         assertFalse(decoded.uiSettings.parcelModuleEnabled)
         assertEquals(SyncRefreshStrategy.WIFI_ONLY_AUTO.name, decoded.uiSettings.syncRefreshStrategy)
         assertEquals(listOf("exam_c1"), decoded.notificationSettings.pinnedItemIds)
+        assertEquals(15, decoded.notificationSettings.lowElectricityThresholdKwh)
+        assertEquals(120, decoded.notificationSettings.backgroundPollIntervalMinutes)
+        assertFalse(decoded.notificationSettings.backgroundPollWifiOnly)
     }
 
     @Test
