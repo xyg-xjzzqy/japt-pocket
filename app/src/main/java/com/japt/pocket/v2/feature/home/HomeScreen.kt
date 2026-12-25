@@ -364,7 +364,8 @@ fun HomeScreen(
                             (state.overviewStale && !state.requiresCasLogin && (state.overview.hasAnyData || state.overviewFailures.isNotEmpty()))
                         ) {
                             item(key = section.key) {
-                                val lastUpdated = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt)
+                                // 仅使用门户本身最后一次「完整同步」时间戳，避免校园卡刚更新就误报“刚刚更新”。
+                                val lastCompleteAt = state.overviewUpdatedAt
                                 val zfDegraded = state.zfDegradedInfo
                                 val syncCat = state.syncFailureCategory
                                 val category = when {
@@ -373,10 +374,27 @@ fun HomeScreen(
                                     zfDegraded != null -> zfDegraded.category
                                     else -> SyncFailureCategory.UNKNOWN
                                 }
+                                val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+                                val isSevere = category == SyncFailureCategory.SESSION_EXPIRED ||
+                                    (!state.overview.hasAnyData && !state.isOffline)
+                                val bannerContainer = when {
+                                    isSevere -> MaterialTheme.colorScheme.errorContainer
+                                    isDark -> Color(0xFF3A2510)
+                                    else -> Color(0xFFFFF4E5)
+                                }
+                                val bannerContent = when {
+                                    isSevere -> MaterialTheme.colorScheme.onErrorContainer
+                                    isDark -> Color(0xFFFDBA74)
+                                    else -> Color(0xFF9A3412)
+                                }
+                                val canRetryFailedOnly = state.overviewPartial &&
+                                    state.overviewFailures.isNotEmpty() &&
+                                    category != SyncFailureCategory.SESSION_EXPIRED &&
+                                    !state.isOffline
                                 Surface(
                                     shape = RoundedCornerShape(AppRadii.Container),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    color = bannerContainer,
+                                    contentColor = bannerContent,
                                     shadowElevation = AppElevation.Card,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -393,38 +411,45 @@ fun HomeScreen(
                                         ) {
                                             StatusPill(
                                                 text = if (state.isOffline) "离线数据" else category.labelZh,
-                                                containerColor = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.14f),
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                containerColor = bannerContent.copy(alpha = 0.14f),
+                                                contentColor = bannerContent,
                                             )
-                                            if (lastUpdated > 0L) {
-                                                Text(
-                                                    text = "上次更新：${RelativeTime.formatAge(lastUpdated)}",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
-                                                    modifier = Modifier.weight(1f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            } else {
-                                                Spacer(Modifier.weight(1f))
-                                            }
+                                            Text(
+                                                text = if (lastCompleteAt > 0L) {
+                                                    "上次完整更新：${RelativeTime.formatAge(lastCompleteAt)}"
+                                                } else {
+                                                    "尚无完整更新"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = bannerContent.copy(alpha = 0.85f),
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(AppRadii.Fine))
                                                     .clickable {
-                                                        if (category == SyncFailureCategory.SESSION_EXPIRED) {
-                                                            onOpenLogin(AuthKind.CAS)
-                                                        } else {
-                                                            viewModel.refreshOverview()
+                                                        when {
+                                                            category == SyncFailureCategory.SESSION_EXPIRED ->
+                                                                onOpenLogin(AuthKind.CAS)
+                                                            canRetryFailedOnly ->
+                                                                viewModel.retryFailedOverviewSources()
+                                                            else ->
+                                                                viewModel.refreshOverview()
                                                         }
                                                     }
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             ) {
                                                 Text(
-                                                    text = if (category == SyncFailureCategory.SESSION_EXPIRED) "去重登" else "刷新",
+                                                    text = when {
+                                                        category == SyncFailureCategory.SESSION_EXPIRED -> "去重登"
+                                                        canRetryFailedOnly -> "仅重试失败项"
+                                                        else -> "刷新"
+                                                    },
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    color = bannerContent,
                                                 )
                                             }
                                         }
@@ -443,10 +468,10 @@ fun HomeScreen(
                                         )
                                         if (state.overviewFailures.isNotEmpty()) {
                                             Text(
-                                                text = "未更新：${state.overviewFailures.joinToString("、")}",
+                                                text = "未更新模块：${state.overviewFailures.joinToString("、")}",
                                                 fontSize = 11.sp,
                                                 lineHeight = 15.sp,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
+                                                color = bannerContent.copy(alpha = 0.86f),
                                             )
                                         }
                                     }
@@ -807,16 +832,20 @@ internal fun CampusHeroStatusCard(
                     Text(
                         text = primaryLine,
                         style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = contentColor.copy(alpha = 0.82f),
-                        maxLines = 1,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = contentColor.copy(alpha = 0.84f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (secondaryLine.isNotBlank()) {
                         Text(
                             text = secondaryLine,
                             style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = contentColor.copy(alpha = 0.68f),
-                            maxLines = 1,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = contentColor.copy(alpha = 0.72f),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

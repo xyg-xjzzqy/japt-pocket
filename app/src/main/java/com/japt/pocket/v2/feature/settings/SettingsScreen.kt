@@ -103,6 +103,7 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenScheduleSettings: () -> Unit,
+    onOpenAccountCenter: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
     onOpenPrivacySecurity: () -> Unit = {},
     onOpenAbout: () -> Unit,
@@ -462,6 +463,37 @@ fun SettingsScreen(
                     SettingsSectionLabel("提醒与安全")
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenAccountCenter),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MorphIcon(
+                                    AppIcons.AccountCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 22.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("账号中心", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "统一查看统一认证、教务、完美校园、热水、胖乖与快递连接状态",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                MorphIcon(
+                                    AppIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    size = 20.dp,
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

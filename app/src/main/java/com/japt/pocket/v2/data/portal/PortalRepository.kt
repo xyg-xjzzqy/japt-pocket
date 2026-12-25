@@ -179,22 +179,28 @@ class PortalRepository @Inject constructor(
      * 部分失败只在本进程返回“新鲜字段 + 上一份可信旧字段”，报告标记 stale/partial 且保留旧时间戳；
      * 全部失败保留上一份可信旧快照并标记 stale，不把旧数据重新写成“刚刚更新”。
      */
-    suspend fun refreshOverview(): PortalRefreshReport = coroutineScope {
+    suspend fun refreshOverview(onlySources: Set<String>? = null): PortalRefreshReport = coroutineScope {
         val epoch = auth.currentCasAccountEpoch()
         val ticket = synchronized(stateLock) { requestGate.startOverview() }
         val previousRead = readPrevious(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), epoch)
         val cachedPrevious = previousRead.snapshot
+        val targetFilter = onlySources?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.takeIf { it.isNotEmpty() }
+        fun shouldFetch(label: String): Boolean = targetFilter == null || label in targetFilter
 
-        val profileSource = fetch(
-            label = "个人资料",
-            call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
-            parse = PortalOverviewParser::profile,
-        )
+        val profileSource = if (shouldFetch("个人资料")) {
+            fetch(
+                label = "个人资料",
+                call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
+                parse = PortalOverviewParser::profile,
+            )
+        } else {
+            PortalSource.Ready(cachedPrevious?.value?.profile)
+        }
         if (!sameEpoch(epoch)) portalAccountChanged()
         val freshProfile = (profileSource as? PortalSource.Ready)?.value
-        if (freshProfile != null) markProfileVerified(epoch, freshProfile.userId)
+        if (freshProfile != null && shouldFetch("个人资料")) markProfileVerified(epoch, freshProfile.userId)
 
-        val previousTrusted = PortalOverviewPolicy.canReusePrevious(
+        val previousTrusted = targetFilter != null || PortalOverviewPolicy.canReusePrevious(
             sameEpochTrusted = previousRead.sameEpochTrusted,
             hasFreshProfile = freshProfile != null,
             previousProfileUserId = cachedPrevious?.value?.profile?.userId,
@@ -211,68 +217,86 @@ class PortalRepository @Inject constructor(
         val gate = Semaphore(MAX_CONCURRENT_REQUESTS)
 
         val todoTask = async {
-            gate.withPermit {
-                fetch(
-                    label = "待办",
-                    call = { client.get("api/uppexcard/ext/myPending/getData", mapOf("flowOrWork" to "flow")) },
-                    parse = PortalOverviewParser::todo,
-                )
-            }
-        }
-        val scheduleTask = async {
-            gate.withPermit {
-                fetch(
-                    label = "今日日程",
-                    call = {
-                        client.get(
-                            "api/uppschedule/schedule",
-                            mapOf("date" to today, "pageNum" to "1", "pageSize" to "0"),
-                        )
-                    },
-                    parse = PortalOverviewParser::schedule,
-                )
-            }
-        }
-        val weatherTask = async {
-            gate.withPermit {
-                fetch(
-                    label = "天气",
-                    call = {
-                        client.get(
-                            "api/uppexcard/ext/weatherCenter/getData",
-                            mapOf("city" to SchoolConfig.PORTAL_WEATHER_CITY),
-                        )
-                    },
-                    parse = PortalOverviewParser::weather,
-                )
-            }
-        }
-        val academicTask = async {
-            gate.withPermit {
-                val primary = fetch(
-                    label = "教学周",
-                    call = {
-                        client.get(
-                            "api/uppcard/kbsz/queryAWeekSchedule",
-                            mapOf("cardId" to SchoolConfig.PORTAL_TIMETABLE_CARD_ID, "results" to ""),
-                        )
-                    },
-                    parse = PortalOverviewParser::academicCalendar,
-                )
-                if (primary is PortalSource.Ready) {
-                    primary
-                } else {
+            if (!shouldFetch("待办")) {
+                PortalSource.Ready(previous.todo)
+            } else {
+                gate.withPermit {
                     fetch(
-                        label = "教学周",
-                        call = { client.get("api/upp/config/querySemesterInfo", mapOf("1" to "1")) },
-                        parse = PortalOverviewParser::academicCalendar,
-                        retryOnce = false,
+                        label = "待办",
+                        call = { client.get("api/uppexcard/ext/myPending/getData", mapOf("flowOrWork" to "flow")) },
+                        parse = PortalOverviewParser::todo,
                     )
                 }
             }
         }
+        val scheduleTask = async {
+            if (!shouldFetch("今日日程")) {
+                PortalSource.Ready(previous.schedule)
+            } else {
+                gate.withPermit {
+                    fetch(
+                        label = "今日日程",
+                        call = {
+                            client.get(
+                                "api/uppschedule/schedule",
+                                mapOf("date" to today, "pageNum" to "1", "pageSize" to "0"),
+                            )
+                        },
+                        parse = PortalOverviewParser::schedule,
+                    )
+                }
+            }
+        }
+        val weatherTask = async {
+            if (!shouldFetch("天气")) {
+                PortalSource.Ready(previous.weather)
+            } else {
+                gate.withPermit {
+                    fetch(
+                        label = "天气",
+                        call = {
+                            client.get(
+                                "api/uppexcard/ext/weatherCenter/getData",
+                                mapOf("city" to SchoolConfig.PORTAL_WEATHER_CITY),
+                            )
+                        },
+                        parse = PortalOverviewParser::weather,
+                    )
+                }
+            }
+        }
+        val academicTask = async {
+            if (!shouldFetch("教学周")) {
+                PortalSource.Ready(previous.academicCalendar)
+            } else {
+                gate.withPermit {
+                    val primary = fetch(
+                        label = "教学周",
+                        call = {
+                            client.get(
+                                "api/uppcard/kbsz/queryAWeekSchedule",
+                                mapOf("cardId" to SchoolConfig.PORTAL_TIMETABLE_CARD_ID, "results" to ""),
+                            )
+                        },
+                        parse = PortalOverviewParser::academicCalendar,
+                    )
+                    if (primary is PortalSource.Ready) {
+                        primary
+                    } else {
+                        fetch(
+                            label = "教学周",
+                            call = { client.get("api/upp/config/querySemesterInfo", mapOf("1" to "1")) },
+                            parse = PortalOverviewParser::academicCalendar,
+                            retryOnce = false,
+                        )
+                    }
+                }
+            }
+        }
         val borrowedTask = async {
-            if (userId.isBlank()) {
+            if (!shouldFetch("在借图书")) {
+                PortalSource.Ready(previous.borrowedBooks)
+            } else if (userId.isBlank()) {
                 PortalSource.Failed("需先读取用户信息")
             } else {
                 gate.withPermit {
@@ -285,7 +309,9 @@ class PortalRepository @Inject constructor(
             }
         }
         val balanceTask = async {
-            if (userId.isBlank()) {
+            if (!shouldFetch("一卡通")) {
+                PortalSource.Ready(previous.cardBalance)
+            } else if (userId.isBlank()) {
                 PortalSource.Failed("需先读取用户信息")
             } else {
                 gate.withPermit {
@@ -298,33 +324,41 @@ class PortalRepository @Inject constructor(
             }
         }
         val mailTask = async {
-            gate.withPermit {
-                fetch(
-                    label = "未读邮件",
-                    call = { client.get("api/uppexcard/ext/getMailInfo/getData") },
-                    parse = PortalOverviewParser::mail,
-                )
+            if (!shouldFetch("未读邮件")) {
+                PortalSource.Ready(previous.mail)
+            } else {
+                gate.withPermit {
+                    fetch(
+                        label = "未读邮件",
+                        call = { client.get("api/uppexcard/ext/getMailInfo/getData") },
+                        parse = PortalOverviewParser::mail,
+                    )
+                }
             }
         }
         val noticeTasks = NOTICE_COLUMNS.map { col ->
             col to async {
-                gate.withPermit {
-                    fetch(
-                        label = col.label,
-                        call = {
-                            client.get(
-                                "api/uppinfo/infoCenter/querySimpleInfoCenter",
-                                mapOf(
-                                    "pageNum" to "1",
-                                    "pageSize" to "5",
-                                    "columnIds" to col.id,
-                                    "columnType" to "",
-                                    "showNewDate" to "0",
-                                ),
-                            )
-                        },
-                        parse = { PortalOverviewParser.notices(it, col.label) },
-                    )
+                if (!shouldFetch(col.label)) {
+                    PortalSource.Ready(previous.notices.orEmpty().filter { it.column == col.label })
+                } else {
+                    gate.withPermit {
+                        fetch(
+                            label = col.label,
+                            call = {
+                                client.get(
+                                    "api/uppinfo/infoCenter/querySimpleInfoCenter",
+                                    mapOf(
+                                        "pageNum" to "1",
+                                        "pageSize" to "5",
+                                        "columnIds" to col.id,
+                                        "columnType" to "",
+                                        "showNewDate" to "0",
+                                    ),
+                                )
+                            },
+                            parse = { PortalOverviewParser.notices(it, col.label) },
+                        )
+                    }
                 }
             }
         }

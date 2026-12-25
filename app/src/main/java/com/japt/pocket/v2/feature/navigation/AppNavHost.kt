@@ -86,6 +86,7 @@ import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.feature.academic.AcademicScreen
 import com.japt.pocket.v2.feature.auth.CasLoginScreen
 import com.japt.pocket.v2.feature.auth.ZfLoginScreen
+import com.japt.pocket.v2.feature.campuscode.CampusCodeScreen
 import com.japt.pocket.v2.feature.card.CardScreen
 import com.japt.pocket.v2.feature.charging.ChargingScreen
 import com.japt.pocket.v2.feature.chat.ChatScreen
@@ -114,6 +115,7 @@ import com.japt.pocket.v2.feature.room.RoomScreen
 import com.japt.pocket.v2.feature.schedule.ScheduleScreen
 import com.japt.pocket.v2.feature.schedule.ScheduleSettingsScreen
 import com.japt.pocket.v2.feature.settings.AboutScreen
+import com.japt.pocket.v2.feature.settings.AccountCenterScreen
 import com.japt.pocket.v2.feature.settings.NotificationSettingsScreen
 import com.japt.pocket.v2.feature.settings.PrivacySecurityScreen
 import com.japt.pocket.v2.feature.sponsor.SponsorScreen
@@ -506,6 +508,7 @@ fun AppNavHost(
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
                     onOpenScheduleSettings = { navController.navigate(AppDestination.ScheduleSettings) },
+                    onOpenAccountCenter = { navController.navigate(AppDestination.AccountCenter) },
                     onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
                     onOpenPrivacySecurity = { navController.navigate(AppDestination.PrivacySecurity) },
                     onOpenAbout = { navController.navigate(AppDestination.About) },
@@ -514,6 +517,12 @@ fun AppNavHost(
                     onEditHomeLayout = {
                         switchTab(TopLevelTab.HOME, alreadySelected = false, withHaptic = false)
                     },
+                )
+            }
+            secondaryScreen<AppDestination.AccountCenter> {
+                AccountCenterScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenDestination = { dest -> navController.navigate(dest) },
                 )
             }
             secondaryScreen<AppDestination.NotificationSettings> {
@@ -538,6 +547,15 @@ fun AppNavHost(
                 CardScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
+                    onOpenCampusCode = { navController.navigate(AppDestination.CampusCode) },
+                )
+            }
+            secondaryScreen<AppDestination.CampusCode> {
+                CampusCodeScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenCampusCard = {
+                        navController.navigate(AppDestination.CampusCard) { launchSingleTop = true }
+                    },
                 )
             }
             secondaryScreen<AppDestination.Grades> {

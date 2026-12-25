@@ -55,6 +55,7 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.campuscode.CampusCodeRepository
 import com.japt.pocket.v2.data.countdown.CountdownRepository
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -86,6 +87,7 @@ class ToolsViewModel @Inject constructor(
     countdownRepo: CountdownRepository,
     private val uiPrefsStore: UiPrefsStore,
     private val chatGateway: ChatGateway,
+    private val campusCodeRepository: CampusCodeRepository,
 ) : ViewModel() {
     init {
         // 审批、撤销或拉黑都可能在别处发生；每次重建工具页时向服务端同步入口状态。
@@ -96,6 +98,9 @@ class ToolsViewModel @Inject constructor(
                 ?: account.zfAccountHint?.takeIf { it.isNotBlank() }
                 ?: return@launch
             chatGateway.accessStatus(studentId)
+        }
+        viewModelScope.launch {
+            campusCodeRepository.prewarmSessionIfConnected()
         }
     }
 
@@ -181,20 +186,24 @@ fun ToolsScreen(
                 ),
             ),
             ToolSection(
-                title = "生活",
+                title = "校园卡与支付",
+                entries = buildList {
+                    if (state.campusCardModuleEnabled) {
+                        add(ToolEntry("吉职码", AppIcons.QrCode, AppDestination.CampusCode))
+                        add(ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard))
+                        add(ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity))
+                    }
+                    add(ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging))
+                },
+            ),
+            ToolSection(
+                title = "宿舍与校园生活",
                 entries = buildList {
                     if (state.parcelModuleEnabled) {
                         add(ToolEntry("取快递", AppIcons.Parcel, AppDestination.Parcel))
                     }
-                    if (state.campusCardModuleEnabled) {
-                        add(ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity))
-                    }
-                    add(ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging))
                     add(ToolEntry("趣智热水", AppIcons.Shower, AppDestination.QzxyWater))
                     add(ToolEntry("胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife))
-                    if (state.campusCardModuleEnabled) {
-                        add(ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard))
-                    }
                     add(ToolEntry("后勤报修", AppIcons.Build, AppDestination.Logistics(0)))
                     add(ToolEntry("失物二手", AppIcons.Storefront, AppDestination.Logistics(2)))
                     add(ToolEntry("图书馆", AppIcons.MenuBook, AppDestination.Library))

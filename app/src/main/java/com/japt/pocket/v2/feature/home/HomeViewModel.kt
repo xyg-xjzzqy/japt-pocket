@@ -554,9 +554,25 @@ class HomeViewModel @Inject constructor(
      * 用户主动刷新：返回本次真实刷新 Job；未登录任何来源或已有刷新在途时返回 null。
      * 下拉指示器只跟随返回的 Job，不再用 UiState.refreshing 猜测手动刷新的生命周期。
      */
-    fun refreshOverview(): Job? = refreshOverview(silent = false)
+    fun refreshOverview(): Job? = refreshOverview(silent = false, onlyPortalSources = null)
 
-    private fun refreshOverview(silent: Boolean): Job? {
+    /** 仅重试上次部分失败的门户子源（如「团学动态」），避免整页重拉已成功数据。 */
+    fun retryFailedOverviewSources(): Job? {
+        val failed = state.value.overviewFailures
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        return if (failed.isNotEmpty() && state.value.overviewPartial) {
+            refreshOverview(silent = false, onlyPortalSources = failed)
+        } else {
+            refreshOverview(silent = false, onlyPortalSources = null)
+        }
+    }
+
+    private fun refreshOverview(
+        silent: Boolean,
+        onlyPortalSources: Set<String>? = null,
+    ): Job? {
         val casOk = authSession.isConnected(AuthKind.CAS)
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
         val elecConfigured = state.value.electricity?.config?.isConfigured == true
@@ -577,7 +593,8 @@ class HomeViewModel @Inject constructor(
                 }
             }
             try {
-                val wanxiaoJob = if (wanxiaoOk) {
+                val retryPartialOnly = !onlyPortalSources.isNullOrEmpty()
+                val wanxiaoJob = if (wanxiaoOk && !retryPartialOnly) {
                     launch {
                         try {
                             wanxiaoCardRepository.refreshCard()
@@ -590,7 +607,7 @@ class HomeViewModel @Inject constructor(
                 } else {
                     null
                 }
-                val elecJob = if (elecConfigured) {
+                val elecJob = if (elecConfigured && !retryPartialOnly) {
                     launch {
                         try {
                             electricityRepository.refresh()
@@ -604,7 +621,7 @@ class HomeViewModel @Inject constructor(
                     null
                 }
                 if (casOk) {
-                    val report = portalRepository.refreshOverview()
+                    val report = portalRepository.refreshOverview(onlySources = onlyPortalSources)
                     if (!isCurrent()) return@launch
                     wanxiaoJob?.join()
                     elecJob?.join()

@@ -3,7 +3,7 @@ package com.japt.pocket.v2.core.navigation
 import kotlinx.serialization.Serializable
 
 /**
- * Navigation Compose 2.8 类型安全路由定义（100% 纯原生页面，零 WebView / 占位路由）。
+ * Navigation Compose 2.8 类型安全路由定义（校园核心业务 100% 原生页面，无占位路由；第三方快递登录按需使用隔离 WebView 授权宿主）。
  */
 sealed interface AppDestination {
 
@@ -42,6 +42,10 @@ sealed interface AppDestination {
 
     @Serializable
     data object CampusCard : AppDestination
+
+    /** 吉职码：基于新开普虚拟校园卡（ecardh5 HB_2DCode）的纯原生动态校园码。 */
+    @Serializable
+    data object CampusCode : AppDestination
 
     @Serializable
     data object Library : AppDestination
@@ -131,6 +135,10 @@ sealed interface AppDestination {
 
     @Serializable
     data object PrivacySecurity : AppDestination
+
+    /** 统一账号中心：集中展示校园及各生活服务账号的连接状态与快捷入口。 */
+    @Serializable
+    data object AccountCenter : AppDestination
 
     @Serializable
     data object About : AppDestination
