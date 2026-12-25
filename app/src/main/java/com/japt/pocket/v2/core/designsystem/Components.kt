@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +66,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -437,26 +437,35 @@ fun HyperPageHeader(
 /** Miuix 按钮与输入框通用 12dp 圆润圆角。 */
 val CorporateButtonShape = RoundedCornerShape(AppRadii.Control)
 
-/** 生物运动按压：按下 90ms 内即时收紧，松手沿单峰回弹曲线停稳。 */
+/** 物理弹簧按压：按下 90ms 内即时收紧，松手沿物理弹簧自然停稳；液态玻璃下叠加跟手按压柔光。 */
 fun Modifier.hyperSpringPress(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.98f,
+    shape: Shape = RoundedCornerShape(AppRadii.Card),
 ): Modifier = composed {
+    val reduceMotion = rememberReduceMotion()
+    if (reduceMotion) return@composed this
+    val glass = isLiquidGlass
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.settleSpec(),
+        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.fastSpatial(),
         label = "miuix_press_scale",
     )
-    this.graphicsLayer {
+    val scaleModifier = this.graphicsLayer {
         scaleX = scale
-        scaleY = scale
+        scaleY = if (glass && pressed) scale * 0.992f else scale
+    }
+    if (glass) {
+        scaleModifier.liquidPressGlow(interactionSource = interactionSource, shape = shape)
+    } else {
+        scaleModifier
     }
 }
 
 /**
  * Miuix 大圆角卡片（18dp 圆角 + 充足内边距 + 一点轻阴影）。
- * 卡片只用表面色和投影区分层级，不接受描边；需要强调时改底色或抬升阴影。
+ * 简约模式下用不透明表面色和投影区分层级；液态玻璃模式下切换为半透明玻璃面 + 定向高光边 + 跟手按压柔光。
  */
 @Composable
 fun BentoCard(
@@ -468,36 +477,55 @@ fun BentoCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
-    val opaqueContainerColor = containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
-    val colors = CardDefaults.cardColors(
-        containerColor = opaqueContainerColor,
-        contentColor = contentColor,
-    )
-    val cardElevation = CardDefaults.cardElevation(defaultElevation = elevation)
+    val glass = isLiquidGlass
+    val resolvedContainerColor = if (glass) {
+        Color.Transparent
+    } else {
+        containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
+    }
+    val resolvedElevation = if (glass) 0.dp else elevation
+    val contentSurfaceModifier = if (glass) {
+        Modifier
+            .liquidGlassSurface(
+                shape = shape,
+                containerColor = containerColor,
+                spec = LiquidGlassPresets.GlassCard,
+                cornerRadius = AppRadii.Card,
+            )
+            .padding(AppSpacing.CardPadding)
+    } else {
+        Modifier.padding(AppSpacing.CardPadding)
+    }
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
-        Card(
+        // 直接使用 Surface 而非 Material3 Card：Card 在无 interactionSource 时用无 key 的 remember 锁死
+        // defaultElevation，实时从简约模式切换到液态玻璃时会在透明底色下残留 1dp 脏影。
+        Surface(
             onClick = onClick,
-            modifier = modifier.hyperSpringPress(interactionSource),
+            modifier = modifier.hyperSpringPress(interactionSource, shape = shape),
             shape = shape,
-            colors = colors,
-            elevation = cardElevation,
+            color = resolvedContainerColor,
+            contentColor = contentColor,
+            tonalElevation = 0.dp,
+            shadowElevation = resolvedElevation,
             interactionSource = interactionSource,
         ) {
             Column(
-                modifier = Modifier.padding(AppSpacing.CardPadding),
+                modifier = contentSurfaceModifier,
                 content = content,
             )
         }
     } else {
-        Card(
+        Surface(
             modifier = modifier,
             shape = shape,
-            colors = colors,
-            elevation = cardElevation,
+            color = resolvedContainerColor,
+            contentColor = contentColor,
+            tonalElevation = 0.dp,
+            shadowElevation = resolvedElevation,
         ) {
             Column(
-                modifier = Modifier.padding(AppSpacing.CardPadding),
+                modifier = contentSurfaceModifier,
                 content = content,
             )
         }
@@ -508,11 +536,13 @@ fun BentoCard(
 fun ExpressiveSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    trailingText: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = title,
@@ -521,6 +551,15 @@ fun ExpressiveSectionHeader(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         trailing?.invoke()
     }
 }
@@ -560,6 +599,8 @@ fun StatusPill(
                 text = text,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -642,7 +683,10 @@ fun ErrorStateCard(
         Text(message, style = MaterialTheme.typography.bodyMedium)
         if (primaryLabel != null || secondaryLabel != null) {
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (primaryLabel != null && onPrimary != null) {
                     Button(onClick = onPrimary, shape = CorporateButtonShape) { Text(primaryLabel) }
                 }
@@ -685,13 +729,16 @@ fun EmptyStateCard(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                if (message.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 if (actionLabel != null && onAction != null) {
                     Spacer(Modifier.height(14.dp))
                     Button(onClick = onAction, shape = CorporateButtonShape) { Text(actionLabel) }

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.auth
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
@@ -189,6 +191,7 @@ fun ZfLoginScreen(
         (!needsCaptcha || captchaCode.isNotBlank())
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("登录教务系统") },

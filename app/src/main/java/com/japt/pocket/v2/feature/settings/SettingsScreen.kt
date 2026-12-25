@@ -3,6 +3,14 @@ package com.japt.pocket.v2.feature.settings
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,11 +27,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,16 +65,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
@@ -73,15 +80,19 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.core.designsystem.ThemePreset
+import com.japt.pocket.v2.core.designsystem.VisualStyle
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import com.japt.pocket.v2.data.update.ApkDownloadState
 import com.japt.pocket.v2.data.update.ApkInstallLaunchResult
 import com.japt.pocket.v2.data.update.AppUpdateProtocol
 import com.japt.pocket.v2.data.update.CloudDriveLaunchResult
 import com.japt.pocket.v2.data.update.GithubReleaseInfo
 import com.japt.pocket.v2.data.update.UpdateSourceConfig
+import com.japt.pocket.v2.domain.chat.ChatAccessStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,6 +103,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenScheduleSettings: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenChatProfile: () -> Unit,
     onEditHomeLayout: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -104,6 +117,7 @@ fun SettingsScreen(
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val reduceMotion = rememberReduceMotion()
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
 
@@ -114,10 +128,11 @@ fun SettingsScreen(
     LaunchedEffect(viewModel) {
         viewModel.chatEvents.collect { event ->
             when (event) {
-                ChatSettingsEvent.Enabled -> {
-                    showMessage("聊天已开启，可在工具页进入")
+                ChatSettingsEvent.Entered -> {
+                    showMessage("已进入聊天室")
+                    onOpenChat()
                 }
-                ChatSettingsEvent.Disabled -> showMessage("聊天已关闭")
+                ChatSettingsEvent.SignedOut -> showMessage("已清除本机聊天会话")
             }
         }
     }
@@ -151,7 +166,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -162,545 +177,491 @@ fun SettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = appScaffoldContainerColor(),
                 ),
             )
         },
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = AppSpacing.ScreenHorizontal,
-                    end = AppSpacing.ScreenHorizontal,
-                    top = AppSpacing.PageTop,
-                    bottom = AppSpacing.PageBottom,
-                ),
+                .padding(padding),
+            contentPadding = PaddingValues(
+                start = AppSpacing.ScreenHorizontal,
+                end = AppSpacing.ScreenHorizontal,
+                top = AppSpacing.PageTop,
+                bottom = AppSpacing.PageBottom + 16.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             // ── 1. 外观与启动习惯 ────────────────────────────────────────────────
-            SettingsSectionLabel("外观")
-
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Text("启动页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    StartTabPref.entries.forEach { tab ->
-                        FilterChip(
-                            selected = prefs.startTab == tab,
-                            onClick = { viewModel.setStartTab(tab) },
-                            label = { Text(tab.labelZh) },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MorphIcon(
-                        icon = when (prefs.darkMode) {
-                            DarkMode.LIGHT, DarkMode.DARK -> AppIcons.ColorLens
-                            DarkMode.SYSTEM -> AppIcons.Smartphone
-                        },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 18.dp,
-                        active = true,
-                    )
-                    Text("外观模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DarkMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = prefs.darkMode == mode,
-                            onClick = { viewModel.setDarkMode(mode) },
-                            label = { Text(mode.labelZh) },
-                        )
-                    }
-                }
-            }
-
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "主题与导航",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "导航栏样式",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(2.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NavBarStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = prefs.navBarStyle == style,
-                            onClick = { viewModel.setNavBarStyle(style) },
-                            label = { Text(style.labelZh) },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "自定义强调色",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (prefs.accentEnabled) {
-                                "仅替换强调色，保留原有背景、卡片与语义色"
-                            } else {
-                                "关闭时保持原有 Miuix 配色"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = prefs.accentEnabled,
-                        onCheckedChange = { viewModel.setAccentEnabled(it) },
-                    )
-                }
-
-                if (prefs.accentEnabled) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "预设颜色",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ThemePreset.entries.forEach { preset ->
-                            val seedArgb = preset.seedArgb
-                            val swatch = if (seedArgb != null) {
-                                Color(seedArgb)
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                            FilterChip(
-                                selected = prefs.themePreset == preset,
-                                onClick = { viewModel.setThemePreset(preset) },
-                                label = { Text(preset.labelZh) },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(swatch),
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "色彩风格",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SchemeVariant.entries.forEach { variant ->
-                            FilterChip(
-                                selected = prefs.schemeVariant == variant,
-                                onClick = { viewModel.setSchemeVariant(variant) },
-                                label = { Text(variant.labelZh) },
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = "首页布局",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "自由调整首页卡片的顺序，也可以把暂时不用的卡片收起来，修改会自动保存",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                FilledTonalButton(
-                    onClick = {
-                        viewModel.startHomeLayoutEditing()
-                        onEditHomeLayout()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    MorphIcon(
-                        icon = AppIcons.Edit,
-                        contentDescription = null,
-                        size = 17.dp,
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text("编辑首页布局", fontWeight = FontWeight.SemiBold)
-                }
-
-            }
-
-            // ── 2. 课表与作息 ───────────────────────────────────────────────────
-            SettingsSectionLabel("课表与作息")
-
-            Surface(
-                onClick = onOpenScheduleSettings,
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MorphIcon(
-                        AppIcons.CalendarMonthFilled,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 22.dp,
-                        active = false,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("课表与作息设置", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "开学日期、总周数、课表外观、背景图与节次时间",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    MorphIcon(
-                        AppIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 20.dp,
-                    )
-                }
-            }
-
-            // ── 3. 账号与缓存 ───────────────────────────────────────────────────
-            SettingsSectionLabel("账号与缓存")
-
-            Surface(
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MorphIcon(
-                            AppIcons.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 20.dp,
-                            active = account.autoReloginEnabled,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("自动保持登录", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                if (account.autoReloginEnabled) {
-                                    if (account.hasSavedCredentials) {
-                                        "登录过期时自动重新登录"
-                                    } else {
-                                        "下次登录后生效"
-                                    }
-                                } else {
-                                    "已关闭，过期后需手动登录"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = account.autoReloginEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.setAutoReloginEnabled(enabled)
-                                showMessage(
-                                    if (enabled) "已开启自动保持登录" else "已关闭并清除保存的密码",
+            item(key = "sec_appearance") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("外观")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Text("启动页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StartTabPref.entries.forEach { tab ->
+                                FilterChip(
+                                    selected = prefs.startTab == tab,
+                                    onClick = { viewModel.setStartTab(tab) },
+                                    label = { Text(tab.labelZh) },
                                 )
-                            },
-                        )
-                    }
+                            }
+                        }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(12.dp))
 
-                    Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             MorphIcon(
-                                AppIcons.Lock,
+                                icon = when (prefs.darkMode) {
+                                    DarkMode.LIGHT, DarkMode.DARK -> AppIcons.ColorLens
+                                    DarkMode.SYSTEM -> AppIcons.Smartphone
+                                },
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 size = 18.dp,
+                                active = true,
                             )
-                            Text("本地缓存", style = MaterialTheme.typography.titleSmall)
-                            Spacer(Modifier.weight(1f))
-                            StatusPill(
-                                text = "$cacheCount 项",
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text("外观模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "课表、成绩和校园卡等数据仅保存在本机。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        HyperSecondaryButton(
-                            onClick = {
-                                viewModel.clearAllCache()
-                                showMessage("已清除缓存")
-                            },
-                            enabled = cacheCount > 0,
-                            shape = CorporateButtonShape,
+                        Spacer(Modifier.height(8.dp))
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            MorphIcon(AppIcons.DeleteSweep, contentDescription = null, size = 18.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("清除缓存")
-                        }
-                    }
-                }
-            }
-
-            // ── 3. 校园聊天（需密码开启，关闭后工具入口立即隐藏） ─────────────────
-            SettingsSectionLabel("校园聊天")
-
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MorphIcon(
-                        AppIcons.Forum,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 20.dp,
-                        active = prefs.chatEnabled,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("聊天", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (prefs.chatEnabled) {
-                                "已开启 · ${chatState.nickname.ifBlank { "吉职同学" }}"
-                            } else {
-                                "开启后仅在工具页显示入口"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    if (chatState.busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Switch(
-                            checked = prefs.chatEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled) {
-                                    viewModel.openChatDialog()
-                                } else {
-                                    viewModel.disableChat()
-                                }
-                            },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "与同学在同一个校园频道里聊天。关闭后立即隐藏工具入口并清除本机会话。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // ── 4. 软件更新（内置双通道：直接选 GitHub 更新或网盘更新） ────────────
-            SettingsSectionLabel("软件更新")
-
-            SoftwareUpdateCard(
-                config = updateConfig,
-                state = updateState,
-                onCheckGithub = { viewModel.checkGithubUpdate() },
-                onDownloadApk = { release -> viewModel.startApkDownload(release) },
-                onCancelDownload = { viewModel.cancelApkDownload() },
-                onInstallApk = { filePath -> triggerInstall(filePath) },
-                onOpenUrl = { url ->
-                    if (!viewModel.openExternalUrl(context, url)) {
-                        showMessage("无法打开浏览器，请检查系统默认浏览器设置")
-                    }
-                },
-                onOpenCloudDrive = {
-                    when (val res = viewModel.openCloudDrive(context)) {
-                        is CloudDriveLaunchResult.Opened -> {
-                            val msg = if (res.copiedCode != null) {
-                                "已复制密码 ${res.copiedCode}，正在打开${updateConfig.cloudDriveName}…"
-                            } else {
-                                "正在打开${updateConfig.cloudDriveName}…"
+                            DarkMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = prefs.darkMode == mode,
+                                    onClick = { viewModel.setDarkMode(mode) },
+                                    label = { Text(mode.labelZh) },
+                                )
                             }
-                            showMessage(msg)
                         }
-                        CloudDriveLaunchResult.NotConfigured -> showMessage("网盘更新链接暂未配置")
-                        is CloudDriveLaunchResult.Failed -> showMessage(res.message)
                     }
-                },
-            )
-
-            // ── 5. 诊断与反馈 ────────────────────────────────────────────────────
-            SettingsSectionLabel("诊断与反馈")
-
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MorphIcon(
-                        AppIcons.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 22.dp,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("导出日志", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "包含最近的应用启动和网络请求状态，便于排查问题",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "为保护隐私，不包含账号、密码、Cookie、验证码、请求参数或响应正文。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                HyperSecondaryButton(
-                    onClick = {
-                        logExportLauncher.launch(viewModel.createLogExport().fileName)
-                    },
-                    shape = CorporateButtonShape,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    MorphIcon(AppIcons.Description, contentDescription = null, size = 18.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("导出日志文件")
                 }
             }
 
-            // ── 6. 最底部：关于吉通 ──────────────────────────────────────────
-            SettingsSectionLabel("关于")
-
-            Surface(
-                onClick = onOpenAbout,
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MorphIcon(
-                        AppIcons.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 22.dp,
+            item(key = "sec_theme_nav") {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "主题与导航",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("关于吉通", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "界面风格",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        VisualStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = prefs.visualStyle == style,
+                                onClick = { viewModel.setVisualStyle(style) },
+                                label = { Text(style.labelZh) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+
+                    Text(
+                        text = "导航栏样式",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NavBarStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = prefs.navBarStyle == style,
+                                onClick = { viewModel.setNavBarStyle(style) },
+                                label = { Text(style.labelZh) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Text(
-                            "v${BuildConfig.VERSION_NAME} · 技术栈与开源项目",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "自定义强调色",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = prefs.accentEnabled,
+                            onCheckedChange = { viewModel.setAccentEnabled(it) },
                         )
                     }
-                    MorphIcon(
-                        AppIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 20.dp,
+
+                    AnimatedVisibility(
+                        visible = prefs.accentEnabled,
+                        enter = expandVertically(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(),
+                        ) + fadeIn(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.navFadeInSpec(),
+                        ),
+                        exit = shrinkVertically(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(180),
+                        ) + fadeOut(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.navFadeOutSpec(),
+                        ),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "预设颜色",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ThemePreset.entries.forEach { preset ->
+                                    val seedArgb = preset.seedArgb
+                                    val swatch = if (seedArgb != null) {
+                                        Color(seedArgb)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                    FilterChip(
+                                        selected = prefs.themePreset == preset,
+                                        onClick = { viewModel.setThemePreset(preset) },
+                                        label = { Text(preset.labelZh) },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(swatch),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "色彩风格",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SchemeVariant.entries.forEach { variant ->
+                                    FilterChip(
+                                        selected = prefs.schemeVariant == variant,
+                                        onClick = { viewModel.setSchemeVariant(variant) },
+                                        label = { Text(variant.labelZh) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(12.dp))
+
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.startHomeLayoutEditing()
+                            onEditHomeLayout()
+                        },
+                        shape = CorporateButtonShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MorphIcon(
+                            icon = AppIcons.Edit,
+                            contentDescription = null,
+                            size = 17.dp,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text("编辑首页布局", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // ── 2. 课表与作息 ───────────────────────────────────────────────────
+            item(key = "sec_schedule") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("课表与作息")
+                    BentoCard(
+                        onClick = onOpenScheduleSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            MorphIcon(
+                                AppIcons.CalendarMonthFilled,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 22.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("课表与作息设置", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "开学日期、外观与作息时间",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            MorphIcon(
+                                AppIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                size = 20.dp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── 3. 账号与缓存 ───────────────────────────────────────────────────
+            item(key = "sec_account_cache") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("账号与缓存")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MorphIcon(
+                                    AppIcons.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 20.dp,
+                                    active = account.autoReloginEnabled,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("自动保持登录", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (account.autoReloginEnabled) {
+                                            if (account.hasSavedCredentials) "过期时自动重登" else "下次登录后生效"
+                                        } else {
+                                            "已关闭"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = account.autoReloginEnabled,
+                                    onCheckedChange = { enabled ->
+                                        viewModel.setAutoReloginEnabled(enabled)
+                                        showMessage(
+                                            if (enabled) "已开启自动保持登录" else "已关闭并清除保存的密码",
+                                        )
+                                    },
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MorphIcon(
+                                    AppIcons.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 20.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("本地缓存", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (cacheCount > 0) "已保存 $cacheCount 项离线快照" else "暂无缓存数据",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                HyperSecondaryButton(
+                                    onClick = {
+                                        viewModel.clearAllCache()
+                                        showMessage("已清除缓存")
+                                    },
+                                    enabled = cacheCount > 0,
+                                    shape = CorporateButtonShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    MorphIcon(AppIcons.DeleteSweep, contentDescription = null, size = 16.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("清除", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 4. 聊天室 ──────────────────────────────────────────────────────
+            item(key = "sec_chat") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("聊天室")
+                    ChatAccessCard(
+                        state = chatState,
+                        onApply = viewModel::applyChat,
+                        onRefresh = viewModel::refreshChatStatus,
+                        onEnter = viewModel::enterChat,
+                        onLeave = viewModel::leaveChat,
+                        onDeleteAccount = viewModel::deleteChatAccount,
+                        onOpenChat = onOpenChat,
+                        onOpenProfile = onOpenChatProfile,
                     )
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            // ── 5. 软件更新 ────────────────────────────────────────────────────
+            item(key = "sec_update") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("软件更新")
+                    SoftwareUpdateCard(
+                        config = updateConfig,
+                        state = updateState,
+                        onCheckGithub = { viewModel.checkGithubUpdate() },
+                        onDownloadApk = { release -> viewModel.startApkDownload(release) },
+                        onCancelDownload = { viewModel.cancelApkDownload() },
+                        onInstallApk = { filePath -> triggerInstall(filePath) },
+                        onOpenUrl = { url ->
+                            if (!viewModel.openExternalUrl(context, url)) {
+                                showMessage("无法打开浏览器，请检查系统默认浏览器设置")
+                            }
+                        },
+                        onOpenCloudDrive = {
+                            when (val res = viewModel.openCloudDrive(context)) {
+                                is CloudDriveLaunchResult.Opened -> {
+                                    val msg = if (res.copiedCode != null) {
+                                        "已复制提取码 ${res.copiedCode}，正在打开${updateConfig.cloudDriveName}…"
+                                    } else {
+                                        "正在打开${updateConfig.cloudDriveName}…"
+                                    }
+                                    showMessage(msg)
+                                }
+                                CloudDriveLaunchResult.NotConfigured -> showMessage("网盘更新链接暂未配置")
+                                is CloudDriveLaunchResult.Failed -> showMessage(res.message)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // ── 6. 诊断与反馈 ────────────────────────────────────────────────────
+            item(key = "sec_diagnostics") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("诊断")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            MorphIcon(
+                                AppIcons.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 22.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("导出运行日志", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "不含账密与敏感数据",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HyperSecondaryButton(
+                                onClick = {
+                                    logExportLauncher.launch(viewModel.createLogExport().fileName)
+                                },
+                                shape = CorporateButtonShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text("导出", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 7. 最底部：关于吉通 ──────────────────────────────────────────────
+            item(key = "sec_about") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("关于")
+                    BentoCard(
+                        onClick = onOpenAbout,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            MorphIcon(
+                                AppIcons.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 22.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("关于吉通", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            MorphIcon(
+                                AppIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                size = 20.dp,
+                            )
+                        }
+                    }
+                }
+            }
         }
-    }
-
-    if (chatState.showDialog) {
-        ChatEnableDialog(
-            busy = chatState.busy,
-            error = chatState.error,
-            initialNickname = chatState.nickname,
-            onClearError = viewModel::clearChatError,
-            onDismiss = viewModel::dismissChatDialog,
-            onConfirm = { password, nickname -> viewModel.enableChat(password, nickname) },
-        )
     }
 
     if (showInstallPermissionDialog) {
@@ -791,194 +752,226 @@ private fun SoftwareUpdateCard(
             }
         }
 
+        val reduceMotion = rememberReduceMotion()
         val code = config.cloudDriveCode.trim()
         if (code.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "${config.cloudDriveName}密码：$code（点击网盘更新时自动复制）",
+                text = "${config.cloudDriveName}提取码：$code",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        state.checkError?.let { errorMsg ->
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shadowElevation = AppElevation.Card,
-                shape = RoundedCornerShape(AppRadii.Nested),
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    MorphIcon(AppIcons.ErrorOutline, contentDescription = null, size = 18.dp)
-                    Text(errorMsg, style = MaterialTheme.typography.bodySmall)
+        AnimatedVisibility(
+            visible = state.checkError != null,
+            enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+            exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+        ) {
+            state.checkError?.let { errorMsg ->
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shadowElevation = AppElevation.Card,
+                        shape = RoundedCornerShape(AppRadii.Nested),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            MorphIcon(AppIcons.ErrorOutline, contentDescription = null, size = 18.dp)
+                            Text(errorMsg, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
         }
 
-        state.checkResult?.let { result ->
-            Spacer(Modifier.height(12.dp))
-            val release = result.release
-            Surface(
-                shadowElevation = AppElevation.Card,
-                shape = RoundedCornerShape(AppRadii.Container),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
+        AnimatedVisibility(
+            visible = state.checkResult != null,
+            enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+            exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+        ) {
+            state.checkResult?.let { result ->
+                Column {
+                    Spacer(Modifier.height(12.dp))
+                    val release = result.release
+                    Surface(
+                        shadowElevation = AppElevation.Card,
+                        shape = RoundedCornerShape(AppRadii.Container),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StatusPill(
-                            text = if (result.hasNewVersion) "发现新版本 v${release.versionName}" else "已是最新版本",
-                            containerColor = if (result.hasNewVersion) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            contentColor = if (result.hasNewVersion) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            },
-                        )
-                        Spacer(Modifier.weight(1f))
-                        val metaText = listOfNotNull(
-                            release.publishedDate.takeIf { it.isNotBlank() },
-                            release.apkSizeBytes.takeIf { it > 0L }?.let { AppUpdateProtocol.formatByteSize(it) },
-                        ).joinToString(" · ")
-                        if (metaText.isNotBlank()) {
-                            Text(
-                                text = metaText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    if (release.body.isNotBlank()) {
-                        Text(
-                            text = release.body,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 8,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    when (val dl = state.downloadState) {
-                        ApkDownloadState.Idle -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (release.hasApkAsset) {
-                                    Button(
-                                        onClick = { onDownloadApk(release) },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text(
-                                            text = if (result.hasNewVersion) "下载更新" else "重新下载",
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                                if (release.htmlUrl.isNotBlank()) {
-                                    HyperSecondaryButton(
-                                        onClick = { onOpenUrl(release.htmlUrl) },
-                                        modifier = if (release.hasApkAsset) Modifier else Modifier.fillMaxWidth(),
-                                    ) {
-                                        MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 16.dp)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("浏览器", maxLines = 1, softWrap = false)
-                                    }
-                                }
-                            }
-                        }
-
-                        is ApkDownloadState.Downloading -> {
-                            val pct = dl.progress
-                            if (pct != null) {
-                                LinearProgressIndicator(
-                                    progress = { pct },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                val doneText = AppUpdateProtocol.formatByteSize(dl.downloadedBytes)
-                                val totalText = if (dl.totalBytes > 0L) {
-                                    " / ${AppUpdateProtocol.formatByteSize(dl.totalBytes)}"
-                                } else {
-                                    ""
-                                }
-                                val pctText = pct?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
-                                Text(
-                                    text = "正在下载 $doneText$totalText$pctText",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
+                                StatusPill(
+                                    text = if (result.hasNewVersion) "发现新版本 v${release.versionName}" else "已是最新版本",
+                                    containerColor = if (result.hasNewVersion) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    contentColor = if (result.hasNewVersion) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
                                 )
-                                TextButton(onClick = onCancelDownload) {
-                                    Text("取消")
+                                Spacer(Modifier.weight(1f))
+                                val metaText = listOfNotNull(
+                                    release.publishedDate.takeIf { it.isNotBlank() },
+                                    release.apkSizeBytes.takeIf { it > 0L }?.let { AppUpdateProtocol.formatByteSize(it) },
+                                ).joinToString(" · ")
+                                if (metaText.isNotBlank()) {
+                                    Text(
+                                        text = metaText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
-                        }
 
-                        is ApkDownloadState.Ready -> {
-                            Text(
-                                text = "安装包已就绪（${AppUpdateProtocol.formatByteSize(dl.sizeBytes)}）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = { onInstallApk(dl.filePath) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("立即安装", maxLines = 1, softWrap = false)
-                                }
-                                HyperSecondaryButton(onClick = { onDownloadApk(release) }) {
-                                    Text("重新下载", maxLines = 1, softWrap = false)
-                                }
+                            if (release.body.isNotBlank()) {
+                                Text(
+                                    text = release.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 8,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                        }
 
-                        is ApkDownloadState.Failed -> {
-                            Text(
-                                text = dl.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = { onDownloadApk(release) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("重试下载", maxLines = 1, softWrap = false)
-                                }
-                                HyperSecondaryButton(onClick = onOpenCloudDrive) {
-                                    Text("改用网盘", maxLines = 1, softWrap = false)
+                            AnimatedContent(
+                                targetState = state.downloadState,
+                                transitionSpec = {
+                                    fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()) togetherWith
+                                        fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec())
+                                },
+                                label = "apk_download_state",
+                            ) { dl ->
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    when (dl) {
+                                        ApkDownloadState.Idle -> {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                if (release.hasApkAsset) {
+                                                    Button(
+                                                        onClick = { onDownloadApk(release) },
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        Text(
+                                                            text = if (result.hasNewVersion) "下载更新" else "重新下载",
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                                if (release.htmlUrl.isNotBlank()) {
+                                                    HyperSecondaryButton(
+                                                        onClick = { onOpenUrl(release.htmlUrl) },
+                                                        modifier = if (release.hasApkAsset) Modifier else Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        MorphIcon(AppIcons.OpenInNew, contentDescription = null, size = 16.dp)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("浏览器", maxLines = 1, softWrap = false)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        is ApkDownloadState.Downloading -> {
+                                            val pct = dl.progress
+                                            if (pct != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { pct },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                val doneText = AppUpdateProtocol.formatByteSize(dl.downloadedBytes)
+                                                val totalText = if (dl.totalBytes > 0L) {
+                                                    " / ${AppUpdateProtocol.formatByteSize(dl.totalBytes)}"
+                                                } else {
+                                                    ""
+                                                }
+                                                val pctText = pct?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
+                                                Text(
+                                                    text = "下载中 $doneText$totalText$pctText",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(onClick = onCancelDownload) {
+                                                    Text("取消")
+                                                }
+                                            }
+                                        }
+
+                                        is ApkDownloadState.Ready -> {
+                                            Text(
+                                                text = "已就绪（${AppUpdateProtocol.formatByteSize(dl.sizeBytes)}）",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Button(
+                                                    onClick = { onInstallApk(dl.filePath) },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("立即安装", maxLines = 1, softWrap = false)
+                                                }
+                                                HyperSecondaryButton(onClick = { onDownloadApk(release) }) {
+                                                    Text("重新下载", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+
+                                        is ApkDownloadState.Failed -> {
+                                            Text(
+                                                text = dl.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Button(
+                                                    onClick = { onDownloadApk(release) },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("重试下载", maxLines = 1, softWrap = false)
+                                                }
+                                                HyperSecondaryButton(onClick = onOpenCloudDrive) {
+                                                    Text("改用网盘", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -990,83 +983,308 @@ private fun SoftwareUpdateCard(
 }
 
 @Composable
-private fun ChatEnableDialog(
-    busy: Boolean,
-    error: String?,
-    initialNickname: String,
-    onClearError: () -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: (String, String) -> Unit,
+private fun ChatAccessCard(
+    state: ChatSettingsUiState,
+    onApply: () -> Unit,
+    onRefresh: () -> Unit,
+    onEnter: () -> Unit,
+    onLeave: () -> Unit,
+    onDeleteAccount: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenProfile: () -> Unit,
 ) {
-    var password by remember { mutableStateOf("") }
-    var nickname by remember { mutableStateOf(initialNickname) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val status = state.access.status
+    val busy = state.checking || state.busy
+    val statusLabel = when (status) {
+        ChatAccessStatus.NONE -> "未申请"
+        ChatAccessStatus.PENDING -> "待审核"
+        ChatAccessStatus.APPROVED -> if (state.signedIn) "已登录" else "已通过"
+        ChatAccessStatus.REJECTED -> "未通过"
+        ChatAccessStatus.BLACKLISTED -> "黑名单"
+    }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("开启校园聊天") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "请输入聊天密码验证身份。密码只用于本次校验，不会保存在本机。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HyperTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        onClearError()
+    BentoCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MorphIcon(
+                AppIcons.Forum,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                size = 20.dp,
+                active = state.signedIn || state.access.canChat,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text("聊天室", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            if (busy) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            } else {
+                StatusPill(
+                    text = statusLabel,
+                    containerColor = when (status) {
+                        ChatAccessStatus.APPROVED -> MaterialTheme.colorScheme.primaryContainer
+                        ChatAccessStatus.BLACKLISTED, ChatAccessStatus.REJECTED -> MaterialTheme.colorScheme.errorContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainer
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
-                    singleLine = true,
-                    label = { Text("聊天密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
-                HyperTextField(
-                    value = nickname,
-                    onValueChange = {
-                        nickname = it.take(16)
-                        onClearError()
+                    contentColor = when (status) {
+                        ChatAccessStatus.APPROVED -> MaterialTheme.colorScheme.onPrimaryContainer
+                        ChatAccessStatus.BLACKLISTED, ChatAccessStatus.REJECTED -> MaterialTheme.colorScheme.onErrorContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
-                    singleLine = true,
-                    label = { Text("聊天昵称（可选）") },
-                    supportingText = { Text("最多 16 个字，留空使用服务端默认昵称") },
                 )
-                if (!error.isNullOrBlank()) {
-                    Text(
-                        error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(password, nickname.trim()) },
-                enabled = !busy && password.isNotBlank(),
+        }
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(AppRadii.Nested),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                MorphIcon(
+                    AppIcons.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 18.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "认证学号",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        state.studentId.ifBlank { "请先登录统一身份认证" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.studentId.isBlank()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
                 }
-                Text(if (busy) "验证中…" else "开启")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) {
-                Text("取消")
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when (status) {
+                ChatAccessStatus.NONE -> "需提交申请，审核通过后可用。"
+                ChatAccessStatus.PENDING -> "等待管理员审核。"
+                ChatAccessStatus.APPROVED -> if (state.signedIn) {
+                    "已登录，可直接进入。"
+                } else if (state.access.canChat) {
+                    "审核已通过，点击进入。"
+                } else {
+                    state.access.message.ifBlank { "请刷新状态后重试。" }
+                }
+                ChatAccessStatus.REJECTED -> "申请未通过，可重新提交。"
+                ChatAccessStatus.BLACKLISTED -> "当前学号无法使用聊天室。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (status == ChatAccessStatus.BLACKLISTED || status == ChatAccessStatus.REJECTED) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        val serverMessage = state.access.message.trim()
+        if (serverMessage.isNotEmpty() && serverMessage != "拒绝开启聊天功能" &&
+            !(status == ChatAccessStatus.APPROVED && state.access.canChat)
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                serverMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.access.rejectReason?.trim()?.takeIf { it.isNotEmpty() }?.let { reason ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "审核说明：$reason",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!state.error.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                state.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (!state.notice.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                state.notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        when (status) {
+            ChatAccessStatus.NONE, ChatAccessStatus.REJECTED -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = onApply,
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy && state.studentId.isNotBlank(),
+                    ) {
+                        if (state.busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            if (status == ChatAccessStatus.REJECTED) "重新申请" else "申请开通",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    HyperSecondaryButton(onClick = onRefresh, enabled = !busy) {
+                        Text("刷新状态", maxLines = 1, softWrap = false)
+                    }
+                }
             }
-        },
-    )
+            ChatAccessStatus.PENDING -> {
+                HyperSecondaryButton(
+                    onClick = onRefresh,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.checking) "查询中…" else "刷新审核状态", maxLines = 1, softWrap = false)
+                }
+            }
+            ChatAccessStatus.APPROVED -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = if (state.signedIn) onOpenChat else onEnter,
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                    ) {
+                        if (state.busy && !state.signedIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            if (state.busy && !state.signedIn) "验证中…" else "进入聊天室",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    HyperSecondaryButton(
+                        onClick = if (state.signedIn) onOpenProfile else onRefresh,
+                        enabled = !busy,
+                    ) {
+                        Text(
+                            if (state.signedIn) "个人资料" else "刷新状态",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            ChatAccessStatus.BLACKLISTED -> {
+                HyperSecondaryButton(
+                    onClick = onRefresh,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("刷新状态", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        val showLeave = status == ChatAccessStatus.APPROVED && state.signedIn
+        val showDelete = state.studentId.isNotBlank() && (status != ChatAccessStatus.NONE || state.signedIn)
+        if (showLeave || showDelete) {
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Spacer(Modifier.height(2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (showLeave && showDelete) {
+                    Arrangement.spacedBy(8.dp)
+                } else {
+                    Arrangement.End
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showLeave) {
+                    TextButton(
+                        onClick = onLeave,
+                        enabled = !busy,
+                        modifier = if (showDelete) Modifier.weight(1f) else Modifier,
+                    ) {
+                        Text("清除本机登录", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (showDelete) {
+                    TextButton(
+                        onClick = { confirmDelete = true },
+                        enabled = !busy,
+                        modifier = if (showLeave) Modifier.weight(1f) else Modifier,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        MorphIcon(AppIcons.Delete, contentDescription = null, size = 16.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("删除聊天账号", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("永久删除聊天账号？") },
+            text = {
+                Text("将永久删除学号 ${state.studentId} 的聊天账号、申请记录与已发消息，无法恢复。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("确认永久删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1076,9 +1294,9 @@ internal fun InstallPermissionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("需要开启应用内安装权限") },
+        title = { Text("需要安装权限") },
         text = {
-            Text("Android 系统要求授权“允许来自此来源的应用”后，才能由吉通直接调起系统安装器完成更新。开启后返回再次点击「立即安装」即可。")
+            Text("请允许「安装未知应用」权限，开启后返回点击立即安装。")
         },
         confirmButton = {
             Button(onClick = onOpenSettings) {
@@ -1099,6 +1317,5 @@ private fun SettingsSectionLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp),
     )
 }

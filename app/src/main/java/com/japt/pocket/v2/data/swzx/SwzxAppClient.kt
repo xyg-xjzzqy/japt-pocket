@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.swzx
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.AppUserAgent
@@ -439,7 +441,7 @@ class SwzxAppClient @Inject constructor(
         private val SUCCESS_CODES = setOf(0, 200)
         // 本地中止重定向时的占位业务码：不能复用 302/401，否则会被误判为会话失效而触发写请求重放。
         private const val ABORTED_REQUEST_CODE = -1
-        private val ENVELOPE_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val ENVELOPE_JSON = AppJson.Lenient
 
         /**
          * 手动重定向决策（纯函数，供单测）：

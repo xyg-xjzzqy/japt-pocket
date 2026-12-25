@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.logistics
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +25,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
@@ -140,7 +142,7 @@ fun LogisticsScreen(
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(
             modifier = Modifier
@@ -501,16 +503,34 @@ private fun RepairOrderCard(
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (order.canCancel) {
-                    HyperSecondaryButton(onClick = onNote, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("工单留言", style = MaterialTheme.typography.labelMedium)
+                    HyperInlineAction(
+                        onClick = onNote,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = MaterialTheme.typography.labelMedium,
+                    ) {
+                        Text("工单留言", maxLines = 1, softWrap = false)
                     }
-                    HyperSecondaryButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("撤销工单", style = MaterialTheme.typography.labelMedium)
+                    HyperInlineAction(
+                        onClick = onCancel,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = MaterialTheme.typography.labelMedium,
+                    ) {
+                        Text("撤销工单", maxLines = 1, softWrap = false)
                     }
                 }
                 if (order.canRate) {
-                    Button(onClick = onRate, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                        Text("评价维修", style = MaterialTheme.typography.labelMedium)
+                    HyperInlineAction(
+                        onClick = onRate,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = MaterialTheme.typography.labelMedium,
+                    ) {
+                        Text("评价维修", maxLines = 1, softWrap = false)
                     }
                 } else if (order.star > 0) {
                     StatusPill(
@@ -640,16 +660,19 @@ private fun LostFoundTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "lost_switch") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 FilterChip(
                     selected = state.lostTypeId == "1",
                     onClick = { onTypeSelect("1") },
-                    label = { Text("招领启事（捡到物品）") },
+                    label = { Text("招领启事", maxLines = 1, softWrap = false) },
                 )
                 FilterChip(
                     selected = state.lostTypeId == "2",
                     onClick = { onTypeSelect("2") },
-                    label = { Text("寻物启事（寻找失物）") },
+                    label = { Text("寻物启事", maxLines = 1, softWrap = false) },
                 )
             }
         }

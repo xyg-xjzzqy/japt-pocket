@@ -4,6 +4,7 @@ import com.japt.pocket.v2.core.config.SchoolConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.math.BigInteger
 import java.util.Locale
 
 data class UpdateSourceConfig(
@@ -191,8 +192,8 @@ object AppUpdateProtocol {
         val local = parseSemVer(localVersion)
         val maxLen = maxOf(remote.numbers.size, local.numbers.size)
         for (i in 0 until maxLen) {
-            val r = remote.numbers.getOrElse(i) { 0 }
-            val l = local.numbers.getOrElse(i) { 0 }
+            val r = remote.numbers.getOrElse(i) { BigInteger.ZERO }
+            val l = local.numbers.getOrElse(i) { BigInteger.ZERO }
             if (r != l) return r.compareTo(l)
         }
         return when {
@@ -280,7 +281,7 @@ object AppUpdateProtocol {
     }
 
     private data class SemVer(
-        val numbers: List<Int>,
+        val numbers: List<BigInteger>,
         val preRelease: String?,
     )
 
@@ -293,9 +294,10 @@ object AppUpdateProtocol {
         val corePart = cleaned.substringBefore('-')
         val prePart = if ('-' in cleaned) cleaned.substringAfter('-').trim().ifBlank { null } else null
         val nums = corePart.split('.').map { token ->
-            token.takeWhile(Char::isDigit).toIntOrNull() ?: 0
+            val digits = token.takeWhile(Char::isDigit)
+            if (digits.isNotEmpty()) BigInteger(digits) else BigInteger.ZERO
         }
-        return SemVer(numbers = nums.ifEmpty { listOf(0) }, preRelease = prePart)
+        return SemVer(numbers = nums.ifEmpty { listOf(BigInteger.ZERO) }, preRelease = prePart)
     }
 
     private fun comparePreRelease(a: String, b: String): Int {
@@ -305,8 +307,8 @@ object AppUpdateProtocol {
         for (i in 0 until maxLen) {
             val pa = partsA.getOrNull(i) ?: return -1
             val pb = partsB.getOrNull(i) ?: return 1
-            val na = pa.toIntOrNull()
-            val nb = pb.toIntOrNull()
+            val na = pa.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let(::BigInteger)
+            val nb = pb.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let(::BigInteger)
             val cmp = when {
                 na != null && nb != null -> na.compareTo(nb)
                 else -> pa.compareTo(pb, ignoreCase = true)

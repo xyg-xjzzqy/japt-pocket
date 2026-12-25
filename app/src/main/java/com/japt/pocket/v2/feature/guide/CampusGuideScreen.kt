@@ -1,8 +1,9 @@
 package com.japt.pocket.v2.feature.guide
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.content.ClipData
-import android.content.ClipboardManager
+import com.japt.pocket.v2.core.designsystem.copyPlainText
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -146,8 +148,7 @@ fun CampusGuideScreen(
     }
 
     fun copyText(label: String, text: String) {
-        val cm = context.getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        context.copyPlainText(label, text)
         scope.launch { snackbar.showSnackbar("已复制：$text") }
     }
 
@@ -159,6 +160,7 @@ fun CampusGuideScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -245,7 +247,10 @@ fun CampusGuideScreen(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { expanded = !expanded },
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(tip.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(2.dp))
@@ -291,22 +296,25 @@ fun CampusGuideScreen(
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )
-                        Surface(
-                            shape = RoundedCornerShape(AppRadii.Pill),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        Spacer(Modifier.width(8.dp))
+                        HyperInlineAction(
                             onClick = { summer = !summer },
+                            shape = RoundedCornerShape(AppRadii.Pill),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            textStyle = MaterialTheme.typography.labelMedium,
                         ) {
                             Text(
                                 if (summer) "切秋冬季" else "切夏季",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
                     Spacer(Modifier.height(10.dp))
                     slots.forEachIndexed { idx, slot ->
-                        if (idx > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        if (idx > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -341,6 +349,7 @@ fun CampusGuideScreen(
                             Text("吉安职业技术学院地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(addr, style = MaterialTheme.typography.bodySmall)
                         }
+                        Spacer(Modifier.width(8.dp))
                         MorphIcon(
                             icon = if (addrCopied) AppIcons.Check else AppIcons.ContentCopy,
                             contentDescription = "复制地址",

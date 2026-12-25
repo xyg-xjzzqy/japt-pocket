@@ -68,7 +68,10 @@ import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.liquidGlassBackdrop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -353,6 +356,7 @@ internal fun JaptBottomBar(
     } ?: TopLevelTab.HOME
     val selectedOrdinal = selectedTab.ordinal
     val colors = MaterialTheme.colorScheme
+    val glass = isLiquidGlass
     // 使用画布亮度判断，而不是固定色值；自定义主题、动态取色和手动深色模式都会经过同一配色入口。
     val dark = colors.background.luminance() < 0.5f
     val density = LocalDensity.current
@@ -392,12 +396,12 @@ internal fun JaptBottomBar(
             animate(
                 initialValue = position,
                 targetValue = target,
-                animationSpec = AppMotion.settleSpec(),
+                animationSpec = AppMotion.defaultSpatial(),
             ) { value, velocity ->
                 if (shouldApplyDockAnimation(epoch, animationGate.epoch, dragging)) {
                     position = value
-                    val jelly = maxOf(abs(velocity) * 0.024f, abs(target - value) * 0.10f)
-                    stretch = 1f + jelly.coerceIn(0f, 0.14f)
+                    val jelly = maxOf(abs(velocity) * 0.022f, abs(target - value) * 0.11f)
+                    stretch = 1f + jelly.coerceIn(0f, 0.16f)
                 }
             }
         }
@@ -441,21 +445,30 @@ internal fun JaptBottomBar(
                 colors.primary.copy(alpha = 0.09f),
             ),
         )
-        val shadowColor = Color.Black.copy(alpha = 0.20f)
+        val shadowColor = Color.Black.copy(alpha = if (glass) 0.16f else 0.20f)
 
         Box(
             modifier = Modifier
                 .width(dockWidth)
                 .height(DockMaxHeight)
                 .shadow(
-                    elevation = 9.dp,
+                    elevation = if (glass) 12.dp else 9.dp,
                     shape = shape,
                     clip = false,
                     ambientColor = shadowColor,
                     spotColor = shadowColor,
                 )
                 .clip(shape)
-                .background(bodyBrush, shape)
+                .then(
+                    if (glass) {
+                        Modifier.liquidGlassBackdrop(
+                            shape = shape,
+                            spec = LiquidGlassPresets.FloatingDock,
+                        )
+                    } else {
+                        Modifier.background(bodyBrush, shape)
+                    },
+                )
                 // 在同一个手势识别器里先记下真实 ACTION_DOWN，再识别水平拖动：
                 // 触摸格只在这里确定一次，后续重组、导航切换和阈值内的位移都不会改写它。
                 .pointerInput(tabs.size, cellWidthPx, insetPx, rtl) {
@@ -658,7 +671,7 @@ internal fun JaptBottomBar(
                     }
                 },
         ) {
-            // 半透明选中片：胶囊内部叠一层很淡的主题色，而不是高饱和实心蓝块。
+            // 液态玻璃下为凸面透镜折射指示胶囊；简约模式下为淡主题色半透明片。
             Box(
                 modifier = Modifier
                     .offset {
@@ -675,7 +688,17 @@ internal fun JaptBottomBar(
                         transformOrigin = TransformOrigin.Center
                     }
                     .clip(capsule)
-                    .background(indicatorBrush, capsule),
+                    .then(
+                        if (glass) {
+                            Modifier.liquidGlassBackdrop(
+                                shape = capsule,
+                                spec = LiquidGlassPresets.DockLensPill,
+                                tintColor = colors.primary.copy(alpha = if (dark) 0.22f else 0.14f),
+                            )
+                        } else {
+                            Modifier.background(indicatorBrush, capsule)
+                        },
+                    ),
             )
 
             Row(
@@ -693,7 +716,7 @@ internal fun JaptBottomBar(
                     val pressed by interactionSource.collectIsPressedAsState()
                     val pressScale by animateFloatAsState(
                         targetValue = if (pressed) 1.10f else 1f,
-                        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.settleSpec(),
+                        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.fastSpatial(),
                         label = "dockTabPress",
                     )
                     val contentColor by animateColorAsState(
@@ -701,7 +724,7 @@ internal fun JaptBottomBar(
                             selected -> dockSelectedContentColor(dark = dark, primary = colors.primary)
                             else -> dockUnselectedContentColor(dark = dark, onSurface = colors.onSurface)
                         },
-                        animationSpec = AppMotion.enterSpec(),
+                        animationSpec = AppMotion.fastEffects(),
                         label = "dockTabContent",
                     )
                     Box(

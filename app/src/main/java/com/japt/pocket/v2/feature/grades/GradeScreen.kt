@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.grades
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -86,24 +89,20 @@ import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
-import com.japt.pocket.v2.data.db.CachedSnapshot
-import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.zf.GradeCacheCommitter
+import com.japt.pocket.v2.data.zf.GradeRepository
 import com.japt.pocket.v2.data.zf.GradeScale
 import com.japt.pocket.v2.data.zf.GradeSnapshot
 import com.japt.pocket.v2.data.zf.GradeStats
-import com.japt.pocket.v2.data.zf.GradeCacheCommitter
-import com.japt.pocket.v2.data.zf.ZfClient
 import com.japt.pocket.v2.data.zf.ZfGrade
 import com.japt.pocket.v2.data.zf.ZfGradeParser
 import com.japt.pocket.v2.data.zf.ZfGradeSyncPolicy
-import com.japt.pocket.v2.data.zf.ZfRowsResult
+import com.japt.pocket.v2.data.zf.ZfResponseChecks
 import com.japt.pocket.v2.data.zf.ZfSemesterOption
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -114,9 +113,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class GradeUiState(
@@ -163,21 +159,20 @@ internal fun GradeSnapshot.matchesSemester(option: ZfSemesterOption): Boolean =
  */
 internal fun GradeUiState.withCachedSemester(
     option: ZfSemesterOption,
-    snapshot: CachedSnapshot<GradeSnapshot>?,
+    snapshot: GradeCacheCommitter.CachedGradeSnapshot?,
 ): GradeUiState {
     if (selected != option) return this
-    val valid = snapshot?.takeIf { it.value.matchesSemester(option) }
+    val valid = snapshot?.takeIf { it.snapshot.matchesSemester(option) }
     return copy(
-        grades = valid?.value?.grades.orEmpty(),
-        stats = valid?.let { ZfGradeParser.stats(it.value.grades) } ?: GradeStats(),
+        grades = valid?.snapshot?.grades.orEmpty(),
+        stats = valid?.let { ZfGradeParser.stats(it.snapshot.grades) } ?: GradeStats(),
         updatedAtMillis = valid?.updatedAtMillis ?: 0L,
     )
 }
 
 @HiltViewModel
 class GradeViewModel @Inject constructor(
-    private val zfClient: ZfClient,
-    private val cacheStore: EncryptedCacheStore,
+    private val gradeRepository: GradeRepository,
     private val authSession: AuthSessionController,
 ) : ViewModel() {
 
@@ -198,21 +193,11 @@ class GradeViewModel @Inject constructor(
     /** 正在事务式提交缓存（含可能的中途回滚）；此时缓存观察者看到的中间态不能直接套到界面。 */
     @Volatile
     private var activeCommits: Int = 0
-    private val commitMutex = Mutex()
-    private val committer = GradeCacheCommitter(
-        read = { key ->
-            cacheStore.get(key, GradeSnapshot.serializer())?.let {
-                GradeCacheCommitter.CachedGradeSnapshot(it.value, it.updatedAtMillis)
-            }
-        },
-        write = { key, snap, now -> cacheStore.put(key, AuthKind.ZF, snap, GradeSnapshot.serializer(), now) },
-        remove = { key -> cacheStore.clearKey(key) },
-    )
 
     init {
         // 1. 持续监听本地加密缓存（同步完成后立刻反映到界面）
         viewModelScope.launch {
-            cacheStore.observe(KEY_LATEST, GradeSnapshot.serializer()).collect { latest ->
+            gradeRepository.observeLatest().collect { latest ->
                 if (activeCommits > 0) return@collect
                 if (latest == null) {
                     // 缓存被清空：退出登录或切换账号。仅靠数据库清空还不够——同一个 ViewModel 可能继续存活，
@@ -234,7 +219,7 @@ class GradeViewModel @Inject constructor(
                     }
                     return@collect
                 }
-                val snap = latest.value
+                val snap = latest.snapshot
                 val opt = ZfSemesterOption(snap.xnm, snap.xqm)
                 _state.update { cur ->
                     val fromGrades = ZfGradeParser.extractSemestersFromGrades(snap.grades)
@@ -371,12 +356,9 @@ class GradeViewModel @Inject constructor(
                 )
             }
             try {
-                val html = zfClient.fetchGradePageHtml()
+                val discovered = gradeRepository.fetchAvailableSemesters()
                 ensureActive()
                 if (generation != runGeneration) return@launch
-                val discovered = withContext(Dispatchers.Default) {
-                    html?.let { ZfGradeParser.parseSemesters(it) }.orEmpty()
-                }
                 if (discovered.isNotEmpty()) {
                     _state.update { cur ->
                         if (generation != runGeneration) cur
@@ -384,13 +366,20 @@ class GradeViewModel @Inject constructor(
                     }
                 }
 
-                // 优先直接爬取全部学期（一次拿全，省去学生猜学期）
-                val allRaw = zfClient.fetchGrades("", "")
-                ensureActive()
-                if (generation != runGeneration) return@launch
-                val allGrades = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(allRaw) }) {
-                    is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
-                    is ZfRowsResult.Data -> outcome.value
+                // 优先直接爬取全部学期（一次拿全，省去学生猜学期）；若本校接口不支持空 xnm/xqm，则继续尝试具体学期兜底。
+                var allProbeError: AppError? = null
+                val allGrades: List<ZfGrade> = try {
+                    val fetched = gradeRepository.fetchGrades("", "")
+                    ensureActive()
+                    if (generation != runGeneration) return@launch
+                    fetched
+                } catch (e: AppError.Parse) {
+                    allProbeError = e
+                    emptyList()
+                } catch (e: AppError.Business) {
+                    if (ZfResponseChecks.isPermissionDeniedMessage(e.message.orEmpty())) throw e
+                    allProbeError = e
+                    emptyList()
                 }
 
                 if (allGrades.isNotEmpty()) {
@@ -430,21 +419,29 @@ class GradeViewModel @Inject constructor(
                     .take(3)
                 var hitOption: ZfSemesterOption? = null
                 var hitGrades: List<ZfGrade> = emptyList()
+                var anyConcreteSucceeded = false
+                var lastConcreteError: AppError? = null
                 for (opt in concreteCandidates) {
                     ensureActive()
                     if (generation != runGeneration) return@launch
                     _state.update { if (generation != runGeneration) it else it.copy(syncHint = "正在自动同步 ${opt.label} 成绩…") }
-                    val raw = zfClient.fetchGrades(opt.xnm, opt.xqm)
-                    ensureActive()
-                    val parsed = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(raw) }) {
-                        is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
-                        is ZfRowsResult.Data -> outcome.value
+                    try {
+                        val parsed = gradeRepository.fetchGrades(opt.xnm, opt.xqm)
+                        ensureActive()
+                        anyConcreteSucceeded = true
+                        if (parsed.isNotEmpty()) {
+                            hitOption = opt
+                            hitGrades = parsed
+                            break
+                        }
+                    } catch (e: AppError.Parse) {
+                        lastConcreteError = e
+                    } catch (e: AppError.Business) {
+                        lastConcreteError = e
                     }
-                    if (parsed.isNotEmpty()) {
-                        hitOption = opt
-                        hitGrades = parsed
-                        break
-                    }
+                }
+                if (hitOption == null && !anyConcreteSucceeded && allProbeError != null) {
+                    throw (lastConcreteError ?: allProbeError)
                 }
 
                 if (hitOption != null) {
@@ -515,12 +512,7 @@ class GradeViewModel @Inject constructor(
                 )
             }
             try {
-                val raw = zfClient.fetchGrades(target.xnm, target.xqm)
-                ensureActive()
-                val parsed = when (val outcome = withContext(Dispatchers.Default) { ZfGradeParser.parseChecked(raw) }) {
-                    is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
-                    is ZfRowsResult.Data -> outcome.value
-                }
+                val parsed = gradeRepository.fetchGrades(target.xnm, target.xqm)
                 ensureActive()
                 if (generation != runGeneration || _state.value.selected != target) return@launch
                 val now = System.currentTimeMillis()
@@ -530,7 +522,7 @@ class GradeViewModel @Inject constructor(
                     val knownGrades = if (_state.value.selected == target) {
                         _state.value.grades
                     } else {
-                        cacheStore.get(cacheKey(target), GradeSnapshot.serializer())?.value?.grades.orEmpty()
+                        gradeRepository.getCached(target)?.snapshot?.grades.orEmpty()
                     }
                     if (knownGrades.isEmpty()) {
                         commitInOrder(ZfGradeSyncPolicy.planSelectedCaches(target, parsed), now, generation)
@@ -623,27 +615,12 @@ class GradeViewModel @Inject constructor(
         val expectedAccountEpoch = authSession.zfAccountEpoch.value
         activeCommits += 1
         try {
-            return withContext(NonCancellable) {
-                commitMutex.withLock {
-                    if (generation != runGeneration) {
-                        Result.failure(CancellationException("成绩同步已被新的请求取代"))
-                    } else {
-                        runCatching {
-                            cacheStore.withZfCacheFence(
-                                expectedAccountEpoch = expectedAccountEpoch,
-                                currentAccountEpoch = { authSession.zfAccountEpoch.value },
-                            ) { stillCurrent ->
-                                committer.commit(
-                                    plan,
-                                    now,
-                                    stillValid = { generation == runGeneration && stillCurrent() },
-                                    canRollback = stillCurrent,
-                                ).getOrThrow()
-                            }
-                        }
-                    }
-                }
-            }
+            return gradeRepository.commitSnapshots(
+                plan = plan,
+                now = now,
+                expectedAccountEpoch = expectedAccountEpoch,
+                stillValid = { generation == runGeneration },
+            )
         } finally {
             activeCommits = (activeCommits - 1).coerceAtLeast(0)
         }
@@ -653,7 +630,7 @@ class GradeViewModel @Inject constructor(
     private suspend fun loadCachedFor(option: ZfSemesterOption, generation: Long): Boolean {
         currentCoroutineContext().ensureActive()
         val snap = try {
-            cacheStore.get(cacheKey(option), GradeSnapshot.serializer())
+            gradeRepository.getCached(option)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -748,6 +725,7 @@ fun GradeScreen(
     var showSimulator by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("成绩与绩点分析") },
@@ -881,16 +859,16 @@ fun GradeScreen(
                         EmptyStateCard(
                             icon = AppIcons.Grade,
                             title = "登录教务查看成绩",
-                            message = "登录后将自动同步全部学期成绩和绩点，离线也可查看。",
-                            actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务系统",
+                            message = "登录后同步各学期成绩与绩点",
+                            actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务",
                             onAction = { onOpenLogin(state.preferredLoginKind) },
                         )
                     } else {
                         EmptyStateCard(
                             icon = AppIcons.Grade,
-                            title = "${state.selected.label}暂无成绩记录",
-                            message = "系统已从正方教务自动同步成绩。你可以切换其他学期或点击下方重新同步。",
-                            actionLabel = "重新自动同步",
+                            title = "${state.selected.label}暂无成绩",
+                            message = "切换学期或下拉刷新重试",
+                            actionLabel = "刷新",
                             onAction = viewModel::refresh,
                         )
                     }
@@ -993,18 +971,16 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
         ) {
             val minG = (points.minOf { it.gpa } - 0.35).coerceAtLeast(0.0)
             val maxG = (points.maxOf { it.gpa } + 0.35).coerceAtLeast(minG + 0.5)
-            val padX = 24f
             val padY = 14f
-            val usableW = (size.width - padX * 2).coerceAtLeast(1f)
             val usableH = (size.height - padY * 2).coerceAtLeast(1f)
 
             for (i in 0..2) {
                 val y = padY + usableH * (i / 2f)
-                drawLine(gridColor, Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1f)
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
             }
 
             val coords = points.mapIndexed { idx, pt ->
-                val x = padX + usableW * (idx.toFloat() / (points.size - 1).coerceAtLeast(1))
+                val x = size.width * (idx + 0.5f) / points.size.coerceAtLeast(1)
                 val norm = ((pt.gpa - minG) / (maxG - minG)).toFloat().coerceIn(0f, 1f)
                 val y = padY + usableH * (1f - norm)
                 Offset(x, y)
@@ -1030,19 +1006,27 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
             }
         }
         Spacer(Modifier.height(6.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth()) {
             points.forEach { pt ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
                         text = "%.2f".format(pt.gpa),
                         style = MaterialTheme.typography.labelMedium.tabular(),
                         fontWeight = FontWeight.Bold,
                         color = lineColor,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = pt.shortLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1111,7 +1095,7 @@ private fun GpaSimulatorSheet(
                         Text("当前绩点 / 均分", style = MaterialTheme.typography.labelSmall)
                         Text(
                             "${currentStats.gpa?.let { "%.2f".format(it) } ?: "—"} / ${currentStats.weightedAvg?.let { "%.1f".format(it) } ?: "—"}",
-                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            style = MaterialTheme.typography.titleLarge.tabular(),
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -1127,21 +1111,21 @@ private fun GpaSimulatorSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                HyperTextField(
-                    value = courseName,
-                    onValueChange = { courseName = it },
-                    label = { Text("预估课程名") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.4f),
-                )
+            HyperTextField(
+                value = courseName,
+                onValueChange = { courseName = it },
+                label = { Text("预估课程名") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 HyperTextField(
                     value = creditText,
                     onValueChange = { creditText = it },
                     label = { Text("学分") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(0.75f),
+                    modifier = Modifier.weight(1f),
                 )
                 HyperTextField(
                     value = scoreText,
@@ -1149,33 +1133,47 @@ private fun GpaSimulatorSheet(
                     label = { Text("分数") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(0.8f),
+                    modifier = Modifier.weight(1f),
                 )
             }
 
-            Button(
-                onClick = {
-                    val cr = creditText.toDoubleOrNull() ?: return@Button
-                    val sc = scoreText.toDoubleOrNull() ?: return@Button
-                    if (cr > 0.0 && sc in 0.0..100.0) {
-                        added += HypotheticalCourse(
-                            id = System.nanoTime(),
-                            name = courseName.trim().ifBlank { "模拟课程 ${added.size + 1}" },
-                            credit = cr,
-                            score = sc,
-                        )
-                        courseName = ""
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = if (added.isEmpty()) 16.dp else 0.dp),
             ) {
-                MorphIcon(AppIcons.Add, contentDescription = null, size = 18.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("加入模拟测算")
+                HyperSecondaryButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(0.75f),
+                ) {
+                    Text("关闭", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        val cr = creditText.toDoubleOrNull() ?: return@Button
+                        val sc = scoreText.toDoubleOrNull() ?: return@Button
+                        if (cr > 0.0 && sc in 0.0..100.0) {
+                            added += HypotheticalCourse(
+                                id = System.nanoTime(),
+                                name = courseName.trim().ifBlank { "模拟课程 ${added.size + 1}" },
+                                credit = cr,
+                                score = sc,
+                            )
+                            courseName = ""
+                        }
+                    },
+                    modifier = Modifier.weight(1.25f),
+                ) {
+                    MorphIcon(AppIcons.Add, contentDescription = null, size = 18.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("加入模拟测算", maxLines = 1, softWrap = false)
+                }
             }
 
             if (added.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 16.dp),
+                ) {
                     added.forEach { item ->
                         Surface(
                             shape = RoundedCornerShape(AppRadii.Control),
@@ -1185,12 +1183,21 @@ private fun GpaSimulatorSheet(
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(item.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                Text(
+                                    item.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Text(
                                     "${item.credit}学分 · ${item.score.toInt()}分",
                                     style = MaterialTheme.typography.labelMedium.tabular(),
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                                 IconButton(
                                     onClick = { added.remove(item) },
@@ -1202,13 +1209,6 @@ private fun GpaSimulatorSheet(
                         }
                     }
                 }
-            }
-
-            HyperSecondaryButton(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
-            ) {
-                Text("关闭")
             }
         }
     }
@@ -1258,11 +1258,16 @@ private fun GradeSummaryHero(
                 .fillMaxWidth()
                 .padding(20.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     semesterLabel,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 FreshnessBadge(updatedAtMillis = updatedAtMillis)
@@ -1270,20 +1275,22 @@ private fun GradeSummaryHero(
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KpiMetric(
                     label = "加权均分",
                     value = stats.weightedAvg?.let { "%.2f".format(it) } ?: "—",
                     numeric = stats.weightedAvg,
+                    modifier = Modifier.weight(1f),
                 )
                 KpiMetric(
                     label = "平均绩点",
                     value = stats.gpa?.let { "%.2f".format(it) } ?: "—",
                     numeric = stats.gpa,
+                    modifier = Modifier.weight(1f),
                 )
-                KpiMetric("已获学分", "${stats.creditEarned}/${stats.creditTotal}")
-                KpiMetric("门数", "${stats.count}")
+                KpiMetric("已获学分", "${stats.creditEarned}/${stats.creditTotal}", modifier = Modifier.weight(1.1f))
+                KpiMetric("门数", "${stats.count}", modifier = Modifier.weight(0.65f))
             }
             if (buckets.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
@@ -1329,8 +1336,9 @@ private fun KpiMetric(
     label: String,
     value: String,
     numeric: Double? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Column {
+    Column(modifier = modifier) {
         if (numeric != null) {
             AnimatedNumberText(
                 targetValue = numeric,
@@ -1340,12 +1348,21 @@ private fun KpiMetric(
                 fontWeight = FontWeight.Bold,
             )
         } else {
-            Text(value, style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleLarge.tabular(),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

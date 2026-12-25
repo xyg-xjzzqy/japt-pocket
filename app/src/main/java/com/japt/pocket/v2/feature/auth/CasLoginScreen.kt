@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.auth
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -71,8 +73,8 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.auth.CasCaptchaDecoder
-import com.japt.pocket.v2.data.auth.CasClient
 import com.japt.pocket.v2.data.auth.ZfLoginOutcome
+import com.japt.pocket.v2.domain.auth.CasCaptchaChallenge
 import com.japt.pocket.v2.domain.auth.LoginInput
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +85,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class CasLoginUiState(
-    val captcha: CasClient.Captcha? = null,
+    val captcha: CasCaptchaChallenge? = null,
     /** 本地离线识别出的算术验证码答案；图片不符合已知样式时为 null，由用户手动输入。 */
     val solvedCode: String? = null,
     val loadingCaptcha: Boolean = false,
@@ -268,6 +270,7 @@ fun CasLoginScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("登录校园账号") },
@@ -555,7 +558,7 @@ fun CasLoginScreen(
 
 @Composable
 private fun CaptchaPreviewBox(
-    captcha: CasClient.Captcha?,
+    captcha: CasCaptchaChallenge?,
     loading: Boolean,
     onRefresh: () -> Unit,
 ) {

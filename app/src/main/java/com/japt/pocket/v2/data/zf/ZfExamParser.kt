@@ -4,7 +4,7 @@ import com.japt.pocket.v2.core.json.JsonTree
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.time.LocalDate
@@ -49,7 +49,7 @@ data class ZfExamSnapshot(
  */
 object ZfExamParser {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = AppJson.Lenient
 
     private val COURSE_KEYS = arrayOf("kcmc", "courseName", "kc", "课程名称")
     private val TIME_KEYS = arrayOf("kssj", "examTime", "考试时间")

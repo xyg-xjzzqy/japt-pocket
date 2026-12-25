@@ -1,7 +1,20 @@
 package com.japt.pocket.v2.feature.message
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,6 +69,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
@@ -64,6 +79,8 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
+import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -486,6 +503,7 @@ fun MessageCenterScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val reduceMotion = rememberReduceMotion()
     val snackbarHost = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var unreadOnly by rememberSaveable { mutableStateOf(false) }
@@ -521,7 +539,7 @@ fun MessageCenterScreen(
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(
             modifier = Modifier
@@ -553,9 +571,9 @@ fun MessageCenterScreen(
                 ) {
                     EmptyStateCard(
                         icon = AppIcons.MarkEmailUnread,
-                        title = "连接统一身份认证同步消息与待办",
-                        message = "聚合智慧门户站内消息、未读提醒、统一待办事项与我的审批进度。",
-                        actionLabel = "前往连接校园账号",
+                        title = "请先登录校园账号",
+                        message = "登录后查看校内消息与待办审批",
+                        actionLabel = "去登录",
                         onAction = { onOpenLogin(AuthKind.CAS) },
                     )
                 }
@@ -565,42 +583,58 @@ fun MessageCenterScreen(
                     onRefresh = { viewModel.refresh(silent = false) },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (selectedTab == 0) {
-                        MessagesListPane(
-                            messages = filteredMessages,
-                            unreadOnly = unreadOnly,
-                            unreadCount = state.snapshot.unreadCount,
-                            updatedAtMillis = state.updatedAtMillis,
-                            loading = state.loading,
-                            error = state.messageError,
-                            onToggleUnreadOnly = { unreadOnly = it },
-                            onOpenMessage = viewModel::openMessage,
-                        )
-                    } else {
-                        TodosAndAffairsPane(
-                            todos = state.snapshot.todos,
-                            affairCounts = state.snapshot.affairCounts,
-                            affairTab = state.affairTab,
-                            affairs = state.affairs,
-                            flowStepsById = state.flowStepsById,
-                            loadingFlowIds = state.loadingFlowIds,
-                            loading = state.loading,
-                            todoError = state.todoError,
-                            affairsError = state.affairsError,
-                            affairLoading = state.affairLoading,
-                            onSelectAffairTab = viewModel::selectAffairTab,
-                            onTodoClick = { todo ->
-                                viewModel.markTodoRead(todo)
-                                if (todo.processId.isNotBlank()) {
-                                    onOpenBpmForm(todo.processId, todo.title)
-                                } else if (todo.url.startsWith("http://") || todo.url.startsWith("https://")) {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url)))
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (slideInHorizontally(AppMotion.navSlideSpec()) { (it * 0.22f * dir).toInt() } +
+                                    fadeIn(AppMotion.navFadeInSpec())) togetherWith
+                                    (slideOutHorizontally(AppMotion.navSlideSpec()) { (-it * 0.14f * dir).toInt() } +
+                                        fadeOut(AppMotion.navFadeOutSpec()))
+                            }
+                        },
+                        label = "message_center_tab",
+                    ) { tab ->
+                        if (tab == 0) {
+                            MessagesListPane(
+                                messages = filteredMessages,
+                                unreadOnly = unreadOnly,
+                                unreadCount = state.snapshot.unreadCount,
+                                updatedAtMillis = state.updatedAtMillis,
+                                loading = state.loading,
+                                error = state.messageError,
+                                onToggleUnreadOnly = { unreadOnly = it },
+                                onOpenMessage = viewModel::openMessage,
+                            )
+                        } else {
+                            TodosAndAffairsPane(
+                                todos = state.snapshot.todos,
+                                affairCounts = state.snapshot.affairCounts,
+                                affairTab = state.affairTab,
+                                affairs = state.affairs,
+                                flowStepsById = state.flowStepsById,
+                                loadingFlowIds = state.loadingFlowIds,
+                                loading = state.loading,
+                                todoError = state.todoError,
+                                affairsError = state.affairsError,
+                                affairLoading = state.affairLoading,
+                                onSelectAffairTab = viewModel::selectAffairTab,
+                                onTodoClick = { todo ->
+                                    viewModel.markTodoRead(todo)
+                                    if (todo.processId.isNotBlank()) {
+                                        onOpenBpmForm(todo.processId, todo.title)
+                                    } else if (todo.url.startsWith("http://") || todo.url.startsWith("https://")) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url)))
+                                        }
                                     }
-                                }
-                            },
-                            onExpandAffair = viewModel::loadAffairFlow,
-                        )
+                                },
+                                onExpandAffair = viewModel::loadAffairFlow,
+                            )
+                        }
                     }
                 }
             }
@@ -678,18 +712,21 @@ private fun MessagesListPane(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = !unreadOnly,
                         onClick = { onToggleUnreadOnly(false) },
-                        label = { Text("全部") },
+                        label = { Text("全部", maxLines = 1, softWrap = false) },
                     )
                     FilterChip(
                         selected = unreadOnly,
                         onClick = { onToggleUnreadOnly(true) },
-                        label = { Text("仅未读 ($unreadCount)") },
+                        label = { Text("仅未读 ($unreadCount)", maxLines = 1, softWrap = false) },
                     )
                 }
                 if (updatedAtMillis > 0L) {
@@ -713,7 +750,7 @@ private fun MessagesListPane(
                 EmptyStateCard(
                     icon = AppIcons.MarkEmailUnread,
                     title = if (unreadOnly) "没有未读消息" else "暂无校内消息",
-                    message = "学校推送的审批提醒、教务通知与系统站内信将汇总展示在此。",
+                    message = "",
                 )
             }
         } else {
@@ -724,7 +761,9 @@ private fun MessagesListPane(
             }
             items(messages, key = { it.id }) { item ->
                 BentoCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
                     onClick = { onOpenMessage(item) },
                 ) {
                     Row(
@@ -751,6 +790,8 @@ private fun MessagesListPane(
                             text = item.timeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -808,8 +849,9 @@ private fun TodosAndAffairsPane(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         listOf(
@@ -818,10 +860,13 @@ private fun TodosAndAffairsPane(
                             "已办结" to affairCounts.done,
                         ).forEach { (label, count) ->
                             if (count != null) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
                                     Text(
                                         text = count.toString(),
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = MaterialTheme.typography.titleLarge.tabular(),
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(text = label, style = MaterialTheme.typography.labelMedium)
@@ -867,17 +912,20 @@ private fun TodosAndAffairsPane(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusPill(
                             text = todo.status,
                             containerColor = Color(0xFFFEF3C7),
                             contentColor = Color(0xFFB45309),
                         )
+                        Spacer(Modifier.weight(1f))
                         Text(
                             text = todo.timeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -898,12 +946,15 @@ private fun TodosAndAffairsPane(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AffairTab.entries.forEach { tab ->
                         FilterChip(
                             selected = affairTab == tab,
                             onClick = { onSelectAffairTab(tab) },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -918,8 +969,8 @@ private fun TodosAndAffairsPane(
             item(key = "affair_empty") {
                 EmptyStateCard(
                     icon = AppIcons.TaskAlt,
-                    title = "当前「${affairTab.label}」暂无记录",
-                    message = "切换上方状态或下拉刷新可实时同步最新审批进度。",
+                    title = "暂无${affairTab.label}记录",
+                    message = "下拉刷新同步最新进度",
                 )
             }
         } else {
@@ -931,24 +982,30 @@ private fun TodosAndAffairsPane(
             items(affairs, key = { "aff_${it.id}" }) { affair ->
                 val steps = flowStepsById[affair.id]
                 val isFlowLoading = affair.id in loadingFlowIds
+                val reduceMotion = rememberReduceMotion()
                 BentoCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
                     onClick = { onExpandAffair(affair) },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusPill(
                             text = affair.status,
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                        Spacer(Modifier.weight(1f))
                         Text(
                             text = affair.timeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -960,36 +1017,46 @@ private fun TodosAndAffairsPane(
                         Spacer(Modifier.height(4.dp))
                         Text(text = meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (isFlowLoading) {
-                        Spacer(Modifier.height(8.dp))
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else if (!steps.isNullOrEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            steps.forEach { step ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(
-                                            text = listOf(step.nodeName, step.operator, step.action)
-                                                .filter { it.isNotBlank() }
-                                                .joinToString(" · "),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (step.timeText.isNotBlank() || step.comment.isNotBlank()) {
-                                            Text(
-                                                text = listOf(step.timeText, step.comment)
-                                                    .filter { it.isNotBlank() }
-                                                    .joinToString("  "),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                    AnimatedVisibility(
+                        visible = isFlowLoading || !steps.isNullOrEmpty(),
+                        enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                            fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+                        exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                            fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (isFlowLoading) {
+                                Spacer(Modifier.height(8.dp))
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else if (!steps.isNullOrEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider()
+                                Spacer(Modifier.height(8.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    steps.forEach { step ->
+                                        Surface(
+                                            shape = MaterialTheme.shapes.small,
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Text(
+                                                    text = listOf(step.nodeName, step.operator, step.action)
+                                                        .filter { it.isNotBlank() }
+                                                        .joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                if (step.timeText.isNotBlank() || step.comment.isNotBlank()) {
+                                                    Text(
+                                                        text = listOf(step.timeText, step.comment)
+                                                            .filter { it.isNotBlank() }
+                                                            .joinToString("  "),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1012,7 +1079,7 @@ private fun SectionErrorNotice(title: String, message: String) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(text = title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)

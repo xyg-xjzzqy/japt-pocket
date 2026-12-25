@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
+import com.japt.pocket.v2.data.zf.FreeRoomRepository
 import com.japt.pocket.v2.data.zf.RoomEntry
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingContext
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingRequest
@@ -48,7 +49,7 @@ class RoomBookingSafetyTest {
         every { auth.zfAccountEpoch } returns accountEpoch
         val schedules = mockk<ScheduleRepository>()
         every { schedules.activeSemester } returns MutableStateFlow<Semester?>(null)
-        return RoomViewModel(zfClient, schedules, auth).also { viewModel = it }
+        return RoomViewModel(FreeRoomRepository(zfClient), schedules, auth).also { viewModel = it }
     }
 
     @After

@@ -4,6 +4,7 @@ import com.japt.pocket.v2.data.auth.AuthAccountInfo
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.prefs.AppCacheRepository
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
@@ -45,7 +46,7 @@ class SettingsViewModelUpdateCheckTest {
         val prefs = mockk<UiPrefsStore>()
         every { prefs.flow } returns MutableStateFlow(UiPrefs())
         val auth = mockk<AuthSessionController>()
-        every { auth.accountInfo } returns MutableStateFlow(mockk<AuthAccountInfo>())
+        every { auth.accountInfo } returns MutableStateFlow(AuthAccountInfo())
         val cache = mockk<EncryptedCacheStore>()
         every { cache.observeEntryCount() } returns flowOf(0)
         repository = mockk()
@@ -53,10 +54,10 @@ class SettingsViewModelUpdateCheckTest {
         viewModel = SettingsViewModel(
             uiPrefsStore = prefs,
             authSession = auth,
-            cacheStore = cache,
+            appCacheRepository = AppCacheRepository(cache),
             updateRepository = repository,
             homeLayoutEditCoordinator = mockk<HomeLayoutEditCoordinator>(relaxed = true),
-        chatRepository = mockk<ChatGateway>(relaxed = true).also {
+            chatRepository = mockk<ChatGateway>(relaxed = true).also {
                 every { it.currentSession() } returns null
             },
         )

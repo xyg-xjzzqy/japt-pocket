@@ -5,6 +5,7 @@ import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.bpm.BpmApproverOption
 import com.japt.pocket.v2.data.bpm.BpmClient
+import com.japt.pocket.v2.data.bpm.LeaveRepository
 import com.japt.pocket.v2.data.bpm.BpmField
 import com.japt.pocket.v2.data.bpm.BpmFieldKind
 import com.japt.pocket.v2.data.bpm.BpmFormParser
@@ -970,7 +971,7 @@ class BpmLeavePropertiesTest {
             every { affairs.observe(any()) } returns cachedAffairs
             coEvery { affairs.refresh(any()) } returns emptyList()
             coEvery { bpm.loadLeaveForm(any()) } coAnswers { load() }
-            return LeaveViewModel(auth, bpm, affairs).also { vm = it }
+            return LeaveViewModel(auth, LeaveRepository(bpm), affairs).also { vm = it }
         }
 
         fun close() {

@@ -5,7 +5,7 @@ import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -179,7 +179,7 @@ data class ZfRoomFilterOptions(
  */
 object ZfAcademicParser {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = AppJson.Lenient
 
     fun parseSelectedTermFromHtml(html: String): Pair<String, String>? {
         val xnm = extractSelectedOption(html, "xnm")

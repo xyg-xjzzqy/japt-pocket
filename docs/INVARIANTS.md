@@ -123,3 +123,24 @@ java -cp C:\Users\X\AppData\Local\Temp\japt-tla\tla2tools.jar tlc2.TLC -nowarnin
 3. **并发修复必须落在发布/清理协议上**：CHG-07 的原子快照、CHG-08 的 generation、RT-03/06 的条件删除、INV-AUTH-02 的返回值归属；只加防抖或在 UI 禁按钮不足以构成证明。
 4. **先明确歧义合同**：AS-06（缺课程号如何归属）、INV-AUTH-06（失败登录是否保留尝试账号）、PB-04/05（缺坐标和 order 上游保证），否则“修复”可能固化错误假设。
 5. 机器证明应进入回归：TLC 的 broken 配置预期失败、atomic 配置必须通过；Z3 脚本必须通过。后续若实现原子 TokenStore 快照，应把 `AtomicPublish = TRUE` 对应的真实实现与 TLA 模型逐项对应，再用并发单测覆盖进程边界/失败回滚。
+
+## 9. 阶段 3–4 闭环进展与新增机器证明（2026-12-24）
+
+### 9.1 新增 TLA+ 模型检测（`formal/`）
+
+- **`formal/Chat401ClearRace.tla`**（对应 `RT-06`）：
+  - `Chat401ClearRaceBroken.cfg`（`AtomicCAS = FALSE`）：TLC 在 8 个状态内给出确定反例 `Invariant ActiveSessionPreserved is violated`，复现旧 T1 401 误清已提交新会话 T2。
+  - `Chat401ClearRaceFixed.cfg`（`AtomicCAS = TRUE`，对应 `ChatRepository.invalidateIfCurrent` 在 `sessionMutex + localStateLock` 下原子检查并清理）：TLC 穷举 6 states / 4 distinct，**无错误**。
+- **`formal/ChatCacheCoherency.tla`**（新增 `CHAT-CACHE-01`，对应 `server/chat/chat_server.py` 阶段 1 版本化只读缓存）：
+  - 建模 `ChatStore` 写事务（递增 `pathSeq` + `fileSig` + 清缓存）、拉黑操作以及绕过 `ChatStore` 的外部裸 `sqlite3` 写入（仅改变 `fileSig`）。
+  - `ChatCacheCoherency.cfg`（`MaxSeq = 3`）：TLC 穷举 239 states / 112 distinct，**`CacheMatchesTruth` 与 `BlacklistNeverBypassed` 均无错误**。
+
+### 9.2 已修复并纳入回归/属性测试的反例闭环
+
+- **前序已闭环（12 项 + 既有已修项）**：`AS-01/02/03/04/05/07/08`、`CHG-02/03/04/07/08`、`RT-06/07/08`、`INV-AUTH-02/04/07/08`、`ELE-ACCT-01`、`QZXY-WALLET-PARTIAL-01`、`PB-01`。
+- **本轮新增修复并闭环（4 项）**：
+  - `AS-07` 深化反例（阶段 3 属性测试 `seed=298298418847484161` 发现 `"已占用，空闲时可借"` 返回 `true`）：已调整 `ZfRoomParser.isFree` 将「已占用/被占用/上课/有课/已借/维修/停用/禁用」前置至正面关键词之前。
+  - `PB-03`：`PddAdapter` 与 `TaobaoAdapter` 改为 `ResolverStyle.STRICT` 的 `DateTimeFormatter`，拒绝 `2026-02-31` 进位与尾随脏字符。
+  - `BPM-DAYS-01`：`BpmFormParser.auditSubmission` 增加请假天数数值域审计（拒绝 `<= 0`、`> 365`、非数字与非有限值）。
+  - `PB-04`：`BusRepository.loadStationLines` 在发请求前拒绝缺失 `(0.0, 0.0)` / 非有限 / 越界坐标。
+- **保留待产品确认的业务歧义项**：`AS-06`（缺课程号与带课程号同名记录是否必为同课）、`INV-AUTH-06`（失败登录是否保留最后尝试学号提示）、`PB-05`（公交上游是否保证站点 `order` 唯一）。

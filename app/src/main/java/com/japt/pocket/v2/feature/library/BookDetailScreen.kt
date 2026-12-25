@@ -1,7 +1,10 @@
 package com.japt.pocket.v2.feature.library
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -42,7 +46,7 @@ import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.library.LibBookDetail
 import com.japt.pocket.v2.data.library.LibBorrowKind
 import com.japt.pocket.v2.data.library.LibBorrowPage
-import com.japt.pocket.v2.data.library.LibClient
+import com.japt.pocket.v2.data.library.LibraryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -61,7 +65,7 @@ sealed interface BookDetailState {
 
 @HiltViewModel
 class BookDetailViewModel @Inject constructor(
-    private val libClient: LibClient,
+    private val libraryRepository: LibraryRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<BookDetailState>(BookDetailState.Loading)
@@ -93,7 +97,7 @@ class BookDetailViewModel @Inject constructor(
             if (session != bookSession) return@launch
             _state.value = BookDetailState.Loading
             try {
-                val detail = libClient.bookDetail(recno)
+                val detail = libraryRepository.bookDetail(recno)
                 if (session == bookSession) _state.value = BookDetailState.Ready(detail)
             } catch (e: CancellationException) {
                 throw e
@@ -120,7 +124,7 @@ class BookDetailViewModel @Inject constructor(
         val session = bookSession
         expressCheckJob = viewModelScope.launch {
             val result = try {
-                when (val page = libClient.loadBorrowPage(detail.bookRecno, LibBorrowKind.EXPRESS)) {
+                when (val page = libraryRepository.loadBorrowPage(detail.bookRecno, LibBorrowKind.EXPRESS)) {
                     is LibBorrowPage.ExpressCopies -> ExpressAvailability.Available(page)
                     is LibBorrowPage.Unavailable -> ExpressAvailability.Unavailable(page.message)
                     is LibBorrowPage.Form -> ExpressAvailability.Unknown
@@ -168,7 +172,7 @@ class BookDetailViewModel @Inject constructor(
         _borrowState.value = LibraryBorrowUiState.Loading(detail, kind)
         borrowLoadJob = viewModelScope.launch {
             try {
-                val page = libClient.loadBorrowPage(detail.bookRecno, kind)
+                val page = libraryRepository.loadBorrowPage(detail.bookRecno, kind)
                 if (session != bookSession) return@launch
                 if (kind == LibBorrowKind.EXPRESS) {
                     expressAvailability = when (page) {
@@ -208,7 +212,7 @@ class BookDetailViewModel @Inject constructor(
         )
         borrowLoadJob = viewModelScope.launch {
             try {
-                val page = libClient.prepareExpressTrolley(detail.bookRecno, barcode)
+                val page = libraryRepository.prepareExpressTrolley(detail.bookRecno, barcode)
                 if (session != bookSession) return@launch
                 when (page) {
                     is LibBorrowPage.Form -> _borrowState.value = LibraryBorrowUiState.Ready(detail, page)
@@ -250,7 +254,7 @@ class BookDetailViewModel @Inject constructor(
         // 写请求不放进可取消的加载任务：即使页面关闭，也让已经发出的请求把确定结果写回。
         viewModelScope.launch {
             val next = try {
-                LibraryBorrowUiState.ResultState(detail, form.kind, libClient.submitBorrowForm(form, draft))
+                LibraryBorrowUiState.ResultState(detail, form.kind, libraryRepository.submitBorrowForm(form, draft))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -323,6 +327,7 @@ fun BookDetailScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("书目详情") },
@@ -374,10 +379,16 @@ fun BookDetailScreen(
                         ).filter { it.second.isNotBlank() }.forEach { (k, v) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top,
                             ) {
                                 Text(k, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(v, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    v,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                         if (d.summary.isNotBlank()) {
@@ -387,46 +398,61 @@ fun BookDetailScreen(
                     }
 
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("借阅服务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (d.availableCount > 0) {
-                                "在馆图书可尝试预借或借书易；具体可用的借阅方式以图书馆页面为准。"
-                            } else {
-                                "已外借图书可预约，到馆后按图书馆通知取书。"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            onClick = { viewModel.openBorrow(recno) },
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            MorphIcon(AppIcons.EventNote, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("预约 / 借书")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("借阅服务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    if (d.availableCount > 0) "在馆可预借或借书易" else "已外借可提交预约",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = { viewModel.openBorrow(recno) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                MorphIcon(AppIcons.EventNote, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("预约 / 借书", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
 
                     if (d.copies.isNotEmpty()) {
-                        ExpressiveSectionHeader(title = "馆藏复本（${d.copies.size} 册）")
-                        d.copies.forEach { copy ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ExpressiveSectionHeader(title = "馆藏复本（${d.copies.size} 册）")
                             BentoCard(modifier = Modifier.fillMaxWidth()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(copy.local.ifBlank { copy.lib }, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            listOf(copy.callNo, copy.barcode).filter { it.isNotBlank() }.joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                d.copies.forEachIndexed { idx, copy ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                         )
                                     }
-                                    StatusPill(
-                                        text = copy.state.ifBlank { "未知" },
-                                        containerColor = if (copy.available) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = if (copy.available) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(copy.local.ifBlank { copy.lib }, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                listOf(copy.callNo, copy.barcode).filter { it.isNotBlank() }.joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        StatusPill(
+                                            text = copy.state.ifBlank { "未知" },
+                                            containerColor = if (copy.available) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = if (copy.available) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

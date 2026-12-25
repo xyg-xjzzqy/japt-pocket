@@ -103,6 +103,11 @@ class TokenStore private constructor(
         get() = prefs.getString(KEY_CHAT_NICKNAME, null)
         set(value) = putOrRemove(KEY_CHAT_NICKNAME, value)
 
+    /** 签发当前聊天会话时绑定到服务端审批的学号；换号后不能复用旧会话。 */
+    var chatStudentId: String?
+        get() = prefs.getString(KEY_CHAT_STUDENT_ID, null)
+        set(value) = putOrRemove(KEY_CHAT_STUDENT_ID, value)
+
     var portalCookiesJson: String?
         get() = prefs.getString(KEY_PORTAL_COOKIES, null)
         set(value) = putOrRemove(KEY_PORTAL_COOKIES, value)
@@ -180,6 +185,7 @@ class TokenStore private constructor(
             .remove(KEY_CHAT_TOKEN)
             .remove(KEY_CHAT_USER_ID)
             .remove(KEY_CHAT_NICKNAME)
+            .remove(KEY_CHAT_STUDENT_ID)
             .apply()
     }
 
@@ -213,6 +219,7 @@ class TokenStore private constructor(
         private const val KEY_CHAT_TOKEN = "chat_token_enc"
         private const val KEY_CHAT_USER_ID = "chat_user_id"
         private const val KEY_CHAT_NICKNAME = "chat_nickname"
+        private const val KEY_CHAT_STUDENT_ID = "chat_student_id"
 
         private fun createEncryptedPrefs(context: Context): SharedPreferences {
             fun open(): SharedPreferences {

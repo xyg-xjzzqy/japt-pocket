@@ -1,10 +1,29 @@
 package com.japt.pocket.v2.core.json
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+
+/** 全仓共享的标准 Json 实例，避免各 parser/repository 重复构造配置相同的序列化器。 */
+object AppJson {
+    val Lenient: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        explicitNulls = false
+    }
+
+    val LenientWithDefaults: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        explicitNulls = false
+        encodeDefaults = true
+    }
+}
 
 object JsonTree {
 
@@ -62,4 +81,24 @@ object JsonTree {
     fun JsonObject.doubleOf(vararg keys: String): Double? = keys.firstNotNullOfOrNull { k ->
         (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull()
     }
+
+    fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+
+    fun JsonObject.intOrNull(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()
+
+    fun JsonObject.doubleOrNull(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull()
+
+    fun JsonObject.boolOrNull(key: String): Boolean? =
+        when ((this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()) {
+            "true", "1", "yes", "y" -> true
+            "false", "0", "no", "n" -> false
+            else -> null
+        }
+
+    fun JsonObject.objOrNull(key: String): JsonObject? = this[key] as? JsonObject
+
+    fun JsonObject.arrOrNull(key: String): JsonArray? = this[key] as? JsonArray
 }

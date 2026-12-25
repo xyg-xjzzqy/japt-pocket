@@ -553,6 +553,77 @@ class MessageCenterRepositoryTest {
         }
     }
 
+    @Test
+    fun refreshFallsBackToDefaultTodoConditionWhenSimpleTodoBodyFails() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        every { auth.currentCasAccountEpoch() } returns 1L
+        coEvery {
+            portal.get("api/uppmessage/message/queryUserMessagePage", any())
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject { put("list", kotlinx.serialization.json.buildJsonArray {}) },
+        )
+        coEvery {
+            portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", MessageCenterRepository.TODO_PAGE_BODY)
+        } returns PortalClient.Envelope(
+            success = false,
+            message = "false",
+            statusCode = 500,
+            data = null,
+            httpCode = 200,
+        )
+        coEvery {
+            portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", MessageCenterRepository.TODO_CONDITION_PAGE_BODY)
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = buildJsonObject {
+                put("list", kotlinx.serialization.json.buildJsonArray {
+                    add(buildJsonObject {
+                        put("itemId", "t-cond")
+                        put("itemTitle", "请假审批待办")
+                        put("isRead", "0")
+                    })
+                })
+            },
+        )
+        coEvery {
+            portal.get("api/uppcard/affairCenter/queryTabItems", mapOf("isCount" to "1"))
+        } returns PortalClient.Envelope(
+            success = true,
+            message = "ok",
+            statusCode = 200,
+            data = kotlinx.serialization.json.buildJsonArray {
+                add(buildJsonObject { put("tabId", "todo"); put("count", 1) })
+            },
+        )
+        coEvery {
+            cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
+        } returns null
+        coEvery {
+            cache.put(
+                MessageCenterRepository.CACHE_KEY,
+                AuthKind.CAS,
+                any<MessageCenterSnapshot>(),
+                any(),
+                any<Long>(),
+            )
+        } just Runs
+
+        val result = repo(portal, cache, auth).refresh()
+
+        assertEquals(null, result.todosError)
+        assertEquals(listOf("请假审批待办"), result.snapshot!!.todos.map { it.title })
+        coVerify(exactly = 1) {
+            portal.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", MessageCenterRepository.TODO_CONDITION_PAGE_BODY)
+        }
+    }
+
     private suspend inline fun <reified T : Throwable> expectFailure(
         crossinline block: suspend () -> Unit,
     ): T {

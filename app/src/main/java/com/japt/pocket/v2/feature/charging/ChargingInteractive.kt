@@ -39,6 +39,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Surface
@@ -346,10 +347,16 @@ internal fun ChargingLoginDialog(
                     Text("2  安全验证", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     if (canRefreshChargingCaptcha(login)) {
-                        TextButton(onClick = onRefreshCaptcha, enabled = !busy && !login.sliderVerifying) {
+                        HyperInlineAction(
+                            onClick = onRefreshCaptcha,
+                            enabled = !busy && !login.sliderVerifying,
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            textStyle = MaterialTheme.typography.labelMedium,
+                        ) {
                             MorphIcon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("换一张")
+                            Text("换一张", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -579,9 +586,9 @@ internal fun ChargingLoginDialog(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "仅用于登录闪开官方账号。图形验证码由你手动完成，短信验证码只提交给闪开登录接口，不读取短信、不保存验证码。",
+                    "使用闪开手机号验证码登录，不保存验证码。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -802,8 +809,7 @@ internal fun ChargingConfirmDialog(
  */
 internal const val OFFICIAL_CHARGING_MINI_PROGRAM_NAME = "闪开来电"
 internal const val OFFICIAL_CHARGING_MINI_PROGRAM_SEARCH_GUIDE =
-    "微信未向第三方应用开放「闪开来电」充值页的直达入口，无法自动打开充值页。\n\n" +
-        "请复制小程序名称，打开微信搜索「闪开来电」官方小程序，在官方页面内完成充值。本应用不会代扣款或保存支付信息。"
+    "请复制名称，在微信搜索「闪开来电」官方小程序完成充值。"
 
 @Composable
 internal fun ChargingRechargeDialog(

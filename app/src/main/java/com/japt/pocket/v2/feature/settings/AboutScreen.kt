@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.settings
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.Intent
 import android.net.Uri
@@ -103,7 +105,7 @@ fun AboutScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -114,7 +116,7 @@ fun AboutScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = appScaffoldContainerColor(),
                 ),
             )
         },
@@ -142,7 +144,7 @@ fun AboutScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(AppSpacing.HeroPadding),
+                        .padding(AppSpacing.CardPadding),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -173,142 +175,146 @@ fun AboutScreen(
             }
 
             // ② 赞助支持
-            AboutSectionLabel("支持作者")
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                AboutSectionLabel("支持作者")
 
-            Surface(
-                onClick = onOpenSponsor,
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(AppSpacing.HeroPadding),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                Surface(
+                    onClick = onOpenSponsor,
+                    shadowElevation = AppElevation.Card,
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(AppRadii.Nested),
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(46.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(AppSpacing.CardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            MorphIcon(
-                                icon = AppIcons.VolunteerHeart,
-                                contentDescription = null,
-                                size = 24.dp,
-                                active = true,
-                                drawOnEnter = true,
+                        Surface(
+                            shape = RoundedCornerShape(AppRadii.Nested),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                MorphIcon(
+                                    icon = AppIcons.VolunteerHeart,
+                                    contentDescription = null,
+                                    size = 24.dp,
+                                    active = true,
+                                    drawOnEnter = true,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "赞助支持",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "请作者喝杯咖啡，感谢你的支持",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "赞助支持",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "请作者喝杯咖啡，感谢你的支持",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        MorphIcon(
+                            icon = AppIcons.ChevronRight,
+                            contentDescription = "查看赞助支持",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            size = 20.dp,
                         )
                     }
-                    MorphIcon(
-                        icon = AppIcons.ChevronRight,
-                        contentDescription = "查看赞助支持",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 20.dp,
-                    )
                 }
             }
 
             // ③ 技术栈
-            AboutSectionLabel("技术栈")
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                AboutSectionLabel("技术栈")
 
-            Surface(
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(AppSpacing.CardPadding),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    shadowElevation = AppElevation.Card,
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    TECH_STACK_TAGS.forEach { tag ->
-                        StatusPill(
-                            text = tag,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        )
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(AppSpacing.CardPadding),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TECH_STACK_TAGS.forEach { tag ->
+                            StatusPill(
+                                text = tag,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
             }
 
             // ④ 开源项目
-            AboutSectionLabel("开源项目")
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                AboutSectionLabel("开源项目")
 
-            Surface(
-                shadowElevation = AppElevation.Card,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    OPEN_SOURCE_ITEMS.forEachIndexed { idx, item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(
-                                    when {
-                                        OPEN_SOURCE_ITEMS.size == 1 -> MaterialTheme.shapes.large
-                                        idx == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-                                        idx == OPEN_SOURCE_ITEMS.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
-                                        else -> RoundedCornerShape(0.dp)
-                                    },
+                Surface(
+                    shadowElevation = AppElevation.Card,
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        OPEN_SOURCE_ITEMS.forEachIndexed { idx, item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(
+                                        when {
+                                            OPEN_SOURCE_ITEMS.size == 1 -> MaterialTheme.shapes.large
+                                            idx == 0 -> RoundedCornerShape(topStart = AppRadii.Card, topEnd = AppRadii.Card)
+                                            idx == OPEN_SOURCE_ITEMS.lastIndex -> RoundedCornerShape(bottomStart = AppRadii.Card, bottomEnd = AppRadii.Card)
+                                            else -> RoundedCornerShape(0.dp)
+                                        },
+                                    )
+                                    .clickable { openUrl(item.url) }
+                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                .clickable { openUrl(item.url) }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatusPill(
-                                text = item.license,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            MorphIcon(
-                                icon = AppIcons.OpenInNew,
-                                contentDescription = "打开主页",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                size = 17.dp,
-                            )
-                        }
-                        if (idx != OPEN_SOURCE_ITEMS.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            )
+                                StatusPill(
+                                    text = item.license,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                MorphIcon(
+                                    icon = AppIcons.OpenInNew,
+                                    contentDescription = "打开主页",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    size = 17.dp,
+                                )
+                            }
+                            if (idx != OPEN_SOURCE_ITEMS.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = AppSpacing.CardPadding),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                )
+                            }
                         }
                     }
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -319,6 +325,5 @@ private fun AboutSectionLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp),
     )
 }

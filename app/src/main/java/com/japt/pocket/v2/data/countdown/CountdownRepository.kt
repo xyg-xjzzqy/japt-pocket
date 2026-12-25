@@ -28,13 +28,20 @@ data class CampusCountdown(
     val category: CountdownCategory = CountdownCategory.EXAM,
     /** ISO 日期 yyyy-MM-dd */
     val date: String,
-    /** 可选时间点，如 09:00 */
+    /** 可选时间点或时段，如 09:00 或 09:00-11:00 */
     val time: String = "",
     /** 可选地点 / 考场 / 座位 */
     val location: String = "",
     val note: String = "",
     val pinned: Boolean = false,
+    /** 非空表示来自服务器下发的考试安排，用于增量同步与防重复。 */
+    val sourceKey: String = "",
+    /** 用户手动编辑过服务器下发的考试条目标记：后续同步不会覆盖用户改动。 */
+    val userModified: Boolean = false,
 ) {
+    val isFromServer: Boolean
+        get() = sourceKey.isNotBlank()
+
     fun daysRemaining(today: LocalDate = CampusTime.today()): Long? =
         runCatching { ChronoUnit.DAYS.between(today, LocalDate.parse(date)) }.getOrNull()
 
@@ -43,8 +50,20 @@ data class CampusCountdown(
 }
 
 @Serializable
+data class ServerExamSyncMeta(
+    val term: String = "",
+    val selectedClassName: String = "",
+    val matchedClassName: String = "",
+    val matchedByStudentId: Boolean = false,
+    val syncedAtMillis: Long = 0L,
+    val serverRowCount: Int = 0,
+)
+
+@Serializable
 data class CountdownSnapshot(
     val items: List<CampusCountdown> = emptyList(),
+    val syncMeta: ServerExamSyncMeta? = null,
+    val dismissedSourceKeys: Set<String> = emptySet(),
 )
 
 data class CountdownPreset(
@@ -66,27 +85,79 @@ class CountdownRepository @Inject constructor(
     // 快速连续点击会让两个协程基于同一旧快照提交，后写者静默覆盖先写者。
     private val writeMutex = Mutex()
 
-    fun observeAll(): Flow<List<CampusCountdown>> =
+    fun observeSnapshot(): Flow<CountdownSnapshot> =
         cacheStore.observe(CACHE_KEY, CountdownSnapshot.serializer()).map { snap ->
-            sortItems(snap?.value?.items.orEmpty())
+            val raw = snap?.value ?: CountdownSnapshot()
+            raw.copy(items = sortItems(raw.items))
         }
 
+    fun observeAll(): Flow<List<CampusCountdown>> =
+        observeSnapshot().map { it.items }
+
     suspend fun upsert(item: CampusCountdown) = writeMutex.withLock {
-        val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
-        val next = current.filterNot { it.id == item.id } + item
-        cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
+        val snap = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val existing = snap.items.firstOrNull { it.id == item.id }
+        val savedItem = if (existing != null && existing.isFromServer) {
+            item.copy(sourceKey = existing.sourceKey, userModified = true)
+        } else {
+            item
+        }
+        val next = snap.items.filterNot { it.id == savedItem.id } + savedItem
+        cacheStore.put(
+            CACHE_KEY,
+            owner = null,
+            value = snap.copy(items = sortItems(next)),
+            serializer = CountdownSnapshot.serializer(),
+        )
     }
 
     suspend fun delete(id: String) = writeMutex.withLock {
-        val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
-        val next = current.filterNot { it.id == id }
-        cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
+        val snap = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val removed = snap.items.firstOrNull { it.id == id }
+        val nextItems = snap.items.filterNot { it.id == id }
+        val nextDismissed = if (removed != null && removed.isFromServer) {
+            snap.dismissedSourceKeys + removed.sourceKey
+        } else {
+            snap.dismissedSourceKeys
+        }
+        cacheStore.put(
+            CACHE_KEY,
+            owner = null,
+            value = snap.copy(items = sortItems(nextItems), dismissedSourceKeys = nextDismissed),
+            serializer = CountdownSnapshot.serializer(),
+        )
     }
 
     suspend fun togglePin(id: String) = writeMutex.withLock {
-        val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value?.items.orEmpty()
-        val next = current.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }
-        cacheStore.put(CACHE_KEY, owner = null, value = CountdownSnapshot(sortItems(next)), serializer = CountdownSnapshot.serializer())
+        val snap = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val next = snap.items.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }
+        cacheStore.put(
+            CACHE_KEY,
+            owner = null,
+            value = snap.copy(items = sortItems(next)),
+            serializer = CountdownSnapshot.serializer(),
+        )
+    }
+
+    suspend fun applyServerExams(
+        incoming: List<CampusCountdown>,
+        meta: ServerExamSyncMeta,
+        resetUserOverrides: Boolean = false,
+    ): CountdownSnapshot = writeMutex.withLock {
+        val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val merged = mergeServerExams(
+            current = current,
+            incoming = incoming,
+            meta = meta,
+            resetUserOverrides = resetUserOverrides,
+        )
+        cacheStore.put(
+            CACHE_KEY,
+            owner = null,
+            value = merged,
+            serializer = CountdownSnapshot.serializer(),
+        )
+        merged
     }
 
     companion object {
@@ -107,5 +178,68 @@ class CountdownRepository @Inject constructor(
                     .thenBy { it.daysRemaining(today) ?: Long.MAX_VALUE }
                     .thenBy { it.time },
             )
+
+        /**
+         * 将服务器下发的考试安排与本地倒计时安全合并：
+         * 1. 用户自建倒计时（sourceKey 为空）始终完整保留；
+         * 2. 用户手动修改过的服务器考试（userModified=true）在普通同步时绝不被覆盖；
+         * 3. 用户手动删除的服务器考试会进入 dismissedSourceKeys，普通同步不会复活；
+         * 4. 切换班级或点击“恢复服务器原表”时清理旧班/旧覆盖状态，干净同步新表。
+         */
+        fun mergeServerExams(
+            current: CountdownSnapshot,
+            incoming: List<CampusCountdown>,
+            meta: ServerExamSyncMeta,
+            resetUserOverrides: Boolean = false,
+            today: LocalDate = CampusTime.today(),
+        ): CountdownSnapshot {
+            val manualItems = current.items.filterNot { it.isFromServer }
+            val existingByKey = current.items
+                .filter { it.isFromServer }
+                .associateBy { it.sourceKey }
+            val classChanged = !current.syncMeta?.matchedClassName.isNullOrBlank() &&
+                meta.matchedClassName.isNotBlank() &&
+                current.syncMeta?.matchedClassName != meta.matchedClassName
+            val activeDismissed = if (resetUserOverrides || classChanged) {
+                emptySet()
+            } else {
+                current.dismissedSourceKeys
+            }
+
+            val incomingKeys = HashSet<String>(incoming.size)
+            val mergedServer = mutableListOf<CampusCountdown>()
+
+            for (serverItem in incoming) {
+                val key = serverItem.sourceKey
+                if (key.isBlank()) continue
+                incomingKeys += key
+                if (key in activeDismissed) continue
+
+                val existing = existingByKey[key]
+                if (existing != null && existing.userModified && !resetUserOverrides && !classChanged) {
+                    mergedServer += existing
+                } else {
+                    mergedServer += serverItem.copy(
+                        id = existing?.id ?: serverItem.id,
+                        pinned = existing?.pinned ?: serverItem.pinned,
+                        userModified = false,
+                    )
+                }
+            }
+
+            if (!resetUserOverrides && !classChanged) {
+                existingByKey.values.forEach { old ->
+                    if (old.userModified && old.sourceKey !in incomingKeys && old.sourceKey !in activeDismissed) {
+                        mergedServer += old
+                    }
+                }
+            }
+
+            return CountdownSnapshot(
+                items = sortItems(manualItems + mergedServer, today = today),
+                syncMeta = meta,
+                dismissedSourceKeys = activeDismissed,
+            )
+        }
     }
 }

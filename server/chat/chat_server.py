@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Small, dependency-free HTTPS chat backend for JAPT Pocket.
 
-The server exposes one campus chat room. Every chat API except /api/v1/health
-requires a bearer token obtained by logging in with the shared chat password.
-Passwords are stored as PBKDF2 hashes in config.json; bearer tokens are stored
-as SHA-256 hashes in SQLite.
+The server exposes one campus chat room. Chat access is requested with a
+student id and device id, approved in the protected monitor dashboard and
+checked again on every authenticated request. A unified student-id blacklist
+overrides applications and revokes existing sessions immediately. Bearer
+tokens are stored only as SHA-256 hashes in SQLite; the legacy shared chat
+password no longer grants access.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import getpass
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -24,26 +29,77 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from bisect import bisect_right
 from collections import defaultdict, deque
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+try:
+    from exam_schedule import (
+        ExamImportError,
+        MAX_EXAM_XLSX_BYTES,
+        filter_exams_for_student,
+        find_best_matching_class_key,
+        normalize_class_key,
+        parse_exam_xlsx,
+    )
+except ImportError:
+    from .exam_schedule import (
+        ExamImportError,
+        MAX_EXAM_XLSX_BYTES,
+        filter_exams_for_student,
+        find_best_matching_class_key,
+        normalize_class_key,
+        parse_exam_xlsx,
+    )
 
 
-MAX_BODY_BYTES = 16_384
+MAX_BODY_BYTES = 65_536
+MAX_EXAM_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
+MAX_CAS_RESPONSE_BYTES = 65_536
+CAS_TICKET_RE = re.compile(r"^ST-[A-Za-z0-9._-]{8,512}$")
+CAS_DEFAULT_VALIDATE_URL = "https://cas.japt.com.cn:6080/lyuapServer/p3/serviceValidate"
+CAS_DEFAULT_SERVICE = "http://zhjz.japt.com.cn:14106/"
+MAX_AVATAR_BYTES = 32_768
 SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 ONLINE_WINDOW_MS = 120_000
+LAST_SEEN_TOUCH_INTERVAL_MS = 15_000
+_AUTH_CACHE_MAX = 512
+_MSG_WINDOW_LIMIT = 200
+_PATH_WRITE_LOCK = threading.Lock()
+_PATH_WRITE_SEQ: dict[str, int] = {}
 MONITOR_SESSION_COOKIE = "japt_monitor_session"
 MONITOR_SESSION_TTL_MS = 8 * 60 * 60 * 1000
 MONITOR_ONLINE_LIST_LIMIT = 100
 MONITOR_RECENT_LIMIT = 50
 MONITOR_ACTIVITY_MINUTES = 30
+MONITOR_MESSAGE_LIMIT = 50
+MAX_CHAT_USERS = 100
+MAX_SEARCH_CHARS = 100
+MAX_MUTE_MINUTES = 43_200
+MAX_DELETE_IDS = 200
+MAX_SQLITE_INT = 9_223_372_036_854_775_807
 MAX_MESSAGE_CHARS = 500
 MAX_NICKNAME_CHARS = 16
+MAX_REASON_CHARS = 200
+MAX_DEVICE_ID_CHARS = 128
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+STUDENT_ID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+USER_ID_RE = re.compile(r"^u_[A-Za-z0-9_-]{1,60}$")
+LEGACY_NICKNAME_RE = re.compile(r"^吉职同学([0-9]{4})$")
+AVATAR_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]*={0,2})$")
+MESSAGE_RECALL_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/recall$")
+MONITOR_MUTE_PATH_RE = re.compile(r"^/monitor/api/users/(u_[A-Za-z0-9_-]{1,60})/mute$")
+MONITOR_UNMUTE_PATH_RE = re.compile(r"^/monitor/api/users/(u_[A-Za-z0-9_-]{1,60})/unmute$")
+CHINA_TZ = timezone(timedelta(hours=8))
 
 
 def now_ms() -> int:
@@ -76,6 +132,91 @@ def validate_nickname(value: object) -> str | None:
     return text
 
 
+def validate_student_id(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValidationError("学号需为 4 至 32 位字母或数字")
+    text = value.strip()
+    if STUDENT_ID_RE.fullmatch(text) is None:
+        raise ValidationError("学号需为 4 至 32 位字母或数字")
+    return text
+
+
+def validate_device_id(value: object) -> str:
+    """Validate the opaque device supplied by a chat client.
+
+    The approval flow intentionally does not require a particular device-id
+    format; clients in the wild already send ids shorter than the legacy
+    login format. Keep it printable, bounded and non-empty instead.
+    """
+    if not isinstance(value, str):
+        raise ValidationError("设备标识无效")
+    text = value.strip()
+    if not 1 <= len(text) <= MAX_DEVICE_ID_CHARS:
+        raise ValidationError("设备标识无效")
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in text):
+        raise ValidationError("设备标识无效")
+    return text
+
+
+def validate_reason(value: object, *, required: bool = True) -> str:
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise ValidationError("请填写原因")
+    text = value.strip()
+    if not text or len(text) > MAX_REASON_CHARS:
+        raise ValidationError("请填写原因（1 至 200 个字符）")
+    if any(unicodedata.category(ch)[0] == "C" for ch in text):
+        raise ValidationError("原因包含无效字符")
+    return text
+
+
+def mask_device_id(value: str) -> str:
+    """Return a short non-reversible-looking fingerprint for the dashboard."""
+    if len(value) <= 2:
+        # Keep even very short opaque client identifiers out of the dashboard.
+        return f"已隐藏（{len(value)} 位）"
+    if len(value) <= 8:
+        return value[:1] + "…" + value[-1:]
+    return value[:4] + "…" + value[-4:]
+
+
+def validate_avatar(value: object) -> str | None:
+    """Validate an avatar data URL and its decoded image signature."""
+    if not isinstance(value, str):
+        return None
+    if value == "":
+        return ""
+    match = AVATAR_DATA_URL_RE.fullmatch(value)
+    if match is None:
+        return None
+    mime = match.group(1)
+    encoded = match.group(2)
+    if not encoded or len(encoded) % 4 != 0:
+        return None
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not 1 <= len(raw) <= MAX_AVATAR_BYTES:
+        return None
+    # Reject non-canonical base64 so clients and the database agree byte-for-byte.
+    if base64.b64encode(raw).decode("ascii") != encoded:
+        return None
+    if mime == "jpeg":
+        if not raw.startswith(b"\xff\xd8\xff"):
+            return None
+    elif mime == "png":
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            return None
+    elif mime == "webp":
+        if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+            return None
+    else:
+        return None
+    return value
+
+
 def validate_message(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -87,18 +228,192 @@ def validate_message(value: object) -> str | None:
     return text
 
 
+def format_muted_until(muted_until: int) -> str:
+    moment = datetime.fromtimestamp(muted_until / 1000.0, tz=CHINA_TZ)
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def like_pattern(value: str) -> str:
+    return "%" + escape_like(value.lower()) + "%"
+
+
+class UserMutedError(Exception):
+    def __init__(self, muted_until: int):
+        super().__init__("user is muted")
+        self.muted_until = int(muted_until)
+
+
+class UserNotFoundError(LookupError):
+    pass
+
+
+class MessageNotFoundError(LookupError):
+    pass
+
+
+class MessageForbiddenError(PermissionError):
+    pass
+
+
+class ValidationError(ValueError):
+    """A user-facing validation failure (HTTP 400)."""
+
+
+class ChatAccessError(Exception):
+    """A denied chat-access operation with a stable machine-readable state."""
+
+    def __init__(self, code: str, message: str, http_status: int = 403):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.http_status = http_status
+
+
+class ApplicationNotFoundError(LookupError):
+    pass
+
+
+class BlacklistNotFoundError(LookupError):
+    pass
+
+
+class CasVerificationError(Exception):
+    """The CAS ticket could not prove the claimed student's identity."""
+
+    def __init__(self, message: str, http_status: int = 401):
+        super().__init__(message)
+        self.message = message
+        self.http_status = http_status
+
+
+class _RejectCasRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a ticket-bearing validation request to another URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class CasIdentityVerifier:
+    """Validate a one-time CAS service ticket directly with the school IdP.
+
+    The browser/app never gets to assert an arbitrary student id: the server
+    redeems the ticket for the fixed portal service and compares CAS's returned
+    principal with the claimed id. The ticket is consumed by CAS on success.
+    """
+
+    def __init__(
+        self,
+        validate_url: str = CAS_DEFAULT_VALIDATE_URL,
+        service: str = CAS_DEFAULT_SERVICE,
+        timeout_seconds: float = 8.0,
+    ):
+        self.validate_url = validate_url
+        self.service = service
+        self.timeout_seconds = timeout_seconds
+        self._opener = urllib.request.build_opener(_RejectCasRedirect())
+
+    def verify(self, ticket: object, claimed_student_id: object) -> str:
+        claimed = validate_student_id(claimed_student_id)
+        if not isinstance(ticket, str) or CAS_TICKET_RE.fullmatch(ticket.strip()) is None:
+            raise CasVerificationError("请重新登录统一身份认证后再试")
+        query = urlencode({"service": self.service, "ticket": ticket.strip()})
+        separator = "&" if "?" in self.validate_url else "?"
+        request = urllib.request.Request(
+            self.validate_url + separator + query,
+            headers={"Accept": "application/xml", "User-Agent": "JAPT-Chat-CAS-Verifier/1.0"},
+            method="GET",
+        )
+        try:
+            with self._opener.open(request, timeout=self.timeout_seconds) as response:
+                # urllib follows only IdP-controlled redirects; read with a hard
+                # cap so a broken response cannot exhaust the worker.
+                raw = response.read(MAX_CAS_RESPONSE_BYTES + 1)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            sys.stderr.write(f"[japt-chat] CAS validation unavailable: {type(exc).__name__}\n")
+            raise CasVerificationError("暂时无法验证统一身份认证，请稍后重试", 503) from exc
+        if len(raw) > MAX_CAS_RESPONSE_BYTES:
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503)
+        try:
+            text = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503) from exc
+        if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503)
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError as exc:
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503) from exc
+        namespace = "{http://www.yale.edu/tp/cas}"
+        if root.find(f".//{namespace}authenticationFailure") is not None:
+            raise CasVerificationError("统一身份认证已过期，请重新登录后再试")
+        user_node = root.find(f".//{namespace}authenticationSuccess/{namespace}user")
+        if user_node is None or not user_node.text or not user_node.text.strip():
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503)
+        try:
+            verified = validate_student_id(user_node.text.strip())
+        except ValidationError as exc:
+            raise CasVerificationError("统一身份认证响应异常，请稍后重试", 503) from exc
+        if not hmac.compare_digest(verified.casefold(), claimed.casefold()):
+            raise CasVerificationError("学号与统一身份认证不一致，请重新登录统一身份认证", 403)
+        return verified
+
+
 class ChatStore:
+    _MESSAGE_SELECT = (
+        "SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at, "
+        "m.revision, m.recalled_at, m.recalled_by "
+        "FROM messages m JOIN users u ON u.id = m.sender_id "
+    )
+
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
+        self._canon_path = os.path.abspath(self.db_path)
+        self._wal_path = self.db_path + "-wal"
+        self._cache_lock = threading.Lock()
+        self._auth_cache: dict[str, tuple[tuple[int, int, int, int, int], dict, int, int]] = {}
+        self._msg_cache: tuple[tuple[int, int, int, int, int], int, int, list[dict], list[int], bool] | None = None
         self.init_schema()
+
+    def _path_seq(self) -> int:
+        with _PATH_WRITE_LOCK:
+            return _PATH_WRITE_SEQ.get(self._canon_path, 0)
+
+    def _bump_path_seq(self) -> int:
+        with _PATH_WRITE_LOCK:
+            seq = _PATH_WRITE_SEQ.get(self._canon_path, 0) + 1
+            _PATH_WRITE_SEQ[self._canon_path] = seq
+        with self._cache_lock:
+            self._auth_cache.clear()
+            self._msg_cache = None
+        return seq
+
+    def _db_sig(self) -> tuple[int, int, int, int, int]:
+        seq = self._path_seq()
+        try:
+            st_db = os.stat(self.db_path)
+            db_m, db_s = st_db.st_mtime_ns, st_db.st_size
+        except OSError:
+            db_m, db_s = 0, 0
+        try:
+            st_wal = os.stat(self._wal_path)
+            wal_m, wal_s = st_wal.st_mtime_ns, st_wal.st_size
+        except OSError:
+            wal_m, wal_s = 0, 0
+        return (seq, db_m, db_s, wal_m, wal_s)
 
     @contextmanager
     def connection(self):
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA busy_timeout=15000")
             conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
             yield conn
             conn.commit()
         except Exception:
@@ -107,16 +422,36 @@ class ChatStore:
         finally:
             conn.close()
 
+    @contextmanager
+    def _write_transaction(self):
+        """Serialize every write (especially revision allocation) up front."""
+        try:
+            with self.connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+        finally:
+            self._bump_path_seq()
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
     def init_schema(self) -> None:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     nickname TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
-                    last_seen INTEGER NOT NULL
+                    last_seen INTEGER NOT NULL,
+                    avatar TEXT NOT NULL DEFAULT '',
+                    avatar_version INTEGER NOT NULL DEFAULT 0,
+                    muted_until INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -139,141 +474,1289 @@ class ChatStore:
                     client_id TEXT NOT NULL,
                     text TEXT NOT NULL,
                     sent_at INTEGER NOT NULL,
+                    recalled_at INTEGER,
+                    recalled_by TEXT,
+                    revision INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(sender_id, client_id)
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    student_id TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    device_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending', 'approved', 'rejected')),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    reviewed_at INTEGER,
+                    reviewed_by TEXT,
+                    reject_reason TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_blacklist (
+                    student_id TEXT PRIMARY KEY COLLATE NOCASE,
+                    reason TEXT NOT NULL,
+                    added_by TEXT NOT NULL,
+                    added_at INTEGER NOT NULL,
+                    removed_by TEXT,
+                    removed_at INTEGER,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action TEXT NOT NULL,
+                    student_id TEXT NOT NULL COLLATE NOCASE,
+                    operator TEXT NOT NULL,
+                    reason TEXT,
+                    created_at INTEGER NOT NULL,
+                    detail TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS exam_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    term TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    row_count INTEGER NOT NULL,
+                    class_count INTEGER NOT NULL,
+                    uploaded_by TEXT NOT NULL,
+                    uploaded_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS exam_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    batch_id INTEGER NOT NULL REFERENCES exam_batches(id) ON DELETE CASCADE,
+                    source_key TEXT NOT NULL,
+                    class_name TEXT NOT NULL,
+                    class_key TEXT NOT NULL,
+                    student_count TEXT NOT NULL DEFAULT '',
+                    course_name TEXT NOT NULL,
+                    teacher TEXT NOT NULL DEFAULT '',
+                    exam_date TEXT NOT NULL,
+                    week_no TEXT NOT NULL DEFAULT '',
+                    weekday TEXT NOT NULL DEFAULT '',
+                    time_range TEXT NOT NULL DEFAULT '',
+                    start_time TEXT NOT NULL DEFAULT '',
+                    room_primary TEXT NOT NULL DEFAULT '',
+                    room_secondary TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            # Existing production databases predate avatars, mutes, recalls and
+            # sync revisions. Add each column independently without rebuilding
+            # tables, so old rows and references remain intact.
+            self._ensure_column(conn, "users", "avatar", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "users", "avatar_version", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "users", "muted_until", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "users", "student_id", "TEXT COLLATE NOCASE")
+            self._ensure_column(conn, "sessions", "device_id", "TEXT")
+            self._ensure_column(conn, "messages", "recalled_at", "INTEGER")
+            self._ensure_column(conn, "messages", "recalled_by", "TEXT")
+            self._ensure_column(conn, "messages", "revision", "INTEGER NOT NULL DEFAULT 0")
+
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('message_revision', 0)")
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('reset_epoch', 0)")
+            # Backfill only legacy rows (new messages always carry revision >= 1).
+            conn.execute("UPDATE messages SET revision = id WHERE revision = 0")
+            used_row = conn.execute(
+                """
+                SELECT COALESCE(MAX(revision), 0) AS max_revision,
+                       COALESCE(MAX(id), 0) AS max_id
+                FROM messages
+                """
+            ).fetchone()
+            used = max(int(used_row["max_revision"]), int(used_row["max_id"]))
+            # Never lower a revision high-water mark on restart (recalls/deletes
+            # can push it above both max(id) and the rows that still exist).
+            conn.execute(
+                "UPDATE meta SET value = MAX(value, ?) WHERE key = 'message_revision'",
+                (used,),
+            )
+            conn.execute("UPDATE meta SET value = MAX(value, 0) WHERE key = 'reset_epoch'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_sent ON messages(sent_at)")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_student "
+                "ON users(student_id) WHERE student_id IS NOT NULL"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_applications_status "
+                "ON chat_applications(status, updated_at)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_student "
+                "ON audit_logs(student_id, created_at)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_revision ON messages(revision)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_exam_entries_class_key "
+                "ON exam_entries(class_key, exam_date, start_time)"
+            )
+            # Pre-approval sessions were keyed only by device hash. They have no
+            # approved student binding, so they can never authenticate again.
+            conn.execute("DELETE FROM sessions WHERE device_id IS NULL")
 
     @staticmethod
     def _user_id(device_id: str) -> str:
+        """Legacy device-hash id, kept only to recognize old rows."""
         return "u_" + hashlib.sha256(("japt-chat:" + device_id).encode("utf-8")).hexdigest()[:24]
 
-    def _message_row(self, row: sqlite3.Row) -> dict:
+    @staticmethod
+    def _student_user_id(student_id: str) -> str:
+        return "u_" + hashlib.sha256(
+            ("japt-chat-student:" + student_id).encode("utf-8")
+        ).hexdigest()[:24]
+
+    @staticmethod
+    def _application_row(row: sqlite3.Row, blacklisted: bool = False) -> dict:
+        return {
+            "id": int(row["id"]),
+            "student_id": row["student_id"],
+            # The dashboard and clients only need a fingerprint for support;
+            # the complete device id never leaves the server.
+            "device_id": mask_device_id(str(row["device_id"])),
+            "status": row["status"],
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+            "reviewed_at": int(row["reviewed_at"]) if row["reviewed_at"] is not None else None,
+            "reviewed_by": row["reviewed_by"],
+            "reject_reason": row["reject_reason"],
+            "blacklisted": bool(blacklisted),
+        }
+
+    @staticmethod
+    def _blacklist_row(row: sqlite3.Row) -> dict:
+        return {
+            "student_id": row["student_id"],
+            "reason": row["reason"],
+            "added_by": row["added_by"],
+            "added_at": int(row["added_at"]),
+            "removed_by": row["removed_by"],
+            "removed_at": int(row["removed_at"]) if row["removed_at"] is not None else None,
+            "updated_at": int(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _audit_row(row: sqlite3.Row) -> dict:
+        detail = None
+        if row["detail"]:
+            try:
+                detail = json.loads(row["detail"])
+            except (TypeError, ValueError):
+                detail = row["detail"]
+        return {
+            "id": int(row["id"]),
+            "action": row["action"],
+            "student_id": row["student_id"],
+            "operator": row["operator"],
+            "reason": row["reason"],
+            "created_at": int(row["created_at"]),
+            "detail": detail,
+        }
+
+    def _audit(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        action: str,
+        student_id: str,
+        operator: str,
+        reason: str | None,
+        created_at: int,
+        detail: dict | None = None,
+        session_ref: str | None = None,
+    ) -> None:
+        payload = dict(detail or {})
+        if session_ref:
+            payload["sessionRef"] = session_ref
+        conn.execute(
+            """
+            INSERT INTO audit_logs(action, student_id, operator, reason, created_at, detail)
+            VALUES(?,?,?,?,?,?)
+            """,
+            (
+                action,
+                student_id,
+                operator,
+                reason,
+                created_at,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")) if payload else None,
+            ),
+        )
+
+    @staticmethod
+    def _user_row(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "nickname": row["nickname"],
+            "avatar": row["avatar"],
+            "avatarVersion": int(row["avatar_version"]),
+            "mutedUntil": int(row["muted_until"]),
+        }
+
+    @staticmethod
+    def _monitor_user_row(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "nickname": row["nickname"],
+            "avatarVersion": int(row["avatar_version"]),
+            "mutedUntil": int(row["muted_until"]),
+            "lastSeen": int(row["last_seen"]),
+        }
+
+    @staticmethod
+    def _message_row(row: sqlite3.Row) -> dict:
+        recalled_at = int(row["recalled_at"]) if row["recalled_at"] is not None else None
         return {
             "id": int(row["id"]),
             "senderId": row["sender_id"],
             "senderName": row["sender_name"],
             "text": row["text"],
             "sentAt": int(row["sent_at"]),
+            "revision": int(row["revision"]),
+            "recalled": recalled_at is not None,
+            "recalledAt": recalled_at,
+            "recalledBy": row["recalled_by"] if recalled_at is not None else None,
         }
+
+    def _fetch_message(self, conn: sqlite3.Connection, message_id: int) -> dict | None:
+        row = conn.execute(
+            self._MESSAGE_SELECT + "WHERE m.id = ?",
+            (message_id,),
+        ).fetchone()
+        return self._message_row(row) if row is not None else None
+
+    def _next_revision(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'message_revision'").fetchone()
+        current = int(row["value"]) if row is not None else 0
+        max_row = conn.execute(
+            "SELECT COALESCE(MAX(revision), 0) AS max_revision FROM messages"
+        ).fetchone()
+        next_revision = max(current, int(max_row["max_revision"])) + 1
+        conn.execute(
+            """
+            INSERT INTO meta(key, value) VALUES('message_revision', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (next_revision,),
+        )
+        return next_revision
+
+    def _fetch_application(
+        self, conn: sqlite3.Connection, student_id: str
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT * FROM chat_applications WHERE student_id = ?",
+            (student_id,),
+        ).fetchone()
+
+    def _ensure_approved_user(
+        self,
+        conn: sqlite3.Connection,
+        student_id: str,
+        now: int,
+        device_id: str | None = None,
+    ) -> dict:
+        """Create or reuse the stable user row for an approved student.
+
+        A device that already used the old password-based chat has a legacy
+        account keyed by its device id. When the same device applies and is
+        approved, bind that existing account to the student instead of making
+        a blank duplicate. For applications approved by an earlier build of
+        the student flow, merge the legacy history/profile into the canonical
+        student account. Existing message history is never deleted.
+        """
+        fields = """
+            id, nickname, avatar, avatar_version, muted_until, student_id, created_at
+        """
+        user_id = self._student_user_id(student_id)
+        default_nickname = "同学" + (student_id[-4:] if len(student_id) > 4 else "")
+        bound = conn.execute(
+            f"SELECT {fields} FROM users WHERE student_id = ?",
+            (student_id,),
+        ).fetchone()
+        legacy_id = self._user_id(device_id) if device_id else None
+        if bound is not None:
+            # If a previous build approved this student and created the
+            # canonical row before legacy continuity was restored, fold the
+            # old device account into that row now.
+            if device_id and bound["id"] == user_id and legacy_id != user_id:
+                legacy = conn.execute(
+                    f"SELECT {fields} FROM users WHERE id = ?", (legacy_id,)
+                ).fetchone()
+                if legacy is not None and legacy["student_id"] is None:
+                    self._merge_legacy_user(
+                        conn, legacy, bound, user_id, default_nickname
+                    )
+                    bound = conn.execute(
+                        f"SELECT {fields} FROM users WHERE id = ?", (user_id,)
+                    ).fetchone()
+            return self._user_row(bound)
+
+        # First approval on the device that owned a legacy account: keep the
+        # exact old row (and therefore every message's sender_id).
+        if device_id and legacy_id != user_id:
+            legacy = conn.execute(
+                f"SELECT {fields} FROM users WHERE id = ?", (legacy_id,)
+            ).fetchone()
+            if legacy is not None and legacy["student_id"] is None:
+                conn.execute(
+                    "UPDATE users SET student_id = ? WHERE id = ?",
+                    (student_id, legacy_id),
+                )
+                return self._user_row(legacy)
+
+        row = conn.execute(
+            f"SELECT {fields} FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is not None:
+            if row["student_id"] is not None and str(row["student_id"]).casefold() != student_id.casefold():
+                raise RuntimeError("user id is bound to a different student")
+            if row["student_id"] is None:
+                conn.execute(
+                    "UPDATE users SET student_id = ? WHERE id = ?", (student_id, user_id)
+                )
+            return self._user_row(row)
+
+        # A four-character student id would otherwise be disclosed in full
+        # to other chat users; keep those default names generic.
+        conn.execute(
+            """
+            INSERT INTO users(id, nickname, created_at, last_seen, student_id)
+            VALUES(?,?,?,?,?)
+            """,
+            (user_id, default_nickname, now, now, student_id),
+        )
+        row = conn.execute(
+            f"SELECT {fields} FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        return self._user_row(row)
+
+    @staticmethod
+    def _merge_legacy_user(
+        conn: sqlite3.Connection,
+        legacy: sqlite3.Row,
+        canonical: sqlite3.Row,
+        canonical_id: str,
+        default_nickname: str,
+    ) -> None:
+        legacy_id = legacy["id"]
+        # Move every old message, preserving ids, timestamps and revisions.
+        # Rename only an idempotency-key collision so the move cannot abort.
+        conn.execute(
+            """
+            UPDATE messages
+            SET client_id = client_id || '#legacy-' || id
+            WHERE sender_id = ?
+              AND EXISTS (
+                  SELECT 1 FROM messages newer
+                  WHERE newer.sender_id = ? AND newer.client_id = messages.client_id
+              )
+            """,
+            (legacy_id, canonical_id),
+        )
+        conn.execute(
+            "UPDATE messages SET sender_id = ? WHERE sender_id = ?",
+            (canonical_id, legacy_id),
+        )
+        # Carry the old profile forward only when the newly-created canonical
+        # account still has untouched defaults; do not overwrite newer edits.
+        nickname = canonical["nickname"]
+        avatar = canonical["avatar"]
+        avatar_version = int(canonical["avatar_version"])
+        if canonical["nickname"] == default_nickname and legacy["nickname"]:
+            nickname = legacy["nickname"]
+        if not canonical["avatar"] and legacy["avatar"]:
+            avatar = legacy["avatar"]
+            avatar_version = int(legacy["avatar_version"])
+        conn.execute(
+            """
+            UPDATE users
+            SET nickname = ?, avatar = ?, avatar_version = ?,
+                muted_until = MAX(muted_until, ?), created_at = MIN(created_at, ?)
+            WHERE id = ?
+            """,
+            (
+                nickname,
+                avatar,
+                avatar_version,
+                int(legacy["muted_until"]),
+                int(legacy["created_at"]),
+                canonical_id,
+            ),
+        )
+        # Old device sessions are not inherited. Canonical sessions remain
+        # valid and now resolve to the merged history on their next request.
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (legacy_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (legacy_id,))
+
+    def _revoke_student_sessions(self, conn: sqlite3.Connection, student_id: str) -> int:
+        app = self._fetch_application(conn, student_id)
+        canonical = app["student_id"] if app is not None else student_id
+        user_ids = {self._student_user_id(canonical)}
+        for row in conn.execute(
+            "SELECT id FROM users WHERE student_id = ?", (canonical,)
+        ).fetchall():
+            user_ids.add(row["id"])
+        placeholders = ",".join("?" for _ in user_ids)
+        cursor = conn.execute(
+            f"DELETE FROM sessions WHERE user_id IN ({placeholders})",
+            tuple(user_ids),
+        )
+        return max(0, int(cursor.rowcount))
+
+    def _enter_in_transaction(
+        self,
+        conn: sqlite3.Connection,
+        student_id: str,
+        device_id: str,
+        requested_nickname: str | None,
+        ttl_ms: int,
+        now: int,
+    ) -> tuple[str, int, dict]:
+        black = conn.execute(
+            "SELECT 1 FROM chat_blacklist WHERE student_id = ?", (student_id,)
+        ).fetchone()
+        if black is not None:
+            raise ChatAccessError("blacklisted", "拒绝开启聊天功能")
+        app = self._fetch_application(conn, student_id)
+        if app is None:
+            raise ChatAccessError("none", "请先申请开通聊天功能")
+        status = app["status"]
+        if status == "pending":
+            raise ChatAccessError("pending", "聊天功能申请正在审核中，请耐心等待")
+        if status == "rejected":
+            raise ChatAccessError("rejected", "聊天功能申请未通过，可重新提交申请")
+        if status != "approved":
+            raise ChatAccessError("none", "请先申请开通聊天功能")
+        if not hmac.compare_digest(str(app["device_id"]), device_id):
+            raise ChatAccessError("device_mismatch", "该学号已在其他设备申请开通聊天功能")
+        user = self._ensure_approved_user(
+            conn, app["student_id"], now, device_id=str(app["device_id"])
+        )
+        if requested_nickname is not None:
+            conn.execute(
+                "UPDATE users SET nickname = ?, last_seen = ? WHERE id = ?",
+                (requested_nickname, now, user["id"]),
+            )
+            row = conn.execute(
+                """
+                SELECT id, nickname, avatar, avatar_version, muted_until
+                FROM users WHERE id = ?
+                """,
+                (user["id"],),
+            ).fetchone()
+            user = self._user_row(row)
+        else:
+            conn.execute("UPDATE users SET last_seen = ? WHERE id = ?", (now, user["id"]))
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+        token = secrets.token_urlsafe(32)
+        expires_at = now + ttl_ms
+        conn.execute(
+            """
+            INSERT INTO sessions(token_hash, user_id, device_id, created_at, expires_at, last_seen)
+            VALUES(?,?,?,?,?,?)
+            """,
+            (token_digest(token), user["id"], device_id, now, expires_at, now),
+        )
+        return token, expires_at, user
 
     def login(
         self,
+        student_id: str,
         device_id: str,
-        requested_nickname: str | None,
+        requested_nickname: str | None = None,
         ttl_ms: int = SESSION_TTL_MS,
     ) -> tuple[str, int, dict]:
+        """Issue a session only for an approved, non-blacklisted binding."""
+        student_id = validate_student_id(student_id)
+        device_id = validate_device_id(device_id)
+        if requested_nickname is not None:
+            requested_nickname = validate_nickname(requested_nickname)
+            if requested_nickname is None:
+                raise ValidationError("昵称需为 1 至 16 个字符")
         now = now_ms()
-        user_id = self._user_id(device_id)
-        token = secrets.token_urlsafe(32)
-        expires_at = now + ttl_ms
-        with self.connection() as conn:
-            conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-            row = conn.execute("SELECT id, nickname FROM users WHERE id = ?", (user_id,)).fetchone()
-            if row is None:
-                nickname = requested_nickname or ("吉职同学" + str(secrets.randbelow(9000) + 1000))
-                conn.execute(
-                    "INSERT INTO users(id, nickname, created_at, last_seen) VALUES(?,?,?,?)",
-                    (user_id, nickname, now, now),
-                )
-            else:
-                nickname = requested_nickname or row["nickname"]
-                conn.execute(
-                    "UPDATE users SET nickname = ?, last_seen = ? WHERE id = ?",
-                    (nickname, now, user_id),
-                )
-            conn.execute(
-                "INSERT INTO sessions(token_hash, user_id, created_at, expires_at, last_seen) VALUES(?,?,?,?,?)",
-                (token_digest(token), user_id, now, expires_at, now),
+        with self._write_transaction() as conn:
+            return self._enter_in_transaction(
+                conn, student_id, device_id, requested_nickname, ttl_ms, now
             )
-        return token, expires_at, {"id": user_id, "nickname": nickname}
 
-    def authenticate(self, token: str) -> dict | None:
+    def enter_chat(self, student_id: str, device_id: str) -> tuple[str, int, dict]:
+        return self.login(student_id, device_id)
+
+    def authenticate_detail(self, token: str) -> tuple[dict | None, str]:
         if not token or len(token) > 200:
-            return None
+            return None, "invalid"
         now = now_ms()
         digest = token_digest(token)
+        sig = self._db_sig()
+        with self._cache_lock:
+            cached = self._auth_cache.get(digest)
+        if cached is not None:
+            c_sig, c_user, c_expires, c_seen = cached
+            if (
+                c_sig == sig
+                and now < c_expires
+                and now - c_seen < LAST_SEEN_TOUCH_INTERVAL_MS
+            ):
+                return dict(c_user), ""
+
         with self.connection() as conn:
             row = conn.execute(
                 """
-                SELECT s.user_id, s.expires_at, u.nickname
+                SELECT u.id, u.nickname, u.avatar, u.avatar_version, u.muted_until,
+                       u.student_id, u.last_seen AS user_last_seen,
+                       s.expires_at, s.last_seen AS session_last_seen,
+                       s.device_id AS session_device_id,
+                       a.id AS application_id, a.status AS application_status,
+                       a.device_id AS approved_device_id,
+                       (SELECT 1 FROM chat_blacklist b WHERE b.student_id = u.student_id) AS blacklisted
                 FROM sessions s JOIN users u ON u.id = s.user_id
+                LEFT JOIN chat_applications a ON a.student_id = u.student_id
                 WHERE s.token_hash = ?
                 """,
                 (digest,),
             ).fetchone()
-            if row is None:
-                return None
-            if int(row["expires_at"]) <= now:
+
+        if row is None:
+            return None, "invalid"
+        expires_at = int(row["expires_at"])
+        invalid_reason = ""
+        if expires_at <= now or row["student_id"] is None:
+            invalid_reason = "invalid"
+        elif row["blacklisted"] is not None:
+            invalid_reason = "blacklisted"
+        else:
+            valid_binding = (
+                row["application_id"] is not None
+                and row["application_status"] == "approved"
+                and row["session_device_id"] is not None
+                and row["approved_device_id"] is not None
+                and hmac.compare_digest(
+                    str(row["session_device_id"]), str(row["approved_device_id"])
+                )
+            )
+            if not valid_binding:
+                invalid_reason = "invalid"
+
+        if invalid_reason:
+            with self._write_transaction() as conn:
                 conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
-                return None
-            conn.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (now, digest))
-            conn.execute("UPDATE users SET last_seen = ? WHERE id = ?", (now, row["user_id"]))
-            return {"id": row["user_id"], "nickname": row["nickname"]}
+            return None, invalid_reason
+
+        min_last_seen = min(int(row["session_last_seen"]), int(row["user_last_seen"]))
+        seen_written = min_last_seen
+        if now - min_last_seen >= LAST_SEEN_TOUCH_INTERVAL_MS:
+            with self._write_transaction() as conn:
+                conn.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (now, digest))
+                conn.execute("UPDATE users SET last_seen = ? WHERE id = ?", (now, row["id"]))
+            seen_written = now
+            sig = self._db_sig()
+
+        user = self._user_row(row)
+        with self._cache_lock:
+            if len(self._auth_cache) >= _AUTH_CACHE_MAX and digest not in self._auth_cache:
+                self._auth_cache.clear()
+            self._auth_cache[digest] = (sig, dict(user), expires_at, seen_written)
+        return user, ""
+
+    def authenticate(self, token: str) -> dict | None:
+        user, _reason = self.authenticate_detail(token)
+        return user
 
     def logout(self, token: str) -> None:
-        with self.connection() as conn:
+        with self._write_transaction() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_digest(token),))
 
-    def list_messages(self, after_id: int | None, limit: int) -> list[dict]:
+    def delete_account(self, student_id: object) -> dict:
+        """Delete the chat identity, application, sessions and owned messages.
+
+        This is an irreversible self-service action proved by a fresh CAS
+        ticket in the HTTP layer. Moderation records and the unified
+        blacklist deliberately survive: deleting an account must never erase
+        a ban or let a blacklisted student re-apply.
+        """
+        student_id = validate_student_id(student_id)
+        now = now_ms()
+        with self._write_transaction() as conn:
+            app = self._fetch_application(conn, student_id)
+            users = conn.execute(
+                "SELECT id FROM users WHERE student_id = ?", (student_id,)
+            ).fetchall()
+            user_ids = [str(row["id"]) for row in users]
+            if not user_ids and app is not None:
+                # Older pending/approved records may exist before a user row
+                # was materialized; still remove the application atomically.
+                user_ids = []
+            messages_deleted = 0
+            for user_id in user_ids:
+                cursor = conn.execute(
+                    "DELETE FROM messages WHERE sender_id = ?", (user_id,)
+                )
+                messages_deleted += max(0, int(cursor.rowcount))
+            conn.execute("DELETE FROM sessions WHERE user_id IN "
+                         "(SELECT id FROM users WHERE student_id = ?)", (student_id,))
+            conn.execute("DELETE FROM users WHERE student_id = ?", (student_id,))
+            conn.execute("DELETE FROM chat_applications WHERE student_id = ?", (student_id,))
+            deleted = app is not None or bool(user_ids)
+            if deleted:
+                self._audit(
+                    conn,
+                    action="account_delete",
+                    student_id=student_id,
+                    operator="账号本人",
+                    reason=None,
+                    created_at=now,
+                    detail={
+                        "previousStatus": app["status"] if app is not None else None,
+                        "usersDeleted": len(user_ids),
+                        "messagesDeleted": messages_deleted,
+                    },
+                )
+        return {"ok": True, "deleted": deleted, "message": "聊天账号已删除"}
+
+    def apply_chat(self, student_id: object, device_id: object) -> tuple[dict, str, str]:
+        """Create or reset a chat application without ever issuing a token."""
+        student_id = validate_student_id(student_id)
+        device_id = validate_device_id(device_id)
+        now = now_ms()
+        with self._write_transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM chat_blacklist WHERE student_id = ?", (student_id,)
+            ).fetchone() is not None:
+                raise ChatAccessError("blacklisted", "拒绝开启聊天功能")
+            app = self._fetch_application(conn, student_id)
+            if app is None:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO chat_applications(student_id, device_id, status, created_at, updated_at)
+                    VALUES(?,?,'pending',?,?)
+                    """,
+                    (student_id, device_id, now, now),
+                )
+                self._audit(
+                    conn,
+                    action="apply",
+                    student_id=student_id,
+                    operator="申请人",
+                    reason=None,
+                    created_at=now,
+                    detail={
+                        "previousStatus": "none",
+                        "deviceFingerprint": mask_device_id(device_id),
+                    },
+                )
+                row = conn.execute(
+                    "SELECT * FROM chat_applications WHERE id = ?", (int(cursor.lastrowid),)
+                ).fetchone()
+                return self._application_row(row), "pending", "申请已提交，请等待管理员审核"
+            status = app["status"]
+            if status == "pending":
+                return (
+                    self._application_row(app),
+                    "pending",
+                    "聊天功能申请正在审核中，请耐心等待",
+                )
+            if status == "approved":
+                if not hmac.compare_digest(str(app["device_id"]), device_id):
+                    raise ChatAccessError(
+                        "device_mismatch", "该学号已在其他设备申请开通聊天功能"
+                    )
+                return self._application_row(app), "approved", "聊天功能已开通"
+            # A rejected application may be submitted again. The old review
+            # metadata is cleared and the timestamps describe the new request.
+            conn.execute(
+                """
+                UPDATE chat_applications
+                SET device_id = ?, status = 'pending', created_at = ?, updated_at = ?,
+                    reviewed_at = NULL, reviewed_by = NULL, reject_reason = NULL
+                WHERE id = ?
+                """,
+                (device_id, now, now, int(app["id"])),
+            )
+            self._audit(
+                conn,
+                action="apply",
+                student_id=app["student_id"],
+                operator="申请人",
+                reason=None,
+                created_at=now,
+                detail={
+                    "previousStatus": "rejected",
+                    "previousRejectReason": app["reject_reason"],
+                    "deviceFingerprint": mask_device_id(device_id),
+                },
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_applications WHERE id = ?", (int(app["id"]),)
+            ).fetchone()
+            return self._application_row(row), "pending", "申请已重新提交，请等待管理员审核"
+
+    def access_status(self, student_id: object, device_id: object) -> dict:
+        """Return sanitized status metadata; canChat is always server-derived."""
+        student_id = validate_student_id(student_id)
+        device_id = validate_device_id(device_id)
         with self.connection() as conn:
-            if after_id is None:
-                rows = conn.execute(
-                    """
-                    SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at
-                    FROM messages m JOIN users u ON u.id = m.sender_id
-                    ORDER BY m.id DESC LIMIT ?
-                    """,
-                    (limit,),
-                ).fetchall()
-                rows.reverse()
+            conn.execute("BEGIN")
+            app = self._fetch_application(conn, student_id)
+            blacklisted = conn.execute(
+                "SELECT 1 FROM chat_blacklist WHERE student_id = ?", (student_id,)
+            ).fetchone() is not None
+        metadata = self._application_row(app, blacklisted) if app is not None else None
+        if blacklisted:
+            return {
+                "ok": True,
+                "status": "blacklisted",
+                "canChat": False,
+                "message": "已被列入聊天黑名单",
+                "application": metadata,
+            }
+        if app is None:
+            return {
+                "ok": True,
+                "status": "none",
+                "canChat": False,
+                "message": "尚未申请开通聊天功能",
+                "application": None,
+            }
+        status = app["status"]
+        if status == "pending":
+            message = "聊天功能申请正在审核中，请耐心等待"
+        elif status == "rejected":
+            message = "聊天功能申请未通过，可重新提交申请"
+        elif status == "approved":
+            if hmac.compare_digest(str(app["device_id"]), device_id):
+                message = "聊天功能已开通"
             else:
-                rows = conn.execute(
+                message = "该学号已在其他设备申请开通聊天功能"
+        else:
+            message = "请先申请开通聊天功能"
+        can_chat = (
+            status == "approved"
+            and hmac.compare_digest(str(app["device_id"]), device_id)
+        )
+        return {
+            "ok": True,
+            "status": status,
+            "canChat": can_chat,
+            "message": message,
+            "application": metadata,
+        }
+
+    def monitor_list_applications(self, status_filter: str, query: str) -> list[dict]:
+        if status_filter not in ("all", "pending", "approved", "rejected"):
+            raise ValidationError("申请状态筛选无效")
+        if len(query) > MAX_SEARCH_CHARS:
+            raise ValidationError("搜索关键词过长")
+        clauses: list[str] = []
+        params: list[object] = []
+        if status_filter != "all":
+            clauses.append("a.status = ?")
+            params.append(status_filter)
+        if query:
+            clauses.append("LOWER(a.student_id) LIKE ? ESCAPE '\\'")
+            params.append(like_pattern(query))
+        sql = """
+            SELECT a.*,
+                   EXISTS(SELECT 1 FROM chat_blacklist b WHERE b.student_id = a.student_id)
+                       AS is_blacklisted
+            FROM chat_applications a
+        """
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += (
+            " ORDER BY CASE a.status WHEN 'pending' THEN 0 ELSE 1 END, "
+            "a.updated_at DESC, a.id DESC LIMIT 500"
+        )
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._application_row(row, bool(row["is_blacklisted"])) for row in rows]
+
+    def monitor_review_application(
+        self,
+        application_id: object,
+        action: object,
+        reason: object,
+        operator: str,
+        session_ref: str | None = None,
+    ) -> dict:
+        if type(application_id) is not int or not 1 <= application_id <= MAX_SQLITE_INT:
+            raise ValidationError("申请 ID 无效")
+        if action not in ("approve", "reject"):
+            raise ValidationError("审核操作无效")
+        reject_reason = validate_reason(reason) if action == "reject" else None
+        now = now_ms()
+        with self._write_transaction() as conn:
+            app = conn.execute(
+                "SELECT * FROM chat_applications WHERE id = ?", (application_id,)
+            ).fetchone()
+            if app is None:
+                raise ApplicationNotFoundError("申请不存在")
+            student_id = app["student_id"]
+            status = app["status"]
+            blacklisted = conn.execute(
+                "SELECT 1 FROM chat_blacklist WHERE student_id = ?", (student_id,)
+            ).fetchone() is not None
+            if action == "approve":
+                if blacklisted:
+                    raise ChatAccessError("blacklisted", "拒绝开启聊天功能")
+                if status == "approved":
+                    # Repeating the same decision is idempotent and keeps the
+                    # original reviewer/time metadata; repair a missing user
+                    # binding defensively, without writing a duplicate audit.
+                    self._ensure_approved_user(
+                        conn, student_id, now, device_id=str(app["device_id"])
+                    )
+                    return self._application_row(app, False)
+                if status == "rejected":
+                    raise ChatAccessError(
+                        "review_conflict",
+                        "该申请已被拒绝，请让申请人重新提交后再审核",
+                        409,
+                    )
+                conn.execute(
                     """
-                    SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at
-                    FROM messages m JOIN users u ON u.id = m.sender_id
-                    WHERE m.id > ? ORDER BY m.id ASC LIMIT ?
+                    UPDATE chat_applications
+                    SET status = 'approved', updated_at = ?, reviewed_at = ?,
+                        reviewed_by = ?, reject_reason = NULL
+                    WHERE id = ? AND status = 'pending'
                     """,
-                    (after_id, limit),
-                ).fetchall()
-        return [self._message_row(row) for row in rows]
+                    (now, now, operator, application_id),
+                )
+                self._ensure_approved_user(
+                    conn, student_id, now, device_id=str(app["device_id"])
+                )
+                self._audit(
+                    conn,
+                    action="review",
+                    student_id=student_id,
+                    operator=operator,
+                    reason=None,
+                    created_at=now,
+                    detail={
+                        "decision": "approve",
+                        "previousStatus": "pending",
+                        "deviceFingerprint": mask_device_id(str(app["device_id"])),
+                    },
+                    session_ref=session_ref,
+                )
+            else:
+                if status == "approved":
+                    raise ChatAccessError(
+                        "review_conflict",
+                        "该申请已通过，如需撤销权限请将该学号加入聊天黑名单",
+                        409,
+                    )
+                if status == "rejected":
+                    if app["reject_reason"] == reject_reason:
+                        return self._application_row(app, blacklisted)
+                    raise ChatAccessError(
+                        "review_conflict",
+                        "该申请已有不同的拒绝原因，不能重复修改审核结果",
+                        409,
+                    )
+                conn.execute(
+                    """
+                    UPDATE chat_applications
+                    SET status = 'rejected', updated_at = ?, reviewed_at = ?,
+                        reviewed_by = ?, reject_reason = ?
+                    WHERE id = ? AND status = 'pending'
+                    """,
+                    (now, now, operator, reject_reason, application_id),
+                )
+                revoked = self._revoke_student_sessions(conn, student_id)
+                self._audit(
+                    conn,
+                    action="review",
+                    student_id=student_id,
+                    operator=operator,
+                    reason=reject_reason,
+                    created_at=now,
+                    detail={
+                        "decision": "reject",
+                        "previousStatus": "pending",
+                        "deviceFingerprint": mask_device_id(str(app["device_id"])),
+                        "sessionsRevoked": revoked,
+                    },
+                    session_ref=session_ref,
+                )
+            row = conn.execute(
+                "SELECT * FROM chat_applications WHERE id = ?", (application_id,)
+            ).fetchone()
+            return self._application_row(row, blacklisted)
+
+    def monitor_list_blacklist(self, query: str) -> list[dict]:
+        if len(query) > MAX_SEARCH_CHARS:
+            raise ValidationError("搜索关键词过长")
+        sql = "SELECT * FROM chat_blacklist"
+        params: list[object] = []
+        if query:
+            sql += " WHERE LOWER(student_id) LIKE ? ESCAPE '\\'"
+            params.append(like_pattern(query))
+        sql += " ORDER BY added_at DESC, student_id ASC"
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._blacklist_row(row) for row in rows]
+
+    def monitor_add_blacklist(
+        self,
+        student_id: object,
+        reason: object,
+        operator: str,
+        session_ref: str | None = None,
+    ) -> tuple[dict, bool]:
+        """Add a student to the unified blacklist and revoke all chat sessions.
+
+        Returns ``(entry, created)``. Repeating the request for an already
+        blacklisted student is idempotent and preserves the original audit
+        fields (operator, time and reason).
+        """
+        student_id = validate_student_id(student_id)
+        reason_text = validate_reason(reason)
+        now = now_ms()
+        with self._write_transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM chat_blacklist WHERE student_id = ?", (student_id,)
+            ).fetchone()
+            created = existing is None
+            if created:
+                conn.execute(
+                    """
+                    INSERT INTO chat_blacklist(
+                        student_id, reason, added_by, added_at,
+                        removed_by, removed_at, updated_at
+                    ) VALUES(?,?,?,?,NULL,NULL,?)
+                    """,
+                    (student_id, reason_text, operator, now, now),
+                )
+                entry = conn.execute(
+                    "SELECT * FROM chat_blacklist WHERE student_id = ?", (student_id,)
+                ).fetchone()
+            else:
+                entry = existing
+            canonical = entry["student_id"]
+            app = self._fetch_application(conn, canonical)
+            previous_status = app["status"] if app is not None else None
+            revoked = self._revoke_student_sessions(conn, canonical)
+            # Blacklisting always removes approval, turning the old application
+            # into rejected so lifting the ban never silently restores access.
+            if created or (app is not None and app["status"] != "rejected"):
+                conn.execute(
+                    """
+                    UPDATE chat_applications
+                    SET status = 'rejected', updated_at = ?, reviewed_at = ?,
+                        reviewed_by = ?, reject_reason = '已被列入聊天黑名单'
+                    WHERE id = ?
+                    """,
+                    (now, now, operator, int(app["id"])),
+                ) if app is not None else None
+            if created:
+                self._audit(
+                    conn,
+                    action="blacklist_add",
+                    student_id=canonical,
+                    operator=operator,
+                    reason=reason_text,
+                    created_at=now,
+                    detail={
+                        "previousApplicationStatus": previous_status,
+                        "sessionsRevoked": revoked,
+                        "deviceFingerprint": (
+                            mask_device_id(str(app["device_id"])) if app is not None else None
+                        ),
+                    },
+                    session_ref=session_ref,
+                )
+            return self._blacklist_row(entry), created
+
+    def monitor_remove_blacklist(
+        self,
+        student_id: object,
+        operator: str,
+        session_ref: str | None = None,
+    ) -> dict:
+        """Remove an active ban while keeping its history in audit_logs."""
+        student_id = validate_student_id(student_id)
+        now = now_ms()
+        with self._write_transaction() as conn:
+            entry = conn.execute(
+                "SELECT * FROM chat_blacklist WHERE student_id = ?", (student_id,)
+            ).fetchone()
+            if entry is None:
+                raise BlacklistNotFoundError("该学号不在黑名单中")
+            canonical = entry["student_id"]
+            app = self._fetch_application(conn, canonical)
+            previous_status = app["status"] if app is not None else None
+            conn.execute("DELETE FROM chat_blacklist WHERE student_id = ?", (canonical,))
+            revoked = self._revoke_student_sessions(conn, canonical)
+            demoted = False
+            if app is not None and app["status"] == "approved":
+                # Defensive: a blacklisted student should already be rejected,
+                # but never let removal revive an old approval or session.
+                conn.execute(
+                    """
+                    UPDATE chat_applications
+                    SET status = 'rejected', updated_at = ?, reviewed_at = ?,
+                        reviewed_by = ?, reject_reason = '聊天黑名单已解除，请重新申请'
+                    WHERE id = ?
+                    """,
+                    (now, now, operator, int(app["id"])),
+                )
+                demoted = True
+            self._audit(
+                conn,
+                action="blacklist_remove",
+                student_id=canonical,
+                operator=operator,
+                reason=entry["reason"],
+                created_at=now,
+                detail={
+                    "previousAddedBy": entry["added_by"],
+                    "previousAddedAt": int(entry["added_at"]),
+                    "previousUpdatedAt": int(entry["updated_at"]),
+                    "previousApplicationStatus": previous_status,
+                    "sessionsRevoked": revoked,
+                    "demotedApproval": demoted,
+                    "autoApproved": False,
+                },
+                session_ref=session_ref,
+            )
+        removed = self._blacklist_row(entry)
+        removed["removed_by"] = operator
+        removed["removed_at"] = now
+        removed["updated_at"] = now
+        return removed
+
+    def monitor_blacklist_history(self, query: str, limit: int) -> list[dict]:
+        if len(query) > MAX_SEARCH_CHARS:
+            raise ValidationError("搜索关键词过长")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValidationError("查询数量需为 1 至 500")
+        sql = """
+            SELECT id, action, student_id, operator, reason, created_at, detail
+            FROM audit_logs
+            WHERE action IN ('blacklist_add', 'blacklist_remove')
+        """
+        params: list[object] = []
+        if query:
+            pattern = like_pattern(query)
+            sql += (
+                " AND (LOWER(student_id) LIKE ? ESCAPE '\\' "
+                "OR LOWER(operator) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(reason, '')) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern])
+        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        params.append(limit)
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._audit_row(row) for row in rows]
+
+    def list_messages_with_epoch(
+        self, after_revision: int | None, limit: int
+    ) -> tuple[list[dict], int]:
+        sig = self._db_sig()
+        with self._cache_lock:
+            cached = self._msg_cache
+        if cached is not None and cached[0] == sig:
+            _, latest_rev, reset_epoch, window_msgs, window_revs, has_older = cached
+            if after_revision is not None:
+                if after_revision >= latest_rev:
+                    return [], reset_epoch
+                if not has_older or (window_revs and after_revision >= window_revs[0] - 1):
+                    idx = bisect_right(window_revs, after_revision)
+                    return [dict(m) for m in window_msgs[idx : idx + limit]], reset_epoch
+            elif not has_older:
+                rows_by_id = sorted(window_msgs, key=lambda m: int(m["id"]))
+                slice_msgs = rows_by_id[-limit:] if limit > 0 else []
+                return [dict(m) for m in slice_msgs], reset_epoch
+
+        with self.connection() as conn:
+            conn.execute("BEGIN")
+            epoch_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'reset_epoch'"
+            ).fetchone()
+            reset_epoch = int(epoch_row["value"]) if epoch_row is not None else 0
+            # Populate bounded tail window snapshot so subsequent idle/incremental polls skip SQLite.
+            win_rows = conn.execute(
+                self._MESSAGE_SELECT + "ORDER BY m.revision DESC LIMIT ?",
+                (_MSG_WINDOW_LIMIT + 1,),
+            ).fetchall()
+            has_older = len(win_rows) > _MSG_WINDOW_LIMIT
+            if has_older:
+                win_rows = win_rows[:_MSG_WINDOW_LIMIT]
+            win_rows.reverse()
+            window_msgs = [self._message_row(r) for r in win_rows]
+            window_revs = [int(m["revision"]) for m in window_msgs]
+            latest_rev = window_revs[-1] if window_revs else 0
+
+            if after_revision is None:
+                if not has_older:
+                    rows_by_id = sorted(window_msgs, key=lambda m: int(m["id"]))
+                    result = [dict(m) for m in (rows_by_id[-limit:] if limit > 0 else [])]
+                else:
+                    rows = conn.execute(
+                        self._MESSAGE_SELECT + "ORDER BY m.id DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                    rows.reverse()
+                    result = [self._message_row(row) for row in rows]
+            else:
+                if after_revision >= latest_rev:
+                    result = []
+                elif not has_older or (window_revs and after_revision >= window_revs[0] - 1):
+                    idx = bisect_right(window_revs, after_revision)
+                    result = [dict(m) for m in window_msgs[idx : idx + limit]]
+                else:
+                    rows = conn.execute(
+                        self._MESSAGE_SELECT + "WHERE m.revision > ? ORDER BY m.revision ASC LIMIT ?",
+                        (after_revision, limit),
+                    ).fetchall()
+                    result = [self._message_row(row) for row in rows]
+
+        with self._cache_lock:
+            self._msg_cache = (sig, latest_rev, reset_epoch, window_msgs, window_revs, has_older)
+        return result, reset_epoch
+
+    def list_messages(self, after_revision: int | None, limit: int) -> list[dict]:
+        messages, _ = self.list_messages_with_epoch(after_revision, limit)
+        return messages
 
     def send_message(self, sender_id: str, client_id: str, text: str) -> dict:
-        now = now_ms()
-        with self.connection() as conn:
+        with self._write_transaction() as conn:
+            now = now_ms()
+            user_row = conn.execute(
+                "SELECT muted_until FROM users WHERE id = ?", (sender_id,)
+            ).fetchone()
+            if user_row is None:
+                raise UserNotFoundError("user not found")
+            muted_until = int(user_row["muted_until"])
+            if muted_until > now:
+                raise UserMutedError(muted_until)
             existing = conn.execute(
-                """
-                SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at
-                FROM messages m JOIN users u ON u.id = m.sender_id
-                WHERE m.sender_id = ? AND m.client_id = ?
-                """,
+                "SELECT id FROM messages WHERE sender_id = ? AND client_id = ?",
                 (sender_id, client_id),
             ).fetchone()
             if existing is not None:
-                return self._message_row(existing)
+                existing_message = self._fetch_message(conn, int(existing["id"]))
+                if existing_message is not None:
+                    return existing_message
+            revision = self._next_revision(conn)
             cursor = conn.execute(
-                "INSERT INTO messages(sender_id, client_id, text, sent_at) VALUES(?,?,?,?)",
-                (sender_id, client_id, text, now),
+                """
+                INSERT INTO messages(sender_id, client_id, text, sent_at, revision)
+                VALUES(?,?,?,?,?)
+                """,
+                (sender_id, client_id, text, now, revision),
+            )
+            return self._fetch_message(conn, int(cursor.lastrowid))
+
+    def get_users(self, user_ids: list[str]) -> list[dict]:
+        if not user_ids:
+            return []
+        placeholders = ",".join("?" for _ in user_ids)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, nickname, avatar, avatar_version, muted_until
+                FROM users WHERE id IN ({placeholders})
+                """,
+                tuple(user_ids),
+            ).fetchall()
+        by_id = {row["id"]: self._user_row(row) for row in rows}
+        return [by_id[user_id] for user_id in user_ids if user_id in by_id]
+
+    def update_profile(
+        self,
+        user_id: str,
+        *,
+        nickname: str | None = None,
+        avatar: str | None = None,
+    ) -> dict:
+        now = now_ms()
+        assignments: list[str] = []
+        params: list[object] = []
+        if nickname is not None:
+            assignments.append("nickname = ?")
+            params.append(nickname)
+        if avatar is not None:
+            assignments.append("avatar = ?")
+            assignments.append("avatar_version = avatar_version + 1")
+            params.append(avatar)
+        if not assignments:
+            raise ValueError("nickname or avatar is required")
+        assignments.append("last_seen = ?")
+        params.append(now)
+        params.append(user_id)
+        with self._write_transaction() as conn:
+            conn.execute(
+                f"UPDATE users SET {', '.join(assignments)} WHERE id = ?",
+                tuple(params),
             )
             row = conn.execute(
                 """
-                SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at
-                FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?
+                SELECT id, nickname, avatar, avatar_version, muted_until
+                FROM users WHERE id = ?
                 """,
-                (cursor.lastrowid,),
+                (user_id,),
             ).fetchone()
-        return self._message_row(row)
+            if row is None:
+                raise UserNotFoundError("user not found")
+            return self._user_row(row)
 
     def update_nickname(self, user_id: str, nickname: str) -> dict:
-        now = now_ms()
-        with self.connection() as conn:
-            conn.execute(
-                "UPDATE users SET nickname = ?, last_seen = ? WHERE id = ?",
-                (nickname, now, user_id),
-            )
-        return {"id": user_id, "nickname": nickname}
+        return self.update_profile(user_id, nickname=nickname)
+
+    def recall_message(self, user_id: str, message_id: int) -> dict:
+        with self._write_transaction() as conn:
+            row = conn.execute(
+                "SELECT id, sender_id, recalled_at FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None:
+                raise MessageNotFoundError("message not found")
+            if row["sender_id"] != user_id:
+                raise MessageForbiddenError("not message sender")
+            if row["recalled_at"] is None:
+                revision = self._next_revision(conn)
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET recalled_at = ?, recalled_by = 'self', text = '', revision = ?
+                    WHERE id = ? AND recalled_at IS NULL
+                    """,
+                    (now_ms(), revision, message_id),
+                )
+            message = self._fetch_message(conn, message_id)
+            if message is None:
+                raise MessageNotFoundError("message not found")
+            return message
 
     def online_count(self) -> int:
         cutoff = now_ms() - ONLINE_WINDOW_MS
@@ -286,15 +1769,167 @@ class ChatStore:
 
     def message_count(self) -> int:
         with self.connection() as conn:
-            return int(conn.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"])
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM messages WHERE recalled_at IS NULL"
+                ).fetchone()["count"]
+            )
+
+    def monitor_list_users(self, query: str, limit: int) -> list[dict]:
+        if not 1 <= limit <= MAX_CHAT_USERS:
+            raise ValueError("invalid limit")
+        sql = (
+            "SELECT id, nickname, avatar_version, muted_until, last_seen "
+            "FROM users"
+        )
+        params: list[object] = []
+        if query:
+            pattern = like_pattern(query)
+            sql += (
+                " WHERE (LOWER(nickname) LIKE ? ESCAPE '\\' "
+                "OR LOWER(id) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern])
+        sql += " ORDER BY last_seen DESC, id ASC LIMIT ?"
+        params.append(limit)
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._monitor_user_row(row) for row in rows]
+
+    def monitor_mute_user(self, user_id: str, minutes: int) -> dict:
+        if type(minutes) is not int or not 1 <= minutes <= MAX_MUTE_MINUTES:
+            raise ValueError("invalid mute duration")
+        with self._write_transaction() as conn:
+            muted_until = now_ms() + minutes * 60_000
+            conn.execute(
+                "UPDATE users SET muted_until = ? WHERE id = ?",
+                (muted_until, user_id),
+            )
+            row = conn.execute(
+                """
+                SELECT id, nickname, avatar, avatar_version, muted_until
+                FROM users WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                raise UserNotFoundError("user not found")
+            return self._user_row(row)
+
+    def monitor_unmute_user(self, user_id: str) -> dict:
+        with self._write_transaction() as conn:
+            conn.execute("UPDATE users SET muted_until = 0 WHERE id = ?", (user_id,))
+            row = conn.execute(
+                """
+                SELECT id, nickname, avatar, avatar_version, muted_until
+                FROM users WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                raise UserNotFoundError("user not found")
+            return self._user_row(row)
+
+    def monitor_search_messages(
+        self,
+        query: str,
+        user_id: str | None,
+        before_id: int | None,
+        limit: int,
+    ) -> tuple[list[dict], bool]:
+        if not 1 <= limit <= 100:
+            raise ValueError("invalid limit")
+        clauses = ["m.recalled_at IS NULL"]
+        params: list[object] = []
+        if query:
+            pattern = like_pattern(query)
+            clauses.append(
+                "(LOWER(m.text) LIKE ? ESCAPE '\\' OR LOWER(u.nickname) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern])
+        if user_id is not None:
+            clauses.append("m.sender_id = ?")
+            params.append(user_id)
+        if before_id is not None:
+            clauses.append("m.id < ?")
+            params.append(before_id)
+        params.append(limit + 1)
+        sql = (
+            self._MESSAGE_SELECT
+            + "WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY m.id DESC LIMIT ?"
+        )
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        has_more = len(rows) > limit
+        return [self._message_row(row) for row in rows[:limit]], has_more
+
+    def monitor_delete_messages(self, ids: list[int]) -> int:
+        deleted = 0
+        with self._write_transaction() as conn:
+            now = now_ms()
+            for message_id in dict.fromkeys(ids):
+                row = conn.execute(
+                    "SELECT id FROM messages WHERE id = ? AND recalled_at IS NULL",
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                revision = self._next_revision(conn)
+                cursor = conn.execute(
+                    """
+                    UPDATE messages
+                    SET recalled_at = ?, recalled_by = 'admin', text = '', revision = ?
+                    WHERE id = ? AND recalled_at IS NULL
+                    """,
+                    (now, revision, message_id),
+                )
+                deleted += cursor.rowcount
+        return deleted
+
+    def monitor_clear_messages(self) -> tuple[int, int]:
+        with self._write_transaction() as conn:
+            deleted = int(
+                conn.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"]
+            )
+            conn.execute("DELETE FROM messages")
+            meta_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'message_revision'"
+            ).fetchone()
+            remaining_row = conn.execute(
+                "SELECT COALESCE(MAX(revision), 0) AS max_revision FROM messages"
+            ).fetchone()
+            high_water = max(
+                int(meta_row["value"]) if meta_row is not None else 0,
+                int(remaining_row["max_revision"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO meta(key, value) VALUES('message_revision', ?)
+                ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)
+                """,
+                (high_water,),
+            )
+            conn.execute(
+                """
+                INSERT INTO meta(key, value) VALUES('reset_epoch', 1)
+                ON CONFLICT(key) DO UPDATE SET value = value + 1
+                """
+            )
+            epoch_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'reset_epoch'"
+            ).fetchone()
+            return int(epoch_row["value"]), deleted
 
     def monitor_snapshot(self) -> dict:
-        """Read-only counters and live state for the protected web dashboard.
+        """Counters and live state for the protected web dashboard.
 
         The query set is deliberately small and indexed by ``sent_at`` so a
         browser polling every few seconds stays cheap even with a long history.
         Only opaque user ids, nicknames and messages are exposed here; tokens,
-        device ids and password material never enter the monitoring payload.
+        device ids, avatars and password material never enter the payload.
+        Soft-deleted messages are excluded from counts, activity and the feed.
         """
         now = now_ms()
         online_cutoff = now - ONLINE_WINDOW_MS
@@ -303,8 +1938,13 @@ class ChatStore:
         first_bucket = current_bucket - (MONITOR_ACTIVITY_MINUTES - 1) * minute_ms
 
         with self.connection() as conn:
+            conn.execute("BEGIN")
             user_count = int(conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"])
-            message_count = int(conn.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"])
+            message_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM messages WHERE recalled_at IS NULL"
+                ).fetchone()["count"]
+            )
             active_sessions = int(
                 conn.execute(
                     "SELECT COUNT(*) AS count FROM sessions WHERE expires_at > ?", (now,)
@@ -318,10 +1958,11 @@ class ChatStore:
             )
             online_rows = conn.execute(
                 """
-                SELECT u.id, u.nickname, MAX(s.last_seen) AS last_seen
+                SELECT u.id, u.nickname, u.avatar_version, u.muted_until,
+                       MAX(s.last_seen) AS last_seen
                 FROM sessions s JOIN users u ON u.id = s.user_id
                 WHERE s.last_seen >= ? AND s.expires_at > ?
-                GROUP BY u.id, u.nickname
+                GROUP BY u.id, u.nickname, u.avatar_version, u.muted_until
                 ORDER BY last_seen DESC, u.id ASC LIMIT ?
                 """,
                 (online_cutoff, now, MONITOR_ONLINE_LIST_LIMIT),
@@ -332,25 +1973,23 @@ class ChatStore:
                     COALESCE(SUM(CASE WHEN sent_at >= ? THEN 1 ELSE 0 END), 0) AS last_minute,
                     COALESCE(SUM(CASE WHEN sent_at >= ? THEN 1 ELSE 0 END), 0) AS last_five_minutes,
                     COALESCE(SUM(CASE WHEN sent_at >= ? THEN 1 ELSE 0 END), 0) AS last_hour,
-                    (SELECT MAX(sent_at) FROM messages) AS latest_message_at
-                FROM messages WHERE sent_at >= ?
+                    (SELECT MAX(sent_at) FROM messages WHERE recalled_at IS NULL) AS latest_message_at
+                FROM messages WHERE recalled_at IS NULL AND sent_at >= ?
                 """,
                 (now - minute_ms, now - 5 * minute_ms, now - 60 * minute_ms, now - 60 * minute_ms),
             ).fetchone()
             bucket_rows = conn.execute(
                 """
                 SELECT (sent_at / ?) * ? AS bucket, COUNT(*) AS count
-                FROM messages WHERE sent_at >= ?
+                FROM messages WHERE recalled_at IS NULL AND sent_at >= ?
                 GROUP BY bucket ORDER BY bucket ASC
                 """,
                 (minute_ms, minute_ms, first_bucket),
             ).fetchall()
             recent_rows = conn.execute(
-                """
-                SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at
-                FROM messages m JOIN users u ON u.id = m.sender_id
-                ORDER BY m.sent_at DESC, m.id DESC LIMIT ?
-                """,
+                self._MESSAGE_SELECT
+                + "WHERE m.recalled_at IS NULL "
+                + "ORDER BY m.sent_at DESC, m.id DESC LIMIT ?",
                 (MONITOR_RECENT_LIMIT,),
             ).fetchall()
 
@@ -393,11 +2032,320 @@ class ChatStore:
                 {
                     "id": row["id"],
                     "nickname": row["nickname"],
+                    "avatarVersion": int(row["avatar_version"]),
+                    "mutedUntil": int(row["muted_until"]),
                     "lastSeen": int(row["last_seen"]),
                 }
                 for row in online_rows
             ],
             "recentMessages": [self._message_row(row) for row in recent_rows],
+        }
+
+    # ── 考试安排管理与下发 ────────────────────────────────────────────────────
+
+    @staticmethod
+    def _exam_batch_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        return {
+            "id": int(row["id"]),
+            "term": row["term"],
+            "filename": row["filename"],
+            "rowCount": int(row["row_count"]),
+            "classCount": int(row["class_count"]),
+            "uploadedBy": row["uploaded_by"],
+            "uploadedAt": int(row["uploaded_at"]),
+        }
+
+    @staticmethod
+    def _exam_entry_row(row: sqlite3.Row) -> dict:
+        room1 = row["room_primary"] or ""
+        room2 = row["room_secondary"] or ""
+        location = f"{room1} / {room2}" if room1 and room2 else (room1 or room2)
+        return {
+            "sourceKey": row["source_key"],
+            "className": row["class_name"],
+            "classKey": row["class_key"],
+            "studentCount": row["student_count"],
+            "courseName": row["course_name"],
+            "teacher": row["teacher"],
+            "examDate": row["exam_date"],
+            "weekNo": row["week_no"],
+            "weekday": row["weekday"],
+            "timeRange": row["time_range"],
+            "startTime": row["start_time"],
+            "roomPrimary": room1,
+            "roomSecondary": room2,
+            "location": location,
+            "note": row["note"],
+        }
+
+    def upload_exam_schedule(
+        self,
+        raw_bytes: bytes,
+        filename: str,
+        operator: str,
+        term_override: str = "",
+        session_ref: str | None = None,
+    ) -> dict:
+        clean_filename = Path(filename or "exams.xlsx").name[:120]
+        workbook = parse_exam_xlsx(raw_bytes, fallback_title=Path(clean_filename).stem)
+        term = term_override.strip()[:120] or workbook.term[:120]
+        now = now_ms()
+        with self._write_transaction() as conn:
+            conn.execute("DELETE FROM exam_entries")
+            conn.execute("DELETE FROM exam_batches")
+            cur = conn.execute(
+                """
+                INSERT INTO exam_batches(term, filename, row_count, class_count, uploaded_by, uploaded_at)
+                VALUES(?, ?, ?, ?, ?, ?)
+                """,
+                (term, clean_filename, len(workbook.rows), workbook.class_count, operator, now),
+            )
+            batch_id = int(cur.lastrowid)
+            conn.executemany(
+                """
+                INSERT INTO exam_entries(
+                    batch_id, source_key, class_name, class_key, student_count,
+                    course_name, teacher, exam_date, week_no, weekday,
+                    time_range, start_time, room_primary, room_secondary, note
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        batch_id,
+                        item.source_key,
+                        item.class_name,
+                        item.class_key,
+                        item.student_count,
+                        item.course_name,
+                        item.teacher,
+                        item.exam_date,
+                        item.week_no,
+                        item.weekday,
+                        item.time_range,
+                        item.start_time,
+                        item.room_primary,
+                        item.room_secondary,
+                        item.note,
+                    )
+                    for item in workbook.rows
+                ],
+            )
+            self._audit(
+                conn,
+                action="exam_upload",
+                student_id="system",
+                operator=operator,
+                reason=term,
+                created_at=now,
+                detail={
+                    "filename": clean_filename,
+                    "rowCount": len(workbook.rows),
+                    "classCount": workbook.class_count,
+                },
+                session_ref=session_ref,
+            )
+            batch = conn.execute("SELECT * FROM exam_batches WHERE id = ?", (batch_id,)).fetchone()
+        return {
+            "batch": self._exam_batch_row(batch),
+            "warnings": workbook.warnings,
+        }
+
+    def clear_exam_schedule(
+        self,
+        operator: str,
+        session_ref: str | None = None,
+    ) -> dict:
+        now = now_ms()
+        with self._write_transaction() as conn:
+            deleted = int(conn.execute("SELECT COUNT(*) FROM exam_entries").fetchone()[0])
+            conn.execute("DELETE FROM exam_entries")
+            conn.execute("DELETE FROM exam_batches")
+            self._audit(
+                conn,
+                action="exam_clear",
+                student_id="system",
+                operator=operator,
+                reason="clear_exam_schedule",
+                created_at=now,
+                detail={"deletedRows": deleted},
+                session_ref=session_ref,
+            )
+        return {"deletedRows": deleted}
+
+    def get_exam_overview(self, query: str = "", limit: int = 100) -> dict:
+        q = query.strip()[:MAX_SEARCH_CHARS]
+        cap = max(1, min(int(limit), 200))
+        with self.connection() as conn:
+            batch = conn.execute(
+                "SELECT * FROM exam_batches ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if batch is None:
+                return {"batch": None, "classes": [], "items": [], "totalMatched": 0}
+            batch_id = int(batch["id"])
+            class_rows = conn.execute(
+                """
+                SELECT MIN(class_name) AS class_name, class_key, COUNT(*) AS exam_count
+                FROM exam_entries
+                WHERE batch_id = ?
+                GROUP BY class_key
+                ORDER BY class_key ASC
+                """,
+                (batch_id,),
+            ).fetchall()
+            if q:
+                pat = like_pattern(q)
+                norm_q = normalize_class_key(q)
+                norm_pat = like_pattern(norm_q) if norm_q else pat
+                total_matched = int(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*) FROM exam_entries
+                        WHERE batch_id = ?
+                          AND (
+                            class_name LIKE ? ESCAPE '\\'
+                            OR class_key LIKE ? ESCAPE '\\'
+                            OR course_name LIKE ? ESCAPE '\\'
+                            OR room_primary LIKE ? ESCAPE '\\'
+                            OR room_secondary LIKE ? ESCAPE '\\'
+                            OR teacher LIKE ? ESCAPE '\\'
+                          )
+                        """,
+                        (batch_id, pat, norm_pat, pat, pat, pat, pat),
+                    ).fetchone()[0]
+                )
+                entry_rows = conn.execute(
+                    """
+                    SELECT * FROM exam_entries
+                    WHERE batch_id = ?
+                      AND (
+                        class_name LIKE ? ESCAPE '\\'
+                        OR class_key LIKE ? ESCAPE '\\'
+                        OR course_name LIKE ? ESCAPE '\\'
+                        OR room_primary LIKE ? ESCAPE '\\'
+                        OR room_secondary LIKE ? ESCAPE '\\'
+                        OR teacher LIKE ? ESCAPE '\\'
+                      )
+                    ORDER BY exam_date ASC, start_time ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (batch_id, pat, norm_pat, pat, pat, pat, pat, cap),
+                ).fetchall()
+            else:
+                total_matched = int(batch["row_count"])
+                entry_rows = conn.execute(
+                    """
+                    SELECT * FROM exam_entries
+                    WHERE batch_id = ?
+                    ORDER BY exam_date ASC, start_time ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (batch_id, cap),
+                ).fetchall()
+        return {
+            "batch": self._exam_batch_row(batch),
+            "classes": [
+                {
+                    "className": r["class_name"],
+                    "classKey": r["class_key"],
+                    "examCount": int(r["exam_count"]),
+                }
+                for r in class_rows
+            ],
+            "items": [self._exam_entry_row(r) for r in entry_rows],
+            "totalMatched": total_matched,
+        }
+
+    def list_exam_classes(self, query: str = "") -> dict:
+        q = query.strip()[:MAX_SEARCH_CHARS]
+        norm_q = normalize_class_key(q) if q else ""
+        with self.connection() as conn:
+            batch = conn.execute(
+                "SELECT * FROM exam_batches ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if batch is None:
+                return {"batch": None, "classes": []}
+            batch_id = int(batch["id"])
+            rows = conn.execute(
+                """
+                SELECT MIN(class_name) AS class_name, class_key, COUNT(*) AS exam_count
+                FROM exam_entries
+                WHERE batch_id = ?
+                GROUP BY class_key
+                ORDER BY class_key ASC
+                """,
+                (batch_id,),
+            ).fetchall()
+        classes = [
+            {
+                "className": r["class_name"],
+                "classKey": r["class_key"],
+                "examCount": int(r["exam_count"]),
+            }
+            for r in rows
+            if not q
+            or q.lower() in r["class_name"].lower()
+            or (norm_q and norm_q.lower() in r["class_key"].lower())
+        ]
+        return {
+            "batch": self._exam_batch_row(batch),
+            "classes": classes,
+        }
+
+    def query_student_exams(self, class_name: str, student_id: str = "") -> dict:
+        clean_class = class_name.strip()[:80]
+        clean_sid = student_id.strip()[:32]
+        with self.connection() as conn:
+            batch = conn.execute(
+                "SELECT * FROM exam_batches ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if batch is None:
+                return {
+                    "batch": None,
+                    "requestedClassName": clean_class,
+                    "matchedClassName": "",
+                    "matchedClassKey": "",
+                    "matchedByStudentId": False,
+                    "exams": [],
+                }
+            batch_id = int(batch["id"])
+            key_rows = conn.execute(
+                "SELECT DISTINCT class_key FROM exam_entries WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchall()
+            matched_key = find_best_matching_class_key(
+                clean_class,
+                (r["class_key"] for r in key_rows),
+            )
+            if not matched_key:
+                return {
+                    "batch": self._exam_batch_row(batch),
+                    "requestedClassName": clean_class,
+                    "matchedClassName": "",
+                    "matchedClassKey": "",
+                    "matchedByStudentId": False,
+                    "exams": [],
+                }
+            entry_rows = conn.execute(
+                """
+                SELECT * FROM exam_entries
+                WHERE batch_id = ? AND class_key = ?
+                ORDER BY exam_date ASC, start_time ASC, id ASC
+                """,
+                (batch_id, matched_key),
+            ).fetchall()
+        raw_items = [self._exam_entry_row(r) for r in entry_rows]
+        filtered, matched_by_sid = filter_exams_for_student(raw_items, matched_key, clean_sid)
+        matched_display = raw_items[0]["className"] if raw_items else clean_class
+        return {
+            "batch": self._exam_batch_row(batch),
+            "requestedClassName": clean_class,
+            "matchedClassName": matched_display,
+            "matchedClassKey": matched_key,
+            "matchedByStudentId": matched_by_sid,
+            "exams": filtered,
         }
 
 
@@ -428,11 +2376,12 @@ class LoginThrottle:
 
 
 class MonitorAuth:
-    """Separate administrator login for the read-only monitoring dashboard.
+    """Separate administrator login for the protected management dashboard.
 
-    The shared chat password is known to every chat user and must never grant
-    access to message monitoring. Administrator sessions are short-lived,
-    opaque random tokens kept only in memory (and only as SHA-256 digests).
+    Chat access is approved per student and device; the disabled legacy shared
+    chat password must never grant access to message/user management.
+    Administrator sessions are short-lived, opaque random tokens kept only in
+    memory (and only as SHA-256 digests).
     """
 
     def __init__(self, config: dict, ttl_ms: int = MONITOR_SESSION_TTL_MS):
@@ -496,10 +2445,26 @@ class MonitorAuth:
         with self._lock:
             self._sessions.pop(token_digest(token), None)
 
+    def operator(self) -> str:
+        """Display identity for actions taken by the single admin account."""
+        return "管理员"
+
+    def session_ref(self, token: str | None) -> str | None:
+        """Non-secret session reference stored alongside admin audit details."""
+        if not token or len(token) > 200:
+            return None
+        digest = token_digest(token)
+        now = now_ms()
+        with self._lock:
+            expires_at = self._sessions.get(digest)
+            if expires_at is None or expires_at <= now:
+                return None
+        return "admin-" + digest[:12]
+
 
 class ChatHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "JaptChat/1.0"
+    server_version = "JaptChat/2.0"
     sys_version = ""
 
     def setup(self) -> None:
@@ -577,7 +2542,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
-    def _read_json(self) -> dict | None:
+    def _read_json(self, max_bytes: int = MAX_BODY_BYTES) -> dict | None:
         content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if content_type != "application/json":
             self._fail(415, "请求格式不受支持")
@@ -590,7 +2555,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if length <= 0:
             self._fail(400, "请求内容不能为空")
             return None
-        if length > MAX_BODY_BYTES:
+        if length > max_bytes:
             self._fail(413, "请求内容过长")
             return None
         self._request_body_consumed = True
@@ -605,6 +2570,20 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    def _read_optional_json(self) -> dict | None:
+        """Allow an omitted/zero-length body, but validate any JSON supplied."""
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            return {}
+        try:
+            length = int(raw_length)
+        except ValueError:
+            self._fail(400, "请求格式不正确")
+            return None
+        if length == 0:
+            return {}
+        return self._read_json()
+
     def _bearer(self) -> str | None:
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
@@ -614,9 +2593,15 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _require_auth(self) -> tuple[str, dict] | None:
         token = self._bearer()
-        user = self.server.store.authenticate(token) if token else None
+        if token:
+            user, reason = self.server.store.authenticate_detail(token)
+        else:
+            user, reason = None, "invalid"
         if user is None:
-            self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
+            if reason == "blacklisted":
+                self._fail(401, "拒绝开启聊天功能")
+            else:
+                self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
             return None
         return token, user
 
@@ -646,6 +2631,38 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._fail(401, "监控登录已过期，请重新验证管理员密码")
             return False
         return True
+
+    def _monitor_actor(self) -> tuple[str, str | None]:
+        token = self._monitor_cookie()
+        return (
+            self.server.monitor_auth.operator(),
+            self.server.monitor_auth.session_ref(token),
+        )
+
+    def _send_chat_access_error(self, exc: ChatAccessError) -> None:
+        payload: dict[str, object] = {"ok": False, "error": exc.message}
+        if exc.code in (
+            "blacklisted",
+            "pending",
+            "rejected",
+            "none",
+            "device_mismatch",
+        ):
+            payload["status"] = exc.code
+        self._send_json(exc.http_status, payload)
+
+    def _verified_student(self, payload: dict) -> str | None:
+        """Resolve the claimed id only through a fresh school CAS validation."""
+        try:
+            return self.server.cas_verifier.verify(
+                payload.get("casTicket"), payload.get("studentId")
+            )
+        except ValidationError as exc:
+            self._fail(400, str(exc))
+            return None
+        except CasVerificationError as exc:
+            self._fail(exc.http_status, exc.message)
+            return None
 
     def _handle_monitor_page(self) -> None:
         try:
@@ -691,6 +2708,66 @@ class ChatHandler(BaseHTTPRequestHandler):
             {"Set-Cookie": self._monitor_cookie_header("", 0)},
         )
 
+    @staticmethod
+    def _q_str(query: dict[str, list[str]], key: str, default: str = "", strip: bool = True) -> str:
+        values = query.get(key)
+        if not values:
+            return default
+        return values[0].strip() if strip else values[0]
+
+    @staticmethod
+    def _q_int(
+        query: dict[str, list[str]],
+        key: str,
+        default: int | None,
+        lo: int | None = None,
+        hi: int | None = None,
+    ) -> int | None:
+        values = query.get(key)
+        if not values:
+            return default
+        val = int(values[0])
+        if (lo is not None and val < lo) or (hi is not None and val > hi):
+            raise ValueError
+        return val
+
+    @staticmethod
+    def _payload_student_id(payload: dict) -> object:
+        return payload.get("studentId") if "studentId" in payload else payload.get("student_id")
+
+    def _require_cas_payload(self) -> tuple[dict, str] | None:
+        payload = self._read_json()
+        if payload is None:
+            return None
+        student_id = self._verified_student(payload)
+        return None if student_id is None else (payload, student_id)
+
+    def _dispatch(self, method: str, fn) -> None:
+        try:
+            fn()
+        except ValidationError as exc:
+            self._fail(400, str(exc))
+        except (ApplicationNotFoundError, BlacklistNotFoundError) as exc:
+            self._fail(404, str(exc))
+        except ChatAccessError as exc:
+            self._send_chat_access_error(exc)
+        except MessageNotFoundError:
+            self._fail(404, "消息不存在")
+        except MessageForbiddenError:
+            self._fail(403, "只能撤回自己的消息")
+        except UserMutedError as exc:
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "error": "你已被禁言，解除时间：" + format_muted_until(exc.muted_until),
+                    "mutedUntil": exc.muted_until,
+                },
+            )
+        except Exception as exc:  # keep secrets and stack traces out of responses
+            sys.stderr.write(f"[japt-chat] {method} error: {type(exc).__name__}\n")
+            self._fail(500, "聊天服务器暂时不可用，请稍后重试")
+
     def _handle_monitor_snapshot(self) -> None:
         if not self._require_monitor_auth():
             return
@@ -699,109 +2776,222 @@ class ChatHandler(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "service": "japt-chat",
-                "version": 1,
+                "version": 2,
                 "serverTime": now_ms(),
                 "uptimeSeconds": max(0, int(time.monotonic() - self.server.started_at)),
             }
         )
         self._send_json(200, snapshot)
 
-    def do_GET(self) -> None:
-        try:
-            parsed = urlsplit(self.path)
-            if parsed.path == "/api/v1/health":
-                self._send_json(200, {"ok": True, "service": "japt-chat", "version": 1})
-                return
-            if parsed.path in ("/monitor", "/monitor/"):
-                self._handle_monitor_page()
-                return
-            if parsed.path == "/monitor/api/snapshot":
-                self._handle_monitor_snapshot()
-                return
-            if parsed.path == "/api/v1/chat/messages":
-                self._handle_list_messages(parse_qs(parsed.query))
-                return
-            self._fail(404, "接口不存在")
-        except Exception as exc:  # keep secrets and stack traces out of responses
-            sys.stderr.write(f"[japt-chat] GET error: {type(exc).__name__}\n")
-            self._fail(500, "聊天服务器暂时不可用，请稍后重试")
+    def _handle_monitor_list_applications(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        applications = self.server.store.monitor_list_applications(
+            self._q_str(query, "status", "all", strip=False),
+            self._q_str(query, "q"),
+        )
+        self._send_json(200, {"ok": True, "applications": applications})
 
-    def do_POST(self) -> None:
-        try:
-            path = urlsplit(self.path).path
-            if path == "/api/v1/auth/login":
-                self._handle_login()
-            elif path == "/monitor/api/login":
-                self._handle_monitor_login()
-            elif path == "/monitor/api/logout":
-                self._handle_monitor_logout()
-            elif path == "/api/v1/chat/messages":
-                self._handle_send_message()
-            elif path == "/api/v1/chat/logout":
-                self._handle_logout()
-            else:
-                self._fail(404, "接口不存在")
-        except Exception as exc:
-            sys.stderr.write(f"[japt-chat] POST error: {type(exc).__name__}\n")
-            self._fail(500, "聊天服务器暂时不可用，请稍后重试")
-
-    def do_PATCH(self) -> None:
-        try:
-            if urlsplit(self.path).path == "/api/v1/chat/me":
-                self._handle_update_nickname()
-            else:
-                self._fail(404, "接口不存在")
-        except Exception as exc:
-            sys.stderr.write(f"[japt-chat] PATCH error: {type(exc).__name__}\n")
-            self._fail(500, "聊天服务器暂时不可用，请稍后重试")
-
-    def _handle_login(self) -> None:
-        peer = self.client_address[0]
-        if not self.server.throttle.allow(peer):
-            self._fail(429, "尝试次数过多，请稍后再试", {"Retry-After": "300"})
+    def _handle_monitor_review_application(self) -> None:
+        if not self._require_monitor_auth():
             return
         payload = self._read_json()
         if payload is None:
             return
-        password = payload.get("password")
-        device_id = payload.get("deviceId")
-        requested_nickname = payload.get("nickname")
-        if not isinstance(password, str) or not password or len(password) > 256:
-            self._fail(400, "请输入聊天密码")
-            return
-        if not isinstance(device_id, str) or not DEVICE_ID_RE.fullmatch(device_id):
-            self._fail(400, "设备标识无效")
-            return
-        nickname = None
-        if requested_nickname is not None:
-            nickname = validate_nickname(requested_nickname)
-            if nickname is None:
-                self._fail(400, "昵称需为 1 至 16 个字符")
-                return
-        if not verify_password(password, self.server.config):
-            self.server.throttle.record_failure(peer)
-            self._fail(401, "密码不正确，请重新输入")
-            return
-        self.server.throttle.record_success(peer)
-        token, expires_at, user = self.server.store.login(device_id, nickname)
-        self._send_json(200, {"ok": True, "token": token, "expiresAt": expires_at, "user": user})
+        operator, session_ref = self._monitor_actor()
+        application = self.server.store.monitor_review_application(
+            payload.get("id"),
+            payload.get("action"),
+            payload.get("reason"),
+            operator,
+            session_ref,
+        )
+        self._send_json(200, {"ok": True, "application": application})
 
-    def _handle_list_messages(self, query: dict[str, list[str]]) -> None:
-        if self._require_auth() is None:
+    def _handle_monitor_list_blacklist(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        entries = self.server.store.monitor_list_blacklist(self._q_str(query, "q"))
+        self._send_json(200, {"ok": True, "blacklist": entries})
+
+    def _handle_monitor_add_blacklist(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        operator, session_ref = self._monitor_actor()
+        entry, created = self.server.store.monitor_add_blacklist(
+            self._payload_student_id(payload), payload.get("reason"), operator, session_ref
+        )
+        self._send_json(200, {"ok": True, "entry": entry, "alreadyBlacklisted": not created})
+
+    def _handle_monitor_remove_blacklist(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        operator, session_ref = self._monitor_actor()
+        entry = self.server.store.monitor_remove_blacklist(
+            self._payload_student_id(payload), operator, session_ref
+        )
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "entry": entry,
+                "message": "已解除聊天黑名单；该学号需重新申请开通，不会自动恢复权限。",
+            },
+        )
+
+    def _handle_monitor_blacklist_history(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
             return
         try:
-            after_values = query.get("after")
-            after_id = int(after_values[0]) if after_values else None
-            if after_id is not None and after_id < 0:
-                raise ValueError
-            limit_values = query.get("limit")
-            limit = int(limit_values[0]) if limit_values else 60
-            if limit < 1 or limit > 100:
-                raise ValueError
+            limit = self._q_int(query, "limit", 100)
         except (ValueError, TypeError):
             self._fail(400, "查询参数无效")
             return
-        messages = self.server.store.list_messages(after_id, limit)
+        history = self.server.store.monitor_blacklist_history(self._q_str(query, "q"), limit)
+        self._send_json(200, {"ok": True, "history": history})
+
+    def do_GET(self) -> None:
+        def route() -> None:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            if path == "/api/v1/health":
+                self._send_json(200, {"ok": True, "service": "japt-chat", "version": 1})
+                return
+            if path in ("/monitor", "/monitor/"):
+                self._handle_monitor_page()
+                return
+            if path == "/monitor/api/snapshot":
+                self._handle_monitor_snapshot()
+                return
+            query_routes = {
+                "/monitor/api/chat-applications": self._handle_monitor_list_applications,
+                "/monitor/api/blacklist": self._handle_monitor_list_blacklist,
+                "/monitor/api/blacklist/history": self._handle_monitor_blacklist_history,
+                "/monitor/api/users": self._handle_monitor_list_users,
+                "/monitor/api/messages": self._handle_monitor_search_messages,
+                "/monitor/api/exams": self._handle_monitor_exams,
+                "/api/v1/exams/classes": self._handle_exam_classes,
+                "/api/v1/exams/query": self._handle_exam_query,
+                "/api/v1/chat/users": self._handle_chat_users,
+                "/api/v1/chat/messages": self._handle_list_messages,
+            }
+            handler = query_routes.get(path)
+            if handler is not None:
+                handler(parse_qs(parsed.query))
+            else:
+                self._fail(404, "接口不存在")
+
+        self._dispatch("GET", route)
+
+    def do_POST(self) -> None:
+        def route() -> None:
+            path = urlsplit(self.path).path
+            exact_routes = {
+                "/api/v1/auth/login": self._handle_login,
+                "/monitor/api/login": self._handle_monitor_login,
+                "/monitor/api/logout": self._handle_monitor_logout,
+                "/monitor/api/chat-applications/review": self._handle_monitor_review_application,
+                "/monitor/api/blacklist": self._handle_monitor_add_blacklist,
+                "/monitor/api/blacklist/remove": self._handle_monitor_remove_blacklist,
+                "/monitor/api/messages/delete": self._handle_monitor_delete_messages,
+                "/monitor/api/messages/clear": self._handle_monitor_clear_messages,
+                "/monitor/api/exams/upload": self._handle_monitor_exams_upload,
+                "/monitor/api/exams/clear": self._handle_monitor_exams_clear,
+                "/api/v1/chat/messages": self._handle_send_message,
+                "/api/v1/chat/logout": self._handle_logout,
+                "/api/v1/chat/access/apply": self._handle_access_apply,
+                "/api/v1/chat/access/status": self._handle_access_status,
+                "/api/v1/chat/access/enter": self._handle_access_enter,
+                "/api/v1/chat/account/delete": self._handle_delete_account,
+            }
+            handler = exact_routes.get(path)
+            if handler is not None:
+                handler()
+                return
+            if m := MONITOR_MUTE_PATH_RE.fullmatch(path):
+                self._handle_monitor_mute(m.group(1))
+            elif m := MONITOR_UNMUTE_PATH_RE.fullmatch(path):
+                self._handle_monitor_unmute(m.group(1))
+            elif m := MESSAGE_RECALL_PATH_RE.fullmatch(path):
+                self._handle_recall_message(int(m.group(1)))
+            else:
+                self._fail(404, "接口不存在")
+
+        self._dispatch("POST", route)
+
+    def do_PATCH(self) -> None:
+        def route() -> None:
+            if urlsplit(self.path).path == "/api/v1/chat/me":
+                self._handle_update_profile()
+            else:
+                self._fail(404, "接口不存在")
+
+        self._dispatch("PATCH", route)
+
+    def _handle_login(self) -> None:
+        # Shared-password login is permanently disabled. Do not parse or
+        # validate the password, and never fall back to issuing a session.
+        self._fail(410, "聊天已改为申请开通，请更新客户端")
+
+    def _handle_access_apply(self) -> None:
+        ctx = self._require_cas_payload()
+        if ctx is None:
+            return
+        payload, student_id = ctx
+        application, status, message = self.server.store.apply_chat(
+            student_id, payload.get("deviceId")
+        )
+        # An application response intentionally never contains a bearer token.
+        self._send_json(
+            200,
+            {"ok": True, "application": application, "status": status, "message": message},
+        )
+
+    def _handle_access_status(self) -> None:
+        ctx = self._require_cas_payload()
+        if ctx is None:
+            return
+        payload, student_id = ctx
+        self._send_json(200, self.server.store.access_status(student_id, payload.get("deviceId")))
+
+    def _handle_access_enter(self) -> None:
+        ctx = self._require_cas_payload()
+        if ctx is None:
+            return
+        payload, student_id = ctx
+        token, expires_at, user = self.server.store.enter_chat(
+            student_id, payload.get("deviceId")
+        )
+        self._send_json(
+            200,
+            {"ok": True, "status": "approved", "token": token, "expiresAt": expires_at, "user": user},
+        )
+
+    def _handle_delete_account(self) -> None:
+        ctx = self._require_cas_payload()
+        if ctx is None:
+            return
+        _, student_id = ctx
+        self._send_json(200, self.server.store.delete_account(student_id))
+
+    def _handle_list_messages(self, query: dict[str, list[str]]) -> None:
+        auth = self._require_auth()
+        if auth is None:
+            return
+        _, user = auth
+        try:
+            after_revision = self._q_int(query, "after", None, 0, MAX_SQLITE_INT)
+            limit = self._q_int(query, "limit", 60, 1, 100)
+        except (ValueError, TypeError):
+            self._fail(400, "查询参数无效")
+            return
+        messages, reset_epoch = self.server.store.list_messages_with_epoch(after_revision, limit)
         self._send_json(
             200,
             {
@@ -809,8 +2999,26 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "messages": messages,
                 "online": self.server.store.online_count(),
                 "serverTime": now_ms(),
+                "me": user,
+                "resetEpoch": reset_epoch,
             },
         )
+
+    def _handle_chat_users(self, query: dict[str, list[str]]) -> None:
+        if self._require_auth() is None:
+            return
+        id_values = query.get("ids")
+        if not id_values or len(id_values) != 1 or not id_values[0]:
+            self._fail(400, "查询参数无效")
+            return
+        raw_ids = id_values[0].split(",")
+        if len(raw_ids) > MAX_CHAT_USERS or any(
+            USER_ID_RE.fullmatch(user_id) is None for user_id in raw_ids
+        ):
+            self._fail(400, "查询参数无效")
+            return
+        users = self.server.store.get_users(list(dict.fromkeys(raw_ids)))
+        self._send_json(200, {"ok": True, "users": users})
 
     def _handle_send_message(self) -> None:
         auth = self._require_auth()
@@ -828,10 +3036,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not isinstance(client_id, str) or not CLIENT_ID_RE.fullmatch(client_id):
             self._fail(400, "消息标识无效")
             return
-        message = self.server.store.send_message(user["id"], client_id, text)
+        try:
+            message = self.server.store.send_message(user["id"], client_id, text)
+        except UserNotFoundError:
+            self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
+            return
         self._send_json(200, {"ok": True, "message": message})
 
-    def _handle_update_nickname(self) -> None:
+    def _handle_recall_message(self, message_id: int) -> None:
+        auth = self._require_auth()
+        if auth is None:
+            return
+        _, user = auth
+        if self._read_optional_json() is None:
+            return
+        message = self.server.store.recall_message(user["id"], message_id)
+        self._send_json(200, {"ok": True, "message": message})
+
+    def _handle_update_profile(self) -> None:
         auth = self._require_auth()
         if auth is None:
             return
@@ -839,12 +3061,116 @@ class ChatHandler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if payload is None:
             return
-        nickname = validate_nickname(payload.get("nickname"))
-        if nickname is None:
+        has_nickname, has_avatar = "nickname" in payload, "avatar" in payload
+        if not has_nickname and not has_avatar:
+            self._fail(400, "请提供要更新的昵称或头像")
+            return
+        nickname = validate_nickname(payload.get("nickname")) if has_nickname else None
+        if has_nickname and nickname is None:
             self._fail(400, "昵称需为 1 至 16 个字符")
             return
-        updated = self.server.store.update_nickname(user["id"], nickname)
+        avatar = validate_avatar(payload.get("avatar")) if has_avatar else None
+        if has_avatar and avatar is None:
+            self._fail(400, "头像格式无效或超出大小限制")
+            return
+        try:
+            updated = self.server.store.update_profile(user["id"], nickname=nickname, avatar=avatar)
+        except UserNotFoundError:
+            self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
+            return
         self._send_json(200, {"ok": True, "user": updated})
+
+    def _handle_update_nickname(self) -> None:
+        self._handle_update_profile()
+
+    def _handle_monitor_list_users(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        try:
+            search = self._q_str(query, "query")
+            if len(search) > MAX_SEARCH_CHARS:
+                raise ValueError
+            limit = self._q_int(query, "limit", MAX_CHAT_USERS, 1, MAX_CHAT_USERS)
+        except (ValueError, TypeError):
+            self._fail(400, "查询参数无效")
+            return
+        self._send_json(200, {"ok": True, "users": self.server.store.monitor_list_users(search, limit)})
+
+    def _handle_monitor_search_messages(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        try:
+            search = self._q_str(query, "query")
+            if len(search) > MAX_SEARCH_CHARS:
+                raise ValueError
+            user_values = query.get("userId")
+            user_id = user_values[0] if user_values else None
+            if user_id is not None and USER_ID_RE.fullmatch(user_id) is None:
+                raise ValueError
+            before_id = self._q_int(query, "beforeId", None, 0, MAX_SQLITE_INT)
+            limit = self._q_int(query, "limit", MONITOR_MESSAGE_LIMIT, 1, 100)
+            messages, has_more = self.server.store.monitor_search_messages(
+                search, user_id, before_id, limit
+            )
+        except (ValueError, TypeError):
+            self._fail(400, "查询参数无效")
+            return
+        self._send_json(200, {"ok": True, "messages": messages, "hasMore": has_more})
+
+    def _handle_monitor_mute(self, user_id: str) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        minutes = payload.get("minutes")
+        if type(minutes) is not int or not 1 <= minutes <= MAX_MUTE_MINUTES:
+            self._fail(400, "禁言时长需为 1 至 43200 分钟")
+            return
+        try:
+            updated = self.server.store.monitor_mute_user(user_id, minutes)
+        except UserNotFoundError:
+            self._fail(404, "用户不存在")
+            return
+        self._send_json(200, {"ok": True, "user": updated})
+
+    def _handle_monitor_unmute(self, user_id: str) -> None:
+        if not self._require_monitor_auth():
+            return
+        try:
+            updated = self.server.store.monitor_unmute_user(user_id)
+        except UserNotFoundError:
+            self._fail(404, "用户不存在")
+            return
+        self._send_json(200, {"ok": True, "user": updated})
+
+    def _handle_monitor_delete_messages(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        ids = payload.get("ids")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_DELETE_IDS:
+            self._fail(400, "消息 ID 列表需包含 1 至 200 个整数")
+            return
+        if any(type(item) is not int or not 1 <= item <= MAX_SQLITE_INT for item in ids):
+            self._fail(400, "消息 ID 列表需包含 1 至 200 个整数")
+            return
+        deleted = self.server.store.monitor_delete_messages(ids)
+        self._send_json(200, {"ok": True, "deleted": deleted})
+
+    def _handle_monitor_clear_messages(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        if payload.get("confirm") != "CLEAR_ALL":
+            self._fail(400, "请输入 CLEAR_ALL 确认清空全部聊天记录")
+            return
+        reset_epoch, deleted = self.server.store.monitor_clear_messages()
+        self._send_json(200, {"ok": True, "resetEpoch": reset_epoch, "deleted": deleted})
 
     def _handle_logout(self) -> None:
         auth = self._require_auth()
@@ -853,6 +3179,74 @@ class ChatHandler(BaseHTTPRequestHandler):
         token, _ = auth
         self.server.store.logout(token)
         self._send_json(200, {"ok": True})
+
+    def _handle_monitor_exams(self, query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        limit = self._q_int(query, "limit", 100, 1, 200)
+        if limit is None:
+            return
+        data = self.server.store.get_exam_overview(self._q_str(query, "q"), limit)
+        self._send_json(200, {"ok": True, **data})
+
+    def _handle_monitor_exams_upload(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        operator, session_ref = self._monitor_actor()
+        payload = self._read_json(max_bytes=MAX_EXAM_UPLOAD_BODY_BYTES)
+        if payload is None:
+            return
+        b64 = payload.get("contentBase64")
+        if not isinstance(b64, str) or not b64.strip():
+            self._fail(400, "缺少文件内容")
+            return
+        filename = payload.get("filename") if isinstance(payload.get("filename"), str) else "exams.xlsx"
+        term = payload.get("term") if isinstance(payload.get("term"), str) else ""
+        try:
+            raw_bytes = base64.b64decode(b64.strip(), validate=True)
+        except (ValueError, binascii.Error):
+            self._fail(400, "文件编码格式不正确")
+            return
+        if len(raw_bytes) > MAX_EXAM_XLSX_BYTES:
+            self._fail(413, "考试安排表文件不能超过 8 MB")
+            return
+        try:
+            result = self.server.store.upload_exam_schedule(
+                raw_bytes=raw_bytes,
+                filename=filename,
+                operator=operator,
+                term_override=term,
+                session_ref=session_ref,
+            )
+        except ExamImportError as exc:
+            self._fail(400, str(exc))
+            return
+        self._send_json(200, {"ok": True, **result})
+
+    def _handle_monitor_exams_clear(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        operator, session_ref = self._monitor_actor()
+        if self._read_optional_json() is None:
+            return
+        result = self.server.store.clear_exam_schedule(
+            operator=operator,
+            session_ref=session_ref,
+        )
+        self._send_json(200, {"ok": True, **result})
+
+    def _handle_exam_classes(self, query: dict[str, list[str]]) -> None:
+        data = self.server.store.list_exam_classes(self._q_str(query, "q"))
+        self._send_json(200, {"ok": True, **data})
+
+    def _handle_exam_query(self, query: dict[str, list[str]]) -> None:
+        class_name = self._q_str(query, "className")
+        student_id = self._q_str(query, "studentId")
+        if not class_name:
+            self._fail(400, "请提供班级名称")
+            return
+        data = self.server.store.query_student_exams(class_name=class_name, student_id=student_id)
+        self._send_json(200, {"ok": True, **data})
 
 
 class ChatHTTPServer(ThreadingHTTPServer):
@@ -871,6 +3265,7 @@ class ChatHTTPServer(ThreadingHTTPServer):
         tls_context: ssl.SSLContext | None = None,
         monitor_auth: MonitorAuth | None = None,
         monitor_throttle: LoginThrottle | None = None,
+        cas_verifier: CasIdentityVerifier | None = None,
     ):
         self.store = store
         self.config = config
@@ -878,6 +3273,11 @@ class ChatHTTPServer(ThreadingHTTPServer):
         self.tls_context = tls_context
         self.monitor_auth = monitor_auth or MonitorAuth(config)
         self.monitor_throttle = monitor_throttle or LoginThrottle(max_failures=5, window_seconds=300)
+        self.cas_verifier = cas_verifier or CasIdentityVerifier(
+            validate_url=str(config.get("cas_validate_url", CAS_DEFAULT_VALIDATE_URL)),
+            service=str(config.get("cas_service", CAS_DEFAULT_SERVICE)),
+            timeout_seconds=float(config.get("cas_timeout_seconds", 8.0)),
+        )
         self.started_at = time.monotonic()
         super().__init__(address, ChatHandler)
 
@@ -924,6 +3324,7 @@ def write_private_json(path: str | Path, payload: dict) -> None:
 
 
 def configure_password(config_path: str | Path, password: str, iterations: int = 210_000) -> None:
+    """Legacy compatibility helper. The stored password is never accepted for chat login."""
     if len(password) < 12:
         raise ValueError("聊天密码至少需要 12 个字符")
     salt = secrets.token_bytes(16).hex()
@@ -985,7 +3386,9 @@ def main() -> None:
     parser.add_argument("--config", default=os.environ.get("JAPT_CHAT_CONFIG", "/opt/japt-chat/config/config.json"))
     password_action = parser.add_mutually_exclusive_group()
     password_action.add_argument(
-        "--set-password", action="store_true", help="interactively set/rotate the shared chat password"
+        "--set-password",
+        action="store_true",
+        help="已停用：仅兼容旧配置（聊天改为学号申请审批开通，不再接受共享密码登录）",
     )
     password_action.add_argument(
         "--set-monitor-password",
@@ -1000,7 +3403,10 @@ def main() -> None:
         if first != second:
             raise SystemExit("Passwords do not match")
         configure_password(args.config, first, args.iterations)
-        print("Password updated. Restart japt-chat.service; existing sessions remain valid until expiry.")
+        print(
+            "Legacy password field updated for compatibility only. "
+            "Shared-password chat login is disabled; restart is not required for chat access."
+        )
         return
     if args.set_monitor_password:
         first = getpass.getpass("New monitoring administrator password (min 12 chars): ")

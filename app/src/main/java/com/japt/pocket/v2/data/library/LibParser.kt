@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.library
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import com.japt.pocket.v2.core.security.RequestOriginPolicy
 
 import com.japt.pocket.v2.core.json.JsonTree
@@ -16,7 +18,7 @@ import java.util.Locale
 
 object LibParser {
 
-    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     private val TITLE_KEYS = arrayOf("title", "bookName", "bookname", "bookTitle", "题名", "书名", "正题名", "ztm")
     private val AUTHOR_KEYS = arrayOf("author", "authors", "creator", "责任者", "著者", "作者", "zrz")

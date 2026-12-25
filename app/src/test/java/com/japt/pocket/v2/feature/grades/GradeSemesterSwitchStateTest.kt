@@ -1,6 +1,6 @@
 package com.japt.pocket.v2.feature.grades
 
-import com.japt.pocket.v2.data.db.CachedSnapshot
+import com.japt.pocket.v2.data.zf.GradeCacheCommitter.CachedGradeSnapshot
 import com.japt.pocket.v2.data.zf.GradeSnapshot
 import com.japt.pocket.v2.data.zf.GradeStats
 import com.japt.pocket.v2.data.zf.ZfGrade
@@ -62,10 +62,10 @@ class GradeSemesterSwitchStateTest {
         val pendingB = GradeUiState().beginSemesterSwitch(termB)
 
         // 即使缓存中带数据，也已不属于界面当前选中的 B，应保持加载态与空派生值。
-        assertEquals(pendingB, pendingB.withCachedSemester(termA, CachedSnapshot(GradeSnapshot("2025", "3", gradesA), 10L)))
+        assertEquals(pendingB, pendingB.withCachedSemester(termA, CachedGradeSnapshot(GradeSnapshot("2025", "3", gradesA), 10L)))
 
         // 学期标签虽选中 B，但错归属的 A 快照必须按未命中处理。
-        val wrongOwner = pendingB.withCachedSemester(termB, CachedSnapshot(GradeSnapshot("2025", "3", gradesA), 10L))
+        val wrongOwner = pendingB.withCachedSemester(termB, CachedGradeSnapshot(GradeSnapshot("2025", "3", gradesA), 10L))
         assertTrue(wrongOwner.grades.isEmpty())
         assertEquals(GradeStats(), wrongOwner.stats)
         assertEquals(0L, wrongOwner.updatedAtMillis)
@@ -73,7 +73,7 @@ class GradeSemesterSwitchStateTest {
 
         val matched = pendingB.withCachedSemester(
             termB,
-            CachedSnapshot(GradeSnapshot("2025", "12", gradesB), 222L),
+            CachedGradeSnapshot(GradeSnapshot("2025", "12", gradesB), 222L),
         )
         assertEquals(gradesB, matched.grades)
         assertEquals(ZfGradeParser.stats(gradesB), matched.stats)
@@ -96,7 +96,7 @@ class GradeSemesterSwitchStateTest {
 
         val state = GradeUiState().beginSemesterSwitch(canonical).withCachedSemester(
             canonical,
-            CachedSnapshot(GradeSnapshot("2025", "1", rows), 99L),
+            CachedGradeSnapshot(GradeSnapshot("2025", "1", rows), 99L),
         )
 
         assertEquals(rows, state.grades)

@@ -3,7 +3,7 @@ package com.japt.pocket.v2.data.zf
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.pickRows
 import com.japt.pocket.v2.core.json.JsonTree.textOf
-import kotlinx.serialization.json.Json
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,7 +17,7 @@ data class RoomEntry(
 )
 
 object ZfRoomParser {
-    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     private val ROOM_NAME_KEYS = arrayOf("CDMC", "cdmc", "JASMC", "jasmc", "JSMC", "jsmc", "JSH", "jsh", "JASH", "jash")
 
@@ -95,17 +95,21 @@ object ZfRoomParser {
         )
     }
 
+    private val NEGATED_OR_OCCUPIED_TOKENS = listOf(
+        "非空闲", "不空闲", "无空闲", "未空闲", "非空教室", "不可用", "不空",
+        "已占用", "被占用", "上课", "有课", "已借", "维修", "停用", "禁用",
+    )
+    private val EXPLICITLY_FREE_TOKENS = listOf("空闲", "未占用", "无人", "空教室", "可用")
+
     /**
-     * 状态文案归一：先识别明确的“空闲”，再识别占用/禁用。
-     * 注意“未占用”包含“占用”、“不可用”包含“可用”，不能简单按子串先后判断。
+     * 状态文案归一：先排除“非空闲/不空闲/不可用/已占用”等明确不可用语义，再识别明确“空闲”，最后兜底裸“占用”。
+     * 注意“未占用”包含“占用”、“非空闲”包含“空闲”、“不可用”包含“可用”，不能简单按子串先后判断。
      */
     fun isFree(statusText: String): Boolean? {
         val text = statusText.trim()
         if (text.isEmpty()) return null
-        val explicitlyFree = listOf("空闲", "未占用", "无人", "空教室").any { text.contains(it) } ||
-            (text.contains("可用") && !text.contains("不可用"))
-        if (explicitlyFree) return true
-        val unavailable = listOf("不可用", "占用", "上课", "有课", "已借", "维修").any { text.contains(it) }
-        return if (unavailable) false else null
+        if (NEGATED_OR_OCCUPIED_TOKENS.any { text.contains(it) }) return false
+        if (EXPLICITLY_FREE_TOKENS.any { text.contains(it) }) return true
+        return if (text.contains("占用")) false else null
     }
 }

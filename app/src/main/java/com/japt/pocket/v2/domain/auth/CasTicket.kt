@@ -7,12 +7,14 @@ fun appendCasTicket(url: String, ticket: String): String {
     return url + sep + "ticket=" + ticket
 }
 
+private val TGT_GONE_REGEX = Regex("expired|invalid\\s*tgt|ticket.*not\\s*found", RegexOption.IGNORE_CASE)
+
 fun looksLikeTgtGone(body: String, httpCode: Int): Boolean {
     val text = body.trim()
     if (httpCode == 404) return true
     if (text.isEmpty()) return false
     if (text.contains("失效") || text.contains("已过期") || text.contains("不存在")) return true
-    if (Regex("expired|invalid\\s*tgt|ticket.*not\\s*found", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+    if (TGT_GONE_REGEX.containsMatchIn(text)) {
         return true
     }
     if (httpCode == 500 && text.startsWith("TGT", ignoreCase = true)) return true

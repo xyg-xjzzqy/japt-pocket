@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 data class ChatUser(
     val id: String,
     val nickname: String,
+    val avatar: String = "",
+    val avatarVersion: Int = 0,
+    val mutedUntil: Long = 0L,
 )
 
 @Serializable
@@ -15,18 +18,44 @@ data class ChatMessage(
     val senderName: String,
     val text: String,
     val sentAt: Long,
+    val revision: Long = 0L,
+    val recalled: Boolean = false,
+    val recalledAt: Long? = null,
+    val recalledBy: String? = null,
+    val senderAvatarVersion: Int = 0,
 )
 
 data class ChatMessagesPage(
     val messages: List<ChatMessage> = emptyList(),
     val online: Int = 0,
     val serverTime: Long = 0L,
+    val me: ChatUser? = null,
+    val resetEpoch: Long = 0L,
 )
 
 data class ChatSession(
     val token: String,
     val userId: String,
     val nickname: String,
+)
+
+/** 聊天开通状态只反映服务端审批结果，本地设置不能自行把状态改为已开通。 */
+enum class ChatAccessStatus {
+    NONE,
+    PENDING,
+    APPROVED,
+    REJECTED,
+    BLACKLISTED,
+}
+
+data class ChatAccessState(
+    val status: ChatAccessStatus = ChatAccessStatus.NONE,
+    val canChat: Boolean = false,
+    val message: String = "",
+    val rejectReason: String? = null,
+    val reviewedBy: String? = null,
+    val appliedAt: Long = 0L,
+    val reviewedAt: Long = 0L,
 )
 
 /** 可直接展示给用户的聊天错误；底层网络异常由数据层转换。 */

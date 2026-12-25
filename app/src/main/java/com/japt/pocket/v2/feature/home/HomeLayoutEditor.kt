@@ -91,7 +91,7 @@ fun HomeLayoutEditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -122,8 +122,9 @@ fun HomeLayoutEditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "已显示 $visibleCount / ${safeLayout.order.size} 个卡片 · 修改自动保存",
@@ -154,8 +155,8 @@ fun HomeLayoutEditorScreen(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = 16.dp,
+                end = 16.dp,
                 top = 4.dp,
                 bottom = 28.dp + LocalBottomBarOverlayPadding.current,
             ),

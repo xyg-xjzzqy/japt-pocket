@@ -3,16 +3,23 @@ package com.japt.pocket.v2.feature.navigation
 import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,18 +43,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -56,8 +67,15 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.LiquidGlassAmbientCanvas
+import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
+import com.japt.pocket.v2.core.designsystem.LocalLiquidBackdropHost
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.liquidBackdropSource
+import com.japt.pocket.v2.core.designsystem.liquidGlassBackdrop
+import com.japt.pocket.v2.core.designsystem.rememberLiquidBackdropState
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
@@ -70,6 +88,7 @@ import com.japt.pocket.v2.feature.auth.ZfLoginScreen
 import com.japt.pocket.v2.feature.card.CardScreen
 import com.japt.pocket.v2.feature.charging.ChargingScreen
 import com.japt.pocket.v2.feature.chat.ChatScreen
+import com.japt.pocket.v2.feature.chat.ChatProfileScreen
 import com.japt.pocket.v2.feature.countdown.CountdownScreen
 import com.japt.pocket.v2.feature.electricity.ElectricityScreen
 import com.japt.pocket.v2.feature.grades.GradeScreen
@@ -138,6 +157,39 @@ private fun topLevelTabOf(destination: NavDestination?): TopLevelTab? =
         destination?.hierarchy?.any { it.hasRoute(tab.destination::class) } == true
     }
 
+/**
+ * 二级页面的独立不透明背景宿主：
+ * 液态玻璃下自带静态氛围底板，简约模式下自带实底，保证推入/退出过渡时完全遮盖下层页面，
+ * 彻底杜绝“我的”顶部封面图等底层内容在转场期间透过顶栏或卡片缝隙闪现。
+ */
+@Composable
+private fun SecondaryPageHost(content: @Composable () -> Unit) {
+    val glass = isLiquidGlass
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (glass) Modifier else Modifier.background(MaterialTheme.colorScheme.background)),
+    ) {
+        if (glass) {
+            LiquidGlassAmbientCanvas(
+                modifier = Modifier.fillMaxSize(),
+                animate = false,
+            )
+        }
+        content()
+    }
+}
+
+private inline fun <reified T : Any> NavGraphBuilder.secondaryScreen(
+    crossinline content: @Composable (NavBackStackEntry) -> Unit,
+) {
+    composable<T> { entry ->
+        SecondaryPageHost {
+            content(entry)
+        }
+    }
+}
+
 @Composable
 fun AppNavHost(
     startTab: StartTabPref = StartTabPref.HOME,
@@ -196,172 +248,207 @@ fun AppNavHost(
         }
     }
 
+    val glass = isLiquidGlass
+    val backdropState = rememberLiquidBackdropState()
     val classicChrome = navBarStyle == NavBarStyle.CLASSIC
-    val bottomContentInset = if (showBottomBar && !classicChrome) {
-        NonClassicBottomBarOverlayHeight
-    } else {
-        0.dp
+    val bottomContentInset = when {
+        !showBottomBar -> 0.dp
+        !classicChrome -> NonClassicBottomBarOverlayHeight
+        glass -> 68.dp
+        else -> 0.dp
     }
     val topLevelRoutes = remember { TopLevelTab.entries.map { it.destination::class } }
     fun isTopLevel(dest: NavDestination?): Boolean =
         topLevelRoutes.any { cls -> dest?.hasRoute(cls) == true }
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            Scaffold(
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    if (showBottomBar && classicChrome) {
-                        // Miuix 贴底极简导航栏：纯白无重框 + 极淡分割线
-                        Column {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                            )
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                tonalElevation = 0.dp,
-                                windowInsets = WindowInsets(0, 0, 0, 0),
-                                modifier = Modifier
-                                    .navigationBarsPadding()
-                                    .height(64.dp),
-                            ) {
-                                TopLevelTab.entries.forEach { tab ->
-                                    val selected = currentDest?.hierarchy?.any {
-                                        it.hasRoute(tab.destination::class)
-                                    } == true
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { switchTab(tab, alreadySelected = selected) },
-                                        icon = {
-                                            MorphIcon(
-                                                icon = tab.iconProvider(selected),
-                                                // 标签文字已命名此导航项；图标仅作装饰，避免 TalkBack 重复朗读。
-                                                contentDescription = null,
-                                                size = 22.dp,
-                                                active = selected,
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.label,
-                                                fontSize = 11.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = Color.Transparent,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        ),
-                                    )
+    CompositionLocalProvider(LocalLiquidBackdropHost provides backdropState) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
+            ) {
+                if (glass) {
+                    LiquidGlassAmbientCanvas(modifier = Modifier.fillMaxSize())
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                    )
+                }
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    bottomBar = {
+                        if (showBottomBar && classicChrome && !glass) {
+                            // Miuix 贴底极简导航栏：纯白无重框 + 极淡分割线
+                            Column {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                )
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = WindowInsets(0, 0, 0, 0),
+                                    modifier = Modifier
+                                        .navigationBarsPadding()
+                                        .height(64.dp),
+                                ) {
+                                    TopLevelTab.entries.forEach { tab ->
+                                        val selected = currentDest?.hierarchy?.any {
+                                            it.hasRoute(tab.destination::class)
+                                        } == true
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { switchTab(tab, alreadySelected = selected) },
+                                            icon = {
+                                                MorphIcon(
+                                                    icon = tab.iconProvider(selected),
+                                                    // 标签文字已命名此导航项；图标仅作装饰，避免 TalkBack 重复朗读。
+                                                    contentDescription = null,
+                                                    size = 22.dp,
+                                                    active = selected,
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = Color.Transparent,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-            ) { innerPadding ->
-                CompositionLocalProvider(LocalBottomBarOverlayPadding provides bottomContentInset) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = initialRoute,
-                        modifier = Modifier.padding(innerPadding),
-                        enterTransition = {
-                            val fromTab = topLevelTabOf(initialState.destination)
-                            val toTab = topLevelTabOf(targetState.destination)
-                            if (fromTab != null && toTab != null) {
-                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                if (direction != 0) {
+                    },
+                ) { innerPadding ->
+                    CompositionLocalProvider(LocalBottomBarOverlayPadding provides bottomContentInset) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = initialRoute,
+                            modifier = Modifier.padding(innerPadding),
+                            enterTransition = {
+                                val fromTab = topLevelTabOf(initialState.destination)
+                                val toTab = topLevelTabOf(targetState.destination)
+                                if (fromTab != null && toTab != null) {
+                                    val direction = topLevelSlideDirection(fromTab, toTab, rtl)
+                                    if (direction != 0) {
+                                        slideInHorizontally(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                                            initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
+                                        ) + scaleIn(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
+                                            initialScale = 0.985f,
+                                        ) + fadeIn(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                        )
+                                    } else {
+                                        fadeIn(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                        )
+                                    }
+                                } else {
+                                    // 二级页实体不透明推入：全屏宽度从右侧丝滑盖过旧页，零透图重影。
                                     slideInHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
-                                        initialOffsetX = { fullWidth -> fullWidth * direction },
-                                    ) + fadeIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
-                                    )
-                                } else {
-                                    fadeIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                        initialOffsetX = { it },
                                     )
                                 }
-                            } else {
-                                slideInHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
-                                    initialOffsetX = { it / 8 },
-                                ) + fadeIn(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
-                                )
-                            }
-                        },
-                        exitTransition = {
-                            val fromTab = topLevelTabOf(initialState.destination)
-                            val toTab = topLevelTabOf(targetState.destination)
-                            if (fromTab != null && toTab != null) {
-                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                if (direction != 0) {
+                            },
+                            exitTransition = {
+                                val fromTab = topLevelTabOf(initialState.destination)
+                                val toTab = topLevelTabOf(targetState.destination)
+                                if (fromTab != null && toTab != null) {
+                                    val direction = topLevelSlideDirection(fromTab, toTab, rtl)
+                                    if (direction != 0) {
+                                        slideOutHorizontally(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                                            targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
+                                        ) + scaleOut(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
+                                            targetScale = 0.985f,
+                                        ) + fadeOut(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                        )
+                                    } else {
+                                        fadeOut(
+                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                        )
+                                    }
+                                } else {
                                     slideOutHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                        targetOffsetX = { fullWidth -> -fullWidth * direction },
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                        targetOffsetX = { -(it * 0.24f).toInt() },
+                                    ) + scaleOut(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(),
+                                        targetScale = 0.96f,
                                     ) + fadeOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                    )
-                                } else {
-                                    fadeOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
+                                        targetAlpha = 0.72f,
                                     )
                                 }
-                            } else {
-                                slideOutHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                    targetOffsetX = { -it / 12 },
-                                ) + fadeOut(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                )
-                            }
-                        },
-                        popEnterTransition = {
-                            // 顶层页面经 popUpTo(saveState) 返回左侧标签时同样走完整横移，
-                            // 不能落到详情页的小幅返回动画，否则点击底栏会出现“瞬切/只抖一下”。
-                            val fromTab = topLevelTabOf(initialState.destination)
-                            val toTab = topLevelTabOf(targetState.destination)
-                            val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                            if (fromTab != null && toTab != null && direction != 0) {
-                                slideInHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
-                                    initialOffsetX = { fullWidth -> fullWidth * direction },
-                                ) + fadeIn(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
-                                )
-                            } else {
-                                slideInHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
-                                    initialOffsetX = { -it / 12 },
-                                ) + fadeIn(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
-                                )
-                            }
-                        },
-                        popExitTransition = {
-                            val fromTab = topLevelTabOf(initialState.destination)
-                            val toTab = topLevelTabOf(targetState.destination)
-                            val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                            if (fromTab != null && toTab != null && direction != 0) {
-                                slideOutHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                    targetOffsetX = { fullWidth -> -fullWidth * direction },
-                                ) + fadeOut(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                )
-                            } else {
-                                slideOutHorizontally(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                    targetOffsetX = { it / 8 },
-                                ) + fadeOut(
-                                    animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                                )
-                            }
-                        },
-                    ) {
+                            },
+                            popEnterTransition = {
+                                // 顶层页面经 popUpTo(saveState) 返回左侧标签时同样走方向性横移。
+                                val fromTab = topLevelTabOf(initialState.destination)
+                                val toTab = topLevelTabOf(targetState.destination)
+                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
+                                if (fromTab != null && toTab != null && direction != 0) {
+                                    slideInHorizontally(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                                        initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
+                                    ) + scaleIn(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
+                                        initialScale = 0.985f,
+                                    ) + fadeIn(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                    )
+                                } else {
+                                    slideInHorizontally(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                        initialOffsetX = { -(it * 0.24f).toInt() },
+                                    ) + scaleIn(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(),
+                                        initialScale = 0.96f,
+                                    ) + fadeIn(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
+                                        initialAlpha = 0.72f,
+                                    )
+                                }
+                            },
+                            popExitTransition = {
+                                val fromTab = topLevelTabOf(initialState.destination)
+                                val toTab = topLevelTabOf(targetState.destination)
+                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
+                                if (fromTab != null && toTab != null && direction != 0) {
+                                    slideOutHorizontally(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                                        targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
+                                    ) + scaleOut(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
+                                        targetScale = 0.985f,
+                                    ) + fadeOut(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                                    )
+                                } else {
+                                    slideOutHorizontally(
+                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                        targetOffsetX = { it },
+                                    )
+                                }
+                            },
+                        ) {
             composable<AppDestination.Home> {
                 HomeScreen(
                     scrollToTopTick = homeScrollTopTick,
@@ -384,7 +471,7 @@ fun AppNavHost(
                     onOpenDestination = { dest -> navController.navigate(dest) },
                 )
             }
-            composable<AppDestination.ScheduleSettings> {
+            secondaryScreen<AppDestination.ScheduleSettings> {
                 ScheduleSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable<AppDestination.Me> {
@@ -396,81 +483,87 @@ fun AppNavHost(
                     onOpenSettings = { navController.navigate(AppDestination.Settings) },
                 )
             }
-            composable<AppDestination.Settings> {
+            secondaryScreen<AppDestination.Settings> {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
                     onOpenScheduleSettings = { navController.navigate(AppDestination.ScheduleSettings) },
                     onOpenAbout = { navController.navigate(AppDestination.About) },
+                    onOpenChat = { navController.navigate(AppDestination.Chat) },
+                    onOpenChatProfile = { navController.navigate(AppDestination.ChatProfileSettings) },
                     onEditHomeLayout = {
                         switchTab(TopLevelTab.HOME, alreadySelected = false, withHaptic = false)
                     },
                 )
             }
-            composable<AppDestination.About> {
+            secondaryScreen<AppDestination.About> {
                 AboutScreen(
                     onBack = { navController.popBackStack() },
                     onOpenSponsor = { navController.navigate(AppDestination.Sponsor) },
                 )
             }
-            composable<AppDestination.Sponsor> {
+            secondaryScreen<AppDestination.Sponsor> {
                 SponsorScreen(onBack = { navController.popBackStack() })
             }
-            composable<AppDestination.CampusCard> {
+            secondaryScreen<AppDestination.CampusCard> {
                 CardScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.Grades> {
+            secondaryScreen<AppDestination.Grades> {
                 GradeScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.Academic> {
+            secondaryScreen<AppDestination.Academic> {
                 AcademicScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.FreeRoom> {
+            secondaryScreen<AppDestination.FreeRoom> {
                 RoomScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.Countdown> {
+            secondaryScreen<AppDestination.Countdown> {
                 CountdownScreen(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.Chat> {
+            secondaryScreen<AppDestination.Chat> {
                 ChatScreen(
                     onBack = { navController.popBackStack() },
                     onOpenSettings = { navController.navigate(AppDestination.Settings) },
+                    onOpenProfileSettings = { navController.navigate(AppDestination.ChatProfileSettings) },
                 )
             }
-            composable<AppDestination.TrainTickets> {
+            secondaryScreen<AppDestination.ChatProfileSettings> {
+                ChatProfileScreen(onBack = { navController.popBackStack() })
+            }
+            secondaryScreen<AppDestination.TrainTickets> {
                 TrainTicketsScreen(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.BusQuery> {
+            secondaryScreen<AppDestination.BusQuery> {
                 BusQueryScreen(onBack = { navController.popBackStack() })
             }
-            composable<AppDestination.Charging> {
+            secondaryScreen<AppDestination.Charging> {
                 ChargingScreen(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.Library> {
+            secondaryScreen<AppDestination.Library> {
                 LibraryScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                     onOpenBook = { recno -> navController.navigate(AppDestination.BookDetail(recno)) },
                 )
             }
-            composable<AppDestination.BookDetail> { entry ->
+            secondaryScreen<AppDestination.BookDetail> { entry ->
                 val route = entry.toRoute<AppDestination.BookDetail>()
                 BookDetailScreen(
                     recno = route.recno,
@@ -478,7 +571,7 @@ fun AppNavHost(
                     onOpenLogin = { openLogin(AuthKind.CAS) },
                 )
             }
-            composable<AppDestination.Notice> { entry ->
+            secondaryScreen<AppDestination.Notice> { entry ->
                 val route = entry.toRoute<AppDestination.Notice>()
                 NoticeScreen(
                     initialChannelId = route.initialChannelId,
@@ -486,7 +579,7 @@ fun AppNavHost(
                     onOpenDetail = { item -> navController.navigate(AppDestination.NoticeDetail(item.url, item.title)) },
                 )
             }
-            composable<AppDestination.NoticeDetail> { entry ->
+            secondaryScreen<AppDestination.NoticeDetail> { entry ->
                 val route = entry.toRoute<AppDestination.NoticeDetail>()
                 NoticeDetailScreen(
                     url = route.url,
@@ -494,13 +587,13 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.CampusGuide> {
+            secondaryScreen<AppDestination.CampusGuide> {
                 CampusGuideScreen(
                     onBack = { navController.popBackStack() },
                     onOpenDestination = { dest -> navController.navigate(dest) },
                 )
             }
-            composable<AppDestination.Leave> { entry ->
+            secondaryScreen<AppDestination.Leave> { entry ->
                 val route = entry.toRoute<AppDestination.Leave>()
                 LeaveScreen(
                     initialTab = route.initialTab,
@@ -510,7 +603,7 @@ fun AppNavHost(
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.ServiceHall> {
+            secondaryScreen<AppDestination.ServiceHall> {
                 ServiceHallScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
@@ -521,7 +614,7 @@ fun AppNavHost(
                     },
                 )
             }
-            composable<AppDestination.MessageCenter> {
+            secondaryScreen<AppDestination.MessageCenter> {
                 MessageCenterScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
@@ -532,7 +625,7 @@ fun AppNavHost(
                     },
                 )
             }
-            composable<AppDestination.Logistics> { entry ->
+            secondaryScreen<AppDestination.Logistics> { entry ->
                 val route = entry.toRoute<AppDestination.Logistics>()
                 LogisticsScreen(
                     initialTab = route.initialTab,
@@ -540,13 +633,13 @@ fun AppNavHost(
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.Volunteer> {
+            secondaryScreen<AppDestination.Volunteer> {
                 VolunteerScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            composable<AppDestination.Electricity> { entry ->
+            secondaryScreen<AppDestination.Electricity> { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
@@ -568,7 +661,7 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.QzxyWater> { entry ->
+            secondaryScreen<AppDestination.QzxyWater> { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
@@ -590,7 +683,7 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.QiekjLife> { entry ->
+            secondaryScreen<AppDestination.QiekjLife> { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
@@ -612,7 +705,7 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.QrScan> { entry ->
+            secondaryScreen<AppDestination.QrScan> { entry ->
                 val route = entry.toRoute<AppDestination.QrScan>()
                 QrScanScreen(
                     title = route.title,
@@ -627,10 +720,10 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable<AppDestination.Parcel> {
+            secondaryScreen<AppDestination.Parcel> {
                 ParcelScreen(onBack = { navController.popBackStack() })
             }
-            composable<AppDestination.CasLogin> {
+            secondaryScreen<AppDestination.CasLogin> {
                 CasLoginScreen(
                     onDone = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
@@ -641,7 +734,7 @@ fun AppNavHost(
                     },
                 )
             }
-            composable<AppDestination.ZfLogin> {
+            secondaryScreen<AppDestination.ZfLogin> {
                 ZfLoginScreen(
                     onDone = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
@@ -652,22 +745,105 @@ fun AppNavHost(
                     },
                 )
             }
+                        }
                     }
                 }
             }
-        if (showBottomBar && !classicChrome) {
-            JaptBottomBar(
-                currentDestination = currentDest,
-                onTabClick = { tab, alreadySelected ->
-                    switchTab(tab, alreadySelected = alreadySelected)
-                },
-                onDragSelect = { tab ->
-                    switchTab(tab, alreadySelected = false, withHaptic = false)
-                },
+            AnimatedVisibility(
+                visible = showBottomBar && classicChrome && glass,
+                enter = slideInVertically(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                    initialOffsetY = { it },
+                ) + fadeIn(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                ),
+                exit = slideOutVertically(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                    targetOffsetY = { it },
+                ) + fadeOut(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                ),
                 modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassBackdrop(
+                            shape = RectangleShape,
+                            spec = LiquidGlassPresets.ClassicBar,
+                            cornerRadius = 0.dp,
+                        ),
+                ) {
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .height(64.dp),
+                    ) {
+                        TopLevelTab.entries.forEach { tab ->
+                            val selected = currentDest?.hierarchy?.any {
+                                it.hasRoute(tab.destination::class)
+                            } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { switchTab(tab, alreadySelected = selected) },
+                                icon = {
+                                    MorphIcon(
+                                        icon = tab.iconProvider(selected),
+                                        contentDescription = null,
+                                        size = 22.dp,
+                                        active = selected,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = Color.Transparent,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = showBottomBar && !classicChrome,
+                enter = slideInVertically(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                    initialOffsetY = { it },
+                ) + fadeIn(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                ),
+                exit = slideOutVertically(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                    targetOffsetY = { it },
+                ) + fadeOut(
+                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                ),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                JaptBottomBar(
+                    currentDestination = currentDest,
+                    onTabClick = { tab, alreadySelected ->
+                        switchTab(tab, alreadySelected = alreadySelected)
+                    },
+                    onDragSelect = { tab ->
+                        switchTab(tab, alreadySelected = false, withHaptic = false)
+                    },
+                )
+            }
         }
-        }
+    }
 
     var mountStartupUpdate by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {

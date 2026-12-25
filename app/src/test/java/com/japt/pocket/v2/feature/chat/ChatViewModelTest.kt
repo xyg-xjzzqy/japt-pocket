@@ -8,6 +8,7 @@ import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatMessagesPage
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
+import com.japt.pocket.v2.domain.chat.ChatUser
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -298,5 +299,130 @@ class ChatViewModelTest {
         assertNull(chatNicknameError("小明"))
         assertNull(chatNicknameError("一二三四五六七八九十一二三四五六"))
         assertEquals("昵称最多 16 个字", chatNicknameError("一二三四五六七八九十一二三四五六七"))
+    }
+
+    @Test
+    fun mutedUserCannotSendOrRetryUntilServerTimePassesMute() = runTest(dispatcher) {
+        val viewModel = ChatViewModel(repository)
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            online = 4,
+            serverTime = 1_000L,
+            me = ChatUser(id = "u_me", nickname = "小明", mutedUntil = 5_000L),
+        )
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.state.value.muted)
+
+        viewModel.onInputChange("禁言时不能发")
+        viewModel.sendMessage()
+
+        assertTrue(viewModel.state.value.messages.isEmpty())
+        assertEquals("禁言时不能发", viewModel.state.value.input)
+        assertEquals("你已被禁言，暂时无法发送消息", viewModel.state.value.sendError)
+        coVerify(exactly = 0) { repository.sendMessage(any(), any(), any()) }
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun recallMergesServerTombstoneAndClearsInFlightMarker() = runTest(dispatcher) {
+        val original = ChatMessage(
+            id = 31L,
+            senderId = "u_me",
+            senderName = "小明",
+            text = "稍后撤回",
+            sentAt = 1_000L,
+            revision = 4L,
+        )
+        val tombstone = original.copy(revision = 5L, recalled = true, recalledAt = 1_500L, text = "")
+        val viewModel = ChatViewModel(repository)
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = listOf(original),
+            online = 2,
+            serverTime = 1_100L,
+        )
+        coEvery { repository.recallMessage(31L, session.token) } returns tombstone
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+        viewModel.recallMessage("srv-31")
+        dispatcher.scheduler.runCurrent()
+
+        val message = viewModel.state.value.messages.single()
+        assertTrue(message.recalled)
+        assertEquals("", message.text)
+        assertEquals(1_500L, message.recalledAt)
+        assertEquals(5L, message.revision)
+        assertTrue(viewModel.state.value.recallingIds.isEmpty())
+        assertNull(viewModel.state.value.actionError)
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun newerAuthorAvatarIsFetchedOnceAndOldHistoryDoesNotRefetch() = runTest(dispatcher) {
+        val viewModel = ChatViewModel(repository)
+        val me = ChatUser(id = "u_me", nickname = "小明", avatar = "data:image/jpeg;base64,AA==", avatarVersion = 2)
+        val peer = ChatUser(id = "u_other", nickname = "小红", avatar = "data:image/jpeg;base64,AQ==", avatarVersion = 3)
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = listOf(ChatMessage(1L, "u_other", "小红", "新头像", 1_000L, revision = 4L, senderAvatarVersion = 3)),
+            online = 2,
+            serverTime = 1_200L,
+            me = me,
+            resetEpoch = 7L,
+        )
+        coEvery { repository.listUsers(setOf("u_other"), session.token) } returns listOf(peer)
+        coEvery { repository.listMessages(afterId = 4L, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = emptyList(),
+            online = 2,
+            serverTime = 3_200L,
+            me = me,
+            resetEpoch = 7L,
+        )
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+        assertEquals(peer.avatar, viewModel.state.value.profiles["u_other"]?.avatar)
+        assertEquals(me.avatar, viewModel.state.value.avatar)
+
+        dispatcher.scheduler.advanceTimeBy(2_000L)
+        dispatcher.scheduler.runCurrent()
+        coVerify(exactly = 1) { repository.listUsers(setOf("u_other"), session.token) }
+        viewModel.stopPolling()
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun serverEpochChangeReplacesOldTimeline() = runTest(dispatcher) {
+        val viewModel = ChatViewModel(repository)
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = listOf(ChatMessage(1L, "u_other", "小红", "旧频道", 1_000L, revision = 9L)),
+            serverTime = 1_100L,
+            resetEpoch = 1L,
+        )
+        coEvery { repository.listMessages(afterId = 9L, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = listOf(ChatMessage(2L, "u_other", "小红", "频道已重置", 2_000L, revision = 1L)),
+            serverTime = 2_100L,
+            resetEpoch = 2L,
+        )
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.advanceTimeBy(2_000L)
+        dispatcher.scheduler.runCurrent()
+
+        assertEquals(listOf("频道已重置"), viewModel.state.value.messages.map { it.text })
+        viewModel.stopPolling()
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun avatarValidationAcceptsOnlyBoundedBase64ImageDataUrls() {
+        assertNull(chatAvatarError("data:image/jpeg;base64,QUJD"))
+        assertNull(chatAvatarError("data:image/png;base64,AA=="))
+        assertEquals("头像格式不支持，请重新选择", chatAvatarError("https://example.test/avatar.jpg"))
+        assertEquals("头像图片数据无效，请重新选择", chatAvatarError("data:image/jpeg;base64,@@@"))
+        assertNull(chatAvatarError("data:image/jpeg;base64," + "A".repeat(43_700)))
+        assertEquals("头像图片过大，请换一张更小的图片", chatAvatarError("data:image/jpeg;base64," + "A".repeat(44_000)))
+        assertEquals("头像图片过大，请换一张更小的图片", chatAvatarError("data:image/jpeg;base64," + "A".repeat(100_000)))
     }
 }

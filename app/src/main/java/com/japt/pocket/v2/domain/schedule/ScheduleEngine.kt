@@ -5,6 +5,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /** 校历默认值属于纯 JVM 领域层，不依赖 Android/core.time；时区与校园口径保持一致。 */
 private val CAMPUS_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
@@ -85,10 +86,13 @@ object WeekCalculator {
 
     fun weekOffset(semester: Semester, date: LocalDate): Int? {
         val start = semester.start ?: return null
-        return (ChronoUnit.WEEKS.between(mondayOf(start), mondayOf(date)) + 1).toInt()
+        val weeks = ChronoUnit.WEEKS.between(mondayOf(start), mondayOf(date)) + 1L
+        if (weeks !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) return null
+        return weeks.toInt()
     }
 
     fun weekOf(semester: Semester, date: LocalDate): Int {
+        if (semester.totalWeeks <= 0) return 0
         val offset = weekOffset(semester, date) ?: return 0
         return if (offset in 1..semester.totalWeeks) offset else 0
     }
@@ -102,7 +106,8 @@ object WeekCalculator {
 
     fun weekdayIndex(date: LocalDate): Int = date.dayOfWeek.value
 
-    fun isTeachingWeek(semester: Semester, week: Int): Boolean = week in weekRange(semester)
+    fun isTeachingWeek(semester: Semester, week: Int): Boolean =
+        semester.totalWeeks > 0 && week in 1..semester.totalWeeks
 
     fun meetsInWeek(weeks: Set<Int>, week: Int): Boolean = weeks.isEmpty() || week in weeks
 }
@@ -125,15 +130,19 @@ object SessionExpander {
         if (!WeekCalculator.isTeachingWeek(semester, week)) return null
         if (!WeekCalculator.meetsInWeek(course.weeks, week)) return null
         val date = WeekCalculator.dateOf(semester, week, course.day) ?: return null
-        val (start, end) = timeRange(course.sections, timeTable)
+        val sortedSections = sortedSectionsOf(course.sections)
+        val firstSection = sortedSections.first()
+        val lastSection = sortedSections.last()
+        val startSlot = timeTable?.slot(firstSection)
+        val endSlot = if (lastSection == firstSection) startSlot else timeTable?.slot(lastSection)
         return CourseSession(
             course = course,
             date = date,
             weekIndex = week,
-            sections = course.sections.sorted(),
-            start = start,
-            end = end,
-            label = timeTable?.slot(course.sections.min())?.label.orEmpty(),
+            sections = sortedSections,
+            start = startSlot?.startTime,
+            end = endSlot?.endTime,
+            label = startSlot?.label.orEmpty(),
         )
     }
 
@@ -163,8 +172,22 @@ object SessionExpander {
 
     fun timeRange(sections: List<Int>, timeTable: TimeTable?): Pair<LocalTime?, LocalTime?> {
         if (timeTable == null || sections.isEmpty()) return null to null
-        val sorted = sections.sorted()
-        return timeTable.slot(sorted.first())?.startTime to timeTable.slot(sorted.last())?.endTime
+        var minSec = sections[0]
+        var maxSec = minSec
+        for (i in 1 until sections.size) {
+            val s = sections[i]
+            if (s < minSec) minSec = s
+            if (s > maxSec) maxSec = s
+        }
+        return timeTable.slot(minSec)?.startTime to timeTable.slot(maxSec)?.endTime
+    }
+
+    private fun sortedSectionsOf(sections: List<Int>): List<Int> {
+        if (sections.size <= 1) return sections
+        for (i in 1 until sections.size) {
+            if (sections[i] < sections[i - 1]) return sections.sorted()
+        }
+        return sections
     }
 
     fun unplaced(courses: List<Course>): List<Course> = courses.filter { !it.isPlaced }
@@ -300,6 +323,17 @@ object GridLayout {
 object WeeksSpec {
 
     const val MAX_WEEK = 30
+    private const val PARSE_CACHE_LIMIT = 512
+
+    private val HYPHEN_SPACE_REGEX = Regex("\\s*-\\s*")
+    private val RANGE_CN_REGEX = Regex("[至到]")
+    private val PAREN_PARITY_REGEX = Regex("\\s*[（(]\\s*([单双])(?:周)?\\s*[)）]")
+    private val ADJACENT_PARITY_REGEX = Regex("(?<=[\\d周)）])\\s*(?=[单双])")
+    private val WHITESPACE_REGEX = Regex("[\\s\\u00A0\\u3000]+")
+    private val MULTI_COMMA_REGEX = Regex(",+")
+    private val RANGE_INT_REGEX = Regex("^(\\d+)-(\\d+)$")
+    private val DIGITS_REGEX = Regex("\\d+")
+    private val parseCache = ConcurrentHashMap<String, Set<Int>>()
 
     enum class Parity { ALL, ODD, EVEN }
 
@@ -332,25 +366,31 @@ object WeeksSpec {
      * “第/周/节/小节”等修饰词。清洗后逗号分隔的每个片段形如 `1-16单`、`3`、`单`。
      */
     fun normalizeText(spec: String): String {
-        var s = normalizeDigits(spec)
-        val replacements = mapOf(
-            '，' to ',', '、' to ',', '；' to ',', ';' to ',', '|' to ',', '/' to ',',
-            '′' to ',', '’' to ',', '‘' to ',', '`' to ',', '\'' to ',',
-            '～' to '-', '∼' to '-', '~' to '-', '–' to '-', '—' to '-', '−' to '-', '－' to '-',
-        )
-        s = buildString(s.length) { s.forEach { c -> append(replacements[c] ?: c) } }
+        if (spec.isEmpty()) return ""
+        var s = buildString(spec.length) {
+            for (i in 0 until spec.length) {
+                val c = spec[i]
+                when {
+                    c in '０'..'９' -> append(('0'.code + (c.code - '０'.code)).toChar())
+                    c == '，' || c == '、' || c == '；' || c == ';' || c == '|' || c == '/' ||
+                        c == '′' || c == '’' || c == '‘' || c == '`' || c == '\'' -> append(',')
+                    c == '～' || c == '∼' || c == '~' || c == '–' || c == '—' || c == '−' || c == '－' -> append('-')
+                    else -> append(c)
+                }
+            }
+        }
         // 先吃掉连字符两侧的空白，避免把 "1 - 16" 拆成两段；剩余空白一律当作分隔符。
-        s = s.replace(Regex("\\s*-\\s*"), "-")
-        s = s.replace(Regex("[至到]"), "-")
+        s = HYPHEN_SPACE_REGEX.replace(s, "-")
+        s = RANGE_CN_REGEX.replace(s, "-")
         // “1-16周 单周”“1-16周（单）”里的单双是前面范围的修饰语，不能拆成独立片段。
-        s = s.replace(Regex("\\s*[（(]\\s*([单双])(?:周)?\\s*[)）]"), "$1")
-        s = s.replace(Regex("(?<=[\\d周)）])\\s*(?=[单双])"), "")
-        s = s.replace(Regex("[\\s\\u00A0\\u3000]+"), ",")
+        s = PAREN_PARITY_REGEX.replace(s, "$1")
+        s = ADJACENT_PARITY_REGEX.replace(s, "")
+        s = WHITESPACE_REGEX.replace(s, ",")
         s = s.replace("小节", "").replace("第", "").replace("节", "").replace("周", "")
         s = s.replace("（", "").replace("）", "").replace("(", "").replace(")", "")
         s = s.replace("[", "").replace("]", "").replace("【", "").replace("】", "")
         s = s.replace("—", "-").replace("—单", "单")
-        return s.trim().trim(',').replace(Regex(",+"), ",")
+        return MULTI_COMMA_REGEX.replace(s.trim().trim(','), ",")
     }
 
     /** 仅保留 1..[MAX_WEEK] 内且去重排序后的周次。 */
@@ -373,6 +413,8 @@ object WeeksSpec {
     }
 
     fun parse(spec: String): Set<Int> {
+        if (spec.isBlank()) return emptySet()
+        parseCache[spec]?.let { return it }
         val text = normalizeText(spec)
         if (text.isBlank()) return emptySet()
         val result = sortedSetOf<Int>()
@@ -400,23 +442,30 @@ object WeeksSpec {
                 else -> tokenParity
             }
             if (tokenParity != null) pendingParity = null
-            val values = parseInts(numeric)
+            val values = parseIntsNormalized(numeric)
             result += filterParity(values, effective)
         }
-        return result
+        val immutable: Set<Int> = if (result.isEmpty()) emptySet() else java.util.Collections.unmodifiableSet(result)
+        if (spec.length <= 96) {
+            if (parseCache.size >= PARSE_CACHE_LIMIT) parseCache.clear()
+            parseCache[spec] = immutable
+        }
+        return immutable
     }
 
     /**
      * 解析编号列表（节次、周次）：支持 `3-4`、`1,2,3`、全角数字与标点，
      * 以及正方紧凑写法 `0102` → [1, 2]；非法/越界值忽略。
      */
-    fun parseInts(spec: String): List<Int> {
+    fun parseInts(spec: String): List<Int> = parseIntsNormalized(normalizeText(spec))
+
+    private fun parseIntsNormalized(normalized: String): List<Int> {
+        if (normalized.isEmpty()) return emptyList()
         val out = mutableListOf<Int>()
-        val range = Regex("^(\\d+)-(\\d+)$")
-        normalizeText(spec).split(',').forEach { part ->
+        normalized.split(',').forEach { part ->
             val t = part.replace("单", "").replace("双", "").trim()
             if (t.isEmpty()) return@forEach
-            val m = range.find(t)
+            val m = RANGE_INT_REGEX.find(t)
             if (m != null) {
                 val a = m.groupValues[1].toIntOrNull() ?: return@forEach
                 val b = m.groupValues[2].toIntOrNull() ?: return@forEach
@@ -426,12 +475,15 @@ object WeeksSpec {
                 return@forEach
             }
             if (t.length >= 4 && t.length % 2 == 0 && t.all { it.isDigit() }) {
-                t.chunked(2).forEach { c ->
-                    c.toIntOrNull()?.takeIf { it in 1..MAX_WEEK }?.let { out += it }
+                var idx = 0
+                while (idx < t.length) {
+                    val v = (t[idx] - '0') * 10 + (t[idx + 1] - '0')
+                    if (v in 1..MAX_WEEK) out += v
+                    idx += 2
                 }
                 return@forEach
             }
-            Regex("\\d+").findAll(t).forEach { num ->
+            DIGITS_REGEX.findAll(t).forEach { num ->
                 num.value.toIntOrNull()?.takeIf { it in 1..MAX_WEEK }?.let { out += it }
             }
         }

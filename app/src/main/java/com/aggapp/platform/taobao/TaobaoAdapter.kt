@@ -22,7 +22,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
-import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -326,12 +329,8 @@ class TaobaoAdapter @Inject constructor() : PlatformAdapter {
         } ?: emptyList<JsonElement>()
     }
 
-    /** "2026-09-27 16:45:14" → epoch 毫秒（本地时区）；解析失败返回 null */
-    private fun String.parseTime(): Long? = try {
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).parse(this)?.time
-    } catch (_: Exception) {
-        null
-    }
+    /** "2026-09-27 16:45:14" → epoch 毫秒（严格公历，拒绝 2026-02-31 与尾随脏字符） */
+    private fun String.parseTime(): Long? = parseStrictDateTime(this)
 
     /**
      * 取件码（taobao.md §6/§6.3 v1.3 实测链路）：
@@ -435,7 +434,22 @@ class TaobaoAdapter @Inject constructor() : PlatformAdapter {
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.takeIf { it.isNotBlank() }
 
-    private companion object {
+    internal companion object {
+        private val STRICT_DATETIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.CHINA)
+                .withResolverStyle(ResolverStyle.STRICT)
+
+        internal fun parseStrictDateTime(raw: String): Long? {
+            val text = raw.trim()
+            if (text.length != 19) return null
+            return runCatching {
+                LocalDateTime.parse(text, STRICT_DATETIME_FORMATTER)
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+
         /** §5.2 身份码接口 */
         private const val API_IDENTITY_MESSAGE = "mtop.cainiao.pickup.identity.getIdentityMessage"
 

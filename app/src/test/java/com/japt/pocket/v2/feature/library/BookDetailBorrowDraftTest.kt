@@ -9,6 +9,7 @@ import com.japt.pocket.v2.data.library.LibBookDetail
 import com.japt.pocket.v2.data.library.LibBorrowKind
 import com.japt.pocket.v2.data.library.LibBorrowPage
 import com.japt.pocket.v2.data.library.LibClient
+import com.japt.pocket.v2.data.library.LibraryRepository
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -87,7 +88,8 @@ class BookDetailBorrowDraftTest {
         ),
     )
 
-    private fun newModel(): BookDetailViewModel = BookDetailViewModel(client).also { model = it }
+    private fun newModel(): BookDetailViewModel =
+        BookDetailViewModel(LibraryRepository(client, mockk(relaxed = true))).also { model = it }
 
     private fun stubExpressUnavailable(recno: String) {
         coEvery { client.loadBorrowPage(recno, LibBorrowKind.EXPRESS) } returns

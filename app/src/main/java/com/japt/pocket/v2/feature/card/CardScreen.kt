@@ -1,8 +1,8 @@
 package com.japt.pocket.v2.feature.card
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandIn
@@ -16,6 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
+import com.japt.pocket.v2.core.designsystem.copyPlainText
+import com.japt.pocket.v2.core.designsystem.rememberDeadlineCountdownSeconds
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,6 +89,7 @@ import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -495,7 +500,7 @@ fun CardScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -587,7 +592,7 @@ fun CardScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "近两个月暂无校园卡消费或充值记录，有新消费时下拉刷新即可同步。",
+                                    text = "近两个月暂无消费或充值记录",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -605,7 +610,7 @@ fun CardScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "绑定后可查看实时校园卡余额与近两月消费记录，支持验证码或密码登录。",
+                                text = "查看实时余额与消费记录",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -616,11 +621,12 @@ fun CardScreen(
                             ) {
                                 Button(
                                     onClick = { showWanxiaoSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     MorphIcon(AppIcons.CreditCard, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("绑定完美校园")
+                                    Text("绑定完美校园", maxLines = 1, softWrap = false)
                                 }
                                 HyperSecondaryButton(
                                     onClick = {
@@ -628,8 +634,10 @@ fun CardScreen(
                                         if (res.launched) pendingRechargeRefresh = true
                                         viewModel.notifyMessage(res.message)
                                     },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("支付宝充值")
+                                    Text("支付宝充值", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -667,9 +675,9 @@ fun CardScreen(
                     } else if (!state.casConnected && !state.wanxiaoConnected) {
                         EmptyStateCard(
                             icon = AppIcons.AccountBalanceWallet,
-                            title = "尚未同步校园卡数据",
-                            message = "绑定完美校园即可获取实时校园卡余额与消费流水，也可连接统一身份认证作为门户兜底。",
-                            actionLabel = "连接统一身份认证",
+                            title = "暂无校园卡数据",
+                            message = "绑定完美校园或登录统一认证查看",
+                            actionLabel = "去登录",
                             onAction = { onOpenLogin(AuthKind.CAS) },
                         )
                     }
@@ -724,8 +732,7 @@ fun CardScreen(
                             )
                             val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                             HyperSecondaryButton(onClick = {
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                cm?.setPrimaryClip(ClipData.newPlainText("card_diag", diagText))
+                                context.copyPlainText("card_diag", diagText)
                                 markDiagCopied()
                                 scope.launch { snackbar.showSnackbar("已复制接口状态") }
                             }) {
@@ -774,6 +781,7 @@ fun CardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WanxiaoCardBalanceHero(
     card: WanxiaoCardSnapshot,
@@ -790,7 +798,7 @@ private fun WanxiaoCardBalanceHero(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(AppSpacing.CardPadding),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -823,10 +831,10 @@ private fun WanxiaoCardBalanceHero(
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(10.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StatusPill(
                     text = "主钱包 ¥${"%.2f".format(card.mainFare)}",
@@ -904,7 +912,7 @@ private fun WanxiaoCardLoginSheet(
     var password by remember { mutableStateOf("") }
     var saveForAutoRenew by remember { mutableStateOf(true) }
     var cooldownDeadline by remember { mutableLongStateOf(0L) }
-    var cooldownSeconds by remember { mutableIntStateOf(0) }
+    val cooldownSeconds = rememberDeadlineCountdownSeconds(cooldownDeadline, SmsCooldown::remainingSeconds)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
@@ -917,15 +925,6 @@ private fun WanxiaoCardLoginSheet(
         if (snackbarMessage.isNullOrBlank()) return@LaunchedEffect
         delay(120L)
         runCatching { messageBring.bringIntoView() }
-    }
-
-    LaunchedEffect(cooldownDeadline) {
-        while (true) {
-            val remain = SmsCooldown.remainingSeconds(cooldownDeadline, System.currentTimeMillis())
-            cooldownSeconds = remain
-            if (remain <= 0) break
-            delay(250L)
-        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -1005,6 +1004,7 @@ private fun WanxiaoCardLoginSheet(
                                 }
                             },
                             enabled = !busy && cooldownSeconds == 0 && phone.length == 11,
+                            modifier = Modifier.height(56.dp),
                         ) {
                             Text(if (cooldownSeconds > 0) "${cooldownSeconds}s" else "获取验证码")
                         }
@@ -1127,7 +1127,7 @@ private fun CardBalanceHero(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(AppSpacing.CardPadding),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -1,7 +1,9 @@
 package com.japt.pocket.v2.feature.home
 
 import com.japt.pocket.v2.core.navigation.AppDestination
+import com.japt.pocket.v2.data.prefs.UiPrefs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,9 +11,9 @@ import org.junit.Test
 class HomeQuickActionsTest {
 
     @Test
-    fun defaultRowKeepsTheOriginalFourEntriesInOrder() {
+    fun defaultGridKeepsTheOriginalFourInTheFirstRowAndProvidesFourMore() {
         assertEquals(
-            listOf("空教室", "查成绩", "请假", "倒计时"),
+            listOf("空教室", "查成绩", "请假", "倒计时", "取快递", "宿舍电费", "校园卡", "图书馆"),
             HomeQuickActions.default.map { it.label },
         )
         assertEquals(
@@ -20,9 +22,15 @@ class HomeQuickActionsTest {
                 AppDestination.Grades,
                 AppDestination.Leave(0),
                 AppDestination.Countdown,
+                AppDestination.Parcel,
+                AppDestination.Electricity,
+                AppDestination.CampusCard,
+                AppDestination.Library,
             ),
             HomeQuickActions.default.map { it.destination },
         )
+        assertEquals(8, HomeQuickActions.SLOT_COUNT)
+        assertEquals(HomeQuickActions.SLOT_COUNT, HomeQuickActions.default.toSet().size)
     }
 
     @Test
@@ -44,19 +52,36 @@ class HomeQuickActionsTest {
 
     @Test
     fun customOrderRoundTripsThroughPreferencesString() {
+        val custom = HomeQuickAction.entries.take(8)
+        assertEquals(custom, HomeQuickActions.decode(HomeQuickActions.encode(custom)))
+    }
+
+    @Test
+    fun legacyFourSlotPreferenceLoadsFirstRowAndAddsDefaultSecondRow() {
+        assertEquals(
+            HomeQuickActions.default,
+            HomeQuickActions.decode("free_room,grades,leave,countdown"),
+        )
+    }
+
+    @Test
+    fun customOrderKeepsItsPrefixAndFillsRemainingSlotsWithDefaults() {
         val custom = listOf(
             HomeQuickAction.PARCEL,
             HomeQuickAction.GRADES,
             HomeQuickAction.ELECTRICITY,
             HomeQuickAction.LEAVE,
         )
-        assertEquals(custom, HomeQuickActions.decode(HomeQuickActions.encode(custom)))
+        val restored = HomeQuickActions.decode(HomeQuickActions.encode(custom))
+        assertEquals(custom, restored.take(4))
+        assertEquals(HomeQuickActions.SLOT_COUNT, restored.size)
+        assertEquals(restored.size, restored.toSet().size)
     }
 
     @Test
     fun everyCatalogEntryCanBePersistedAndRestored() {
         for (action in HomeQuickAction.entries) {
-            val layout = listOf(action, HomeQuickAction.GRADES, HomeQuickAction.LEAVE, HomeQuickAction.COUNTDOWN)
+            val layout = listOf(action) + HomeQuickActions.default.drop(1)
             assertEquals(HomeQuickActions.normalize(layout), HomeQuickActions.decode(HomeQuickActions.encode(layout)))
         }
     }
@@ -69,24 +94,32 @@ class HomeQuickActionsTest {
                 HomeQuickAction.GRADES,
                 HomeQuickAction.FREE_ROOM,
                 HomeQuickAction.LEAVE,
+                HomeQuickAction.COUNTDOWN,
+                HomeQuickAction.ELECTRICITY,
+                HomeQuickAction.CAMPUS_CARD,
+                HomeQuickAction.LIBRARY,
             ),
             HomeQuickActions.decode("parcel,removed,grades,parcel"),
         )
     }
 
     @Test
-    fun replaceWithUnusedActionKeepsTheOtherThreeSlotsUntouched() {
+    fun replaceWithUnusedActionKeepsTheOtherSevenSlotsUntouched() {
         val result = HomeQuickActions.replace(
             current = HomeQuickActions.default,
             index = 2,
-            replacement = HomeQuickAction.PARCEL,
+            replacement = HomeQuickAction.ACADEMIC,
         )
         assertEquals(
             listOf(
                 HomeQuickAction.FREE_ROOM,
                 HomeQuickAction.GRADES,
-                HomeQuickAction.PARCEL,
+                HomeQuickAction.ACADEMIC,
                 HomeQuickAction.COUNTDOWN,
+                HomeQuickAction.PARCEL,
+                HomeQuickAction.ELECTRICITY,
+                HomeQuickAction.CAMPUS_CARD,
+                HomeQuickAction.LIBRARY,
             ),
             result,
         )
@@ -107,6 +140,10 @@ class HomeQuickActionsTest {
                 HomeQuickAction.GRADES,
                 HomeQuickAction.LEAVE,
                 HomeQuickAction.FREE_ROOM,
+                HomeQuickAction.PARCEL,
+                HomeQuickAction.ELECTRICITY,
+                HomeQuickAction.CAMPUS_CARD,
+                HomeQuickAction.LIBRARY,
             ),
             result,
         )
@@ -126,7 +163,7 @@ class HomeQuickActionsTest {
         )
         assertEquals(
             unchanged,
-            HomeQuickActions.replace(unchanged, 4, HomeQuickAction.PARCEL),
+            HomeQuickActions.replace(unchanged, HomeQuickActions.SLOT_COUNT, HomeQuickAction.PARCEL),
         )
     }
 
@@ -142,12 +179,16 @@ class HomeQuickActionsTest {
                 HomeQuickAction.NOTICE,
             ),
         )
-        assertEquals(4, repaired.size)
-        assertEquals(4, repaired.toSet().size)
+        assertEquals(8, repaired.size)
+        assertEquals(8, repaired.toSet().size)
         assertEquals(HomeQuickAction.PARCEL, repaired[0])
         assertEquals(HomeQuickAction.GRADES, repaired[1])
         assertEquals(HomeQuickAction.LEAVE, repaired[2])
         assertEquals(HomeQuickAction.COUNTDOWN, repaired[3])
+        assertEquals(HomeQuickAction.NOTICE, repaired[4])
+        assertEquals(HomeQuickAction.FREE_ROOM, repaired[5])
+        assertEquals(HomeQuickAction.ELECTRICITY, repaired[6])
+        assertEquals(HomeQuickAction.CAMPUS_CARD, repaired[7])
         assertNotEquals(HomeQuickAction.NOTICE, repaired.last())
     }
 
@@ -161,5 +202,24 @@ class HomeQuickActionsTest {
         assertEquals(285, quickEditBadgeEnterDelayMs(3))
         assertEquals(420, quickEditBadgeEnterDelayMs(6))
         assertEquals(420, quickEditBadgeEnterDelayMs(60))
+    }
+
+    @Test
+    fun quickActionsAreCollapsedByDefaultInUiStateAndPrefs() {
+        assertFalse(UiPrefs().homeQuickActionsExpanded)
+        assertFalse(HomeUiState().quickActionsExpanded)
+    }
+
+    @Test
+    fun horizontalSwipeResolvesExpandAndCollapseWithFlingAndHysteresis() {
+        // 右滑甩动直接展开，左滑甩动直接收起
+        assertTrue(resolveQuickRowExpandTarget(progress = 0.05f, velocityPxPerSec = 500f, currentExpanded = false, flingThresholdPx = 260f))
+        assertFalse(resolveQuickRowExpandTarget(progress = 0.95f, velocityPxPerSec = -500f, currentExpanded = true, flingThresholdPx = 260f))
+        // 慢速拖动磁滞：收起态右拉过 28% 即可展开，未过则弹回
+        assertTrue(resolveQuickRowExpandTarget(progress = 0.30f, velocityPxPerSec = 0f, currentExpanded = false, flingThresholdPx = 260f))
+        assertFalse(resolveQuickRowExpandTarget(progress = 0.20f, velocityPxPerSec = 0f, currentExpanded = false, flingThresholdPx = 260f))
+        // 展开态左拉回 72% 以下即可收起，微动保持展开
+        assertFalse(resolveQuickRowExpandTarget(progress = 0.65f, velocityPxPerSec = 0f, currentExpanded = true, flingThresholdPx = 260f))
+        assertTrue(resolveQuickRowExpandTarget(progress = 0.80f, velocityPxPerSec = 0f, currentExpanded = true, flingThresholdPx = 260f))
     }
 }

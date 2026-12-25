@@ -53,10 +53,18 @@ class BusRepository @Inject constructor(
     ) { BusParser.placeSearch(it) }
 
     override suspend fun loadStationLines(cityId: String, station: BusStation): List<BusLine> {
+        if (!hasValidCoordinates(station.lat, station.lng)) {
+            throw BusQueryException("该站点缺少有效坐标，暂无法查询途经线路")
+        }
         return request(path = "/api/bus/stop!nearlines.action", params = nearbyParams(cityId, station.lat, station.lng)) {
             BusParser.stationLines(it, station.id)
         }
     }
+
+    private fun hasValidCoordinates(lat: Double, lng: Double): Boolean =
+        lat.isFinite() && lng.isFinite() &&
+            lat in -90.0..90.0 && lng in -180.0..180.0 &&
+            !(lat == 0.0 && lng == 0.0)
 
     override suspend fun loadNearby(cityId: String, lat: Double, lng: Double): List<BusNeighbourhood> {
         val stations = try {

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.notice
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -416,6 +418,7 @@ fun NoticeScreen(
     val isRefreshing = if (state.isSearchMode) state.searchLoading else state.loading
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(

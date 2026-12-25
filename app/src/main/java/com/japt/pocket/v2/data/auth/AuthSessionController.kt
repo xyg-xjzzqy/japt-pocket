@@ -9,9 +9,10 @@ import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.PortalCookies
 import com.japt.pocket.v2.core.network.ZfCookies
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
-import com.japt.pocket.v2.data.widget.WidgetAccountGuard
+import com.japt.pocket.v2.domain.auth.AccountChangeGuard
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.auth.AuthIdentityPolicy
+import com.japt.pocket.v2.domain.auth.CasCaptchaChallenge
 import com.japt.pocket.v2.domain.auth.CasTokenPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +74,7 @@ class AuthSessionController @Inject constructor(
     @LibCookies private val libCookieJar: MemoryCookieJar,
     @BpmCookies private val bpmCookieJar: MemoryCookieJar,
     @ZfCookies private val zfCookieJar: MemoryCookieJar,
-    private val widgetAccountGuard: WidgetAccountGuard = WidgetAccountGuard.NoOp,
+    private val widgetAccountGuard: AccountChangeGuard = AccountChangeGuard.NoOp,
 ) {
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val casReloginMutex = Mutex()
@@ -204,12 +205,13 @@ class AuthSessionController @Inject constructor(
 
     // ── CAS ──────────────────────────────────────────────────────────────────
 
-    suspend fun fetchCasCaptcha(): CasClient.Captcha? = casClient.fetchKaptcha()
+    suspend fun fetchCasCaptcha(): CasCaptchaChallenge? =
+        casClient.fetchKaptcha()?.let { CasCaptchaChallenge(uid = it.uid, content = it.content) }
 
     suspend fun loginCas(
         account: String,
         password: String,
-        captcha: CasClient.Captcha?,
+        captcha: CasCaptchaChallenge?,
         captchaCode: String?,
         otpCode: String? = null,
         rememberCredentials: Boolean = tokenStore.autoReloginEnabled,
@@ -227,7 +229,7 @@ class AuthSessionController @Inject constructor(
             account = trimmedAccount,
             password = password,
             service = SchoolConfig.CAS_DEFAULT_SERVICE,
-            captcha = captcha,
+            captcha = captcha?.let { CasClient.Captcha(uid = it.uid, content = it.content) },
             captchaCode = captchaCode?.trim(),
             otpCode = otpCode?.trim(),
         )
@@ -296,7 +298,7 @@ class AuthSessionController @Inject constructor(
     suspend fun loginUnified(
         account: String,
         password: String,
-        captcha: CasClient.Captcha?,
+        captcha: CasCaptchaChallenge?,
         captchaCode: String?,
         otpCode: String? = null,
         alsoConnectZf: Boolean = true,

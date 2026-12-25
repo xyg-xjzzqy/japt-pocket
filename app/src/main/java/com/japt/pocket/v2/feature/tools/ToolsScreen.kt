@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.tools
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -56,6 +58,7 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.countdown.CountdownRepository
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -65,6 +68,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ToolsUiState(
@@ -76,10 +80,23 @@ data class ToolsUiState(
 
 @HiltViewModel
 class ToolsViewModel @Inject constructor(
-    authSession: AuthSessionController,
+    private val authSession: AuthSessionController,
     countdownRepo: CountdownRepository,
-    uiPrefsStore: UiPrefsStore,
+    private val uiPrefsStore: UiPrefsStore,
+    private val chatGateway: ChatGateway,
 ) : ViewModel() {
+    init {
+        // 审批、撤销或拉黑都可能在别处发生；每次重建工具页时向服务端同步入口状态。
+        // 权限本身仍由每个聊天请求在服务端复核，这里只负责不让入口与真实授权长期不一致。
+        viewModelScope.launch {
+            val account = authSession.accountInfo.value
+            val studentId = account.casAccountHint?.takeIf { it.isNotBlank() }
+                ?: account.zfAccountHint?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            chatGateway.accessStatus(studentId)
+        }
+    }
+
     val state: StateFlow<ToolsUiState> = combine(
         authSession.connectedKinds,
         countdownRepo.observeAll(),
@@ -202,7 +219,7 @@ fun ToolsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
     ) { padding ->
         LazyColumn(
             state = listState,
@@ -223,12 +240,14 @@ fun ToolsScreen(
             }
             sections.forEach { section ->
                 item(key = "sec_${section.title}") {
-                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    Column(
+                        modifier = Modifier.animateItem(),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap),
+                    ) {
                         Text(
                             text = section.title,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         Surface(
                             shadowElevation = AppElevation.Card,
@@ -245,7 +264,7 @@ fun ToolsScreen(
                                 section.entries.chunked(columns).forEach { rowEntries ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         rowEntries.forEach { entry ->
                                             ToolGridItem(

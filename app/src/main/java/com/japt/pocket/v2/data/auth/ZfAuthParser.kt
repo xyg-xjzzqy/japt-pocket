@@ -1,8 +1,8 @@
 package com.japt.pocket.v2.data.auth
 
 import com.japt.pocket.v2.core.config.SchoolConfig
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * 正方教务（jwglxt）原生登录页面的纯解析逻辑，100% JVM 可单测。
@@ -15,10 +15,7 @@ object ZfAuthParser {
         val exponent: String = "",
     )
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val json = AppJson.Lenient
 
     private val CSRF_PATTERNS = listOf(
         Regex("""<input[^>]*name\s*=\s*["']csrftoken["'][^>]*value\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
@@ -30,6 +27,23 @@ object ZfAuthParser {
         """<p[^>]*id\s*=\s*["']tips["'][^>]*>(.*?)</p>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
+
+    private val HTML_COMMENT_REGEX = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
+    private val SCRIPT_BLOCK_REGEX = Regex(
+        """<script\b[^>]*>.*?</script\s*>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+    private val HIDDEN_DIV_REGEX = Regex(
+        """<div[^>]*style\s*=\s*["'][^"']*display\s*:\s*none[^"']*["'][^>]*>.*?</div>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+    private val YZM_INPUT_REGEX = Regex("""<input\b[^>]*name\s*=\s*["']yzm["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val HIDDEN_TYPE_REGEX = Regex("""type\s*=\s*["']?hidden["']?""", RegexOption.IGNORE_CASE)
+    private val DISPLAY_NONE_REGEX = Regex("""display\s*:\s*none""", RegexOption.IGNORE_CASE)
+    private val KAPTCHA_IMG_REGEX = Regex("""<img\b[^>]*(?:id|src)\s*=\s*["'][^"']*kaptcha[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val YHM_INPUT_REGEX = Regex("""<input\b[^>]*name\s*=\s*["']yhm["']""", RegexOption.IGNORE_CASE)
+    private val HTML_TAG_REGEX = Regex("<[^>]+>")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val CAPTCHA_HINTS = listOf("yzm", "kaptcha", "验证码", "captcha", "slide")
 
@@ -49,19 +63,19 @@ object ZfAuthParser {
      */
     fun requiresCaptchaOnPage(html: String): Boolean {
         val visible = html
-            .replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), " ")
-            .replace(Regex("""<script\b[^>]*>.*?</script\s*>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
-            .replace(Regex("""<div[^>]*style\s*=\s*["'][^"']*display\s*:\s*none[^"']*["'][^>]*>.*?</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
-        val hasVisibleYzmInput = Regex("""<input\b[^>]*name\s*=\s*["']yzm["'][^>]*>""", RegexOption.IGNORE_CASE)
+            .replace(HTML_COMMENT_REGEX, " ")
+            .replace(SCRIPT_BLOCK_REGEX, " ")
+            .replace(HIDDEN_DIV_REGEX, " ")
+        val hasVisibleYzmInput = YZM_INPUT_REGEX
             .findAll(visible)
             .any { m ->
                 val tag = m.value
-                !Regex("""type\s*=\s*["']?hidden["']?""", RegexOption.IGNORE_CASE).containsMatchIn(tag) &&
-                    !Regex("""display\s*:\s*none""", RegexOption.IGNORE_CASE).containsMatchIn(tag)
+                !HIDDEN_TYPE_REGEX.containsMatchIn(tag) &&
+                    !DISPLAY_NONE_REGEX.containsMatchIn(tag)
             }
-        val hasVisibleKaptchaImg = Regex("""<img\b[^>]*(?:id|src)\s*=\s*["'][^"']*kaptcha[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val hasVisibleKaptchaImg = KAPTCHA_IMG_REGEX
             .findAll(visible)
-            .any { m -> !Regex("""display\s*:\s*none""", RegexOption.IGNORE_CASE).containsMatchIn(m.value) }
+            .any { m -> !DISPLAY_NONE_REGEX.containsMatchIn(m.value) }
         return hasVisibleYzmInput || hasVisibleKaptchaImg
     }
 
@@ -86,16 +100,15 @@ object ZfAuthParser {
         if (finalUrl.contains(SchoolConfig.ZF_HOME_MARK, ignoreCase = true)) return true
         if (finalUrl.contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) return false
         if (!finalUrl.contains("/jwglxt/", ignoreCase = true)) return false
-        val hasLoginForm = Regex("""<input\b[^>]*name\s*=\s*["']yhm["']""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(html)
+        val hasLoginForm = YHM_INPUT_REGEX.containsMatchIn(html)
         return !hasLoginForm
     }
 
     fun extractErrorHint(html: String): String? {
         val raw = TIPS_PATTERN.find(html)?.groupValues?.getOrNull(1) ?: return null
-        return raw.replace(Regex("<[^>]+>"), " ")
+        return raw.replace(HTML_TAG_REGEX, " ")
             .replace("&nbsp;", " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
             .takeIf { it.isNotBlank() }
     }

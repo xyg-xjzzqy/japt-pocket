@@ -348,6 +348,16 @@ class EncryptedCacheStore @Inject constructor(
     @Volatile
     private var ownershipReady: Deferred<Unit>? = null
 
+    private data class DecodedCacheEntry(
+        val ownerAuth: String,
+        val cipherText: String,
+        val updatedAtMillis: Long,
+        val serializer: KSerializer<*>,
+        val snapshot: CachedSnapshot<*>,
+    )
+
+    private val decodeCache = java.util.concurrent.ConcurrentHashMap<String, DecodedCacheEntry>()
+
     /**
      * Hilt 在构造后注入；保留三参主构造以兼容已有的轻量单测/手工缓存实例。
      * 迁移不能占用调用线程（冷启动时它正是主线程）：在 IO 启动清理，所有缓存入口先等待该任务完成。
@@ -362,6 +372,7 @@ class EncryptedCacheStore @Inject constructor(
                     // 无标记、标记损坏/被篡改或密文无法解密，都按“没有可信归属”处理。
                     dao.delete(KEY_ZF_SCHEDULE_OWNER)
                     dao.deleteByOwner(AuthKind.ZF.name)
+                    evictOwnerFromDecodeCache(AuthKind.ZF.name)
                     scheduleDao.purgeImportedSchedule(Course.SOURCE_ZF)
                 }
             }
@@ -379,11 +390,14 @@ class EncryptedCacheStore @Inject constructor(
         emitAll(dao.observe(key).map { entity -> entity?.decode(serializer) })
     }.flowOn(Dispatchers.Default)
 
-    suspend fun <T> get(key: String, serializer: KSerializer<T>): CachedSnapshot<T>? =
-        withContext(Dispatchers.Default) {
-            awaitOwnership()
-            dao.get(key)?.decode(serializer)
+    suspend fun <T> get(key: String, serializer: KSerializer<T>): CachedSnapshot<T>? {
+        awaitOwnership()
+        val entity = dao.get(key) ?: return null
+        cachedDecodeHit(entity, serializer)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            entity.decode(serializer)
         }
+    }
 
     suspend fun <T> put(
         key: String,
@@ -395,12 +409,23 @@ class EncryptedCacheStore @Inject constructor(
         awaitOwnership()
         val raw = json.encodeToString(serializer, value)
         val encrypted = cipher.encrypt(raw)
+        val ownerAuth = owner?.name ?: OWNER_PUBLIC
         dao.upsert(
             EncryptedCacheEntity(
                 cacheKey = key,
-                ownerAuth = owner?.name ?: OWNER_PUBLIC,
+                ownerAuth = ownerAuth,
                 cipherText = encrypted,
                 updatedAtMillis = nowMillis,
+            ),
+        )
+        putDecodeCache(
+            key = key,
+            entry = DecodedCacheEntry(
+                ownerAuth = ownerAuth,
+                cipherText = encrypted,
+                updatedAtMillis = nowMillis,
+                serializer = serializer,
+                snapshot = CachedSnapshot(value, nowMillis),
             ),
         )
     }
@@ -410,6 +435,7 @@ class EncryptedCacheStore @Inject constructor(
         if (key == KEY_ZF_SCHEDULE_OWNER) {
             clearOwner(AuthKind.ZF)
         } else {
+            decodeCache.remove(key)
             dao.delete(key)
         }
     }
@@ -417,12 +443,14 @@ class EncryptedCacheStore @Inject constructor(
     suspend fun clearOwner(owner: AuthKind) {
         awaitOwnership()
         if (owner != AuthKind.ZF) {
+            evictOwnerFromDecodeCache(owner.name)
             dao.deleteByOwner(owner.name)
             return
         }
         // 与 withZfScheduleOwner 共用同一把进程内互斥锁：清号要么先于同步写入（随即被 fence 拒绝），
         // 要么等同步写完后再清掉，不会出现“清号完成后旧同步又落盘”。
         zfOwnershipMutex.withLock {
+            evictOwnerFromDecodeCache(AuthKind.ZF.name)
             dao.delete(KEY_ZF_SCHEDULE_OWNER)
             dao.deleteByOwner(AuthKind.ZF.name)
             scheduleOwnerDao?.purgeImportedSchedule(Course.SOURCE_ZF)
@@ -432,6 +460,7 @@ class EncryptedCacheStore @Inject constructor(
     suspend fun clearAll() {
         awaitOwnership()
         zfOwnershipMutex.withLock {
+            decodeCache.clear()
             dao.deleteAll()
             scheduleOwnerDao?.purgeImportedSchedule(Course.SOURCE_ZF)
         }
@@ -479,6 +508,7 @@ class EncryptedCacheStore @Inject constructor(
             validate()
             if (readZfScheduleOwner() != owner) {
                 // 先删标记及全部 ZF 值：旧 scoped key 不再可读；再清 Room 中旧的教务导入数据。
+                evictOwnerFromDecodeCache(AuthKind.ZF.name)
                 dao.delete(KEY_ZF_SCHEDULE_OWNER)
                 dao.deleteByOwner(AuthKind.ZF.name)
                 scheduleOwnerDao?.purgeImportedSchedule(Course.SOURCE_ZF)
@@ -504,17 +534,59 @@ class EncryptedCacheStore @Inject constructor(
             .takeIf { plain.startsWith(OWNER_VERSION_PREFIX) && isValidZfScheduleOwner(it) }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> cachedDecodeHit(
+        entity: EncryptedCacheEntity,
+        serializer: KSerializer<T>,
+    ): CachedSnapshot<T>? {
+        val cached = decodeCache[entity.cacheKey] ?: return null
+        if (cached.cipherText == entity.cipherText &&
+            cached.updatedAtMillis == entity.updatedAtMillis &&
+            cached.serializer === serializer
+        ) {
+            return cached.snapshot as CachedSnapshot<T>
+        }
+        return null
+    }
+
     private fun <T> EncryptedCacheEntity.decode(serializer: KSerializer<T>): CachedSnapshot<T>? {
+        cachedDecodeHit(this, serializer)?.let { return it }
         val plain = cipher.decrypt(cipherText) ?: return null
         val decoded = runCatching { json.decodeFromString(serializer, plain) }.getOrNull()
             ?: return null
-        return CachedSnapshot(decoded, updatedAtMillis)
+        val snapshot = CachedSnapshot<T>(decoded, updatedAtMillis)
+        putDecodeCache(
+            key = cacheKey,
+            entry = DecodedCacheEntry(
+                ownerAuth = ownerAuth,
+                cipherText = cipherText,
+                updatedAtMillis = updatedAtMillis,
+                serializer = serializer,
+                snapshot = snapshot,
+            ),
+        )
+        return snapshot
+    }
+
+    private fun putDecodeCache(key: String, entry: DecodedCacheEntry) {
+        if (decodeCache.size >= MAX_DECODE_CACHE_ENTRIES && !decodeCache.containsKey(key)) {
+            decodeCache.clear()
+        }
+        decodeCache[key] = entry
+    }
+
+    private fun evictOwnerFromDecodeCache(ownerAuth: String) {
+        val it = decodeCache.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value.ownerAuth == ownerAuth) it.remove()
+        }
     }
 
     companion object {
         const val OWNER_PUBLIC = "PUBLIC"
         const val KEY_ZF_SCHEDULE_OWNER = "zf_schedule_owner_v1"
         private const val OWNER_VERSION_PREFIX = "v1:"
+        private const val MAX_DECODE_CACHE_ENTRIES = 128
 
         private val ZF_OWNER_REGEX = Regex("^[0-9a-f]{64}$")
         private val zfOwnershipMutex = Mutex()

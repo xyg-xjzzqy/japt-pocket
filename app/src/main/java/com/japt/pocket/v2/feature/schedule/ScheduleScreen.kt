@@ -1,19 +1,24 @@
 package com.japt.pocket.v2.feature.schedule
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
+import com.japt.pocket.v2.core.designsystem.copyPlainText
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
-import android.content.ClipData
-import android.content.ClipboardManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,6 +56,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -165,7 +171,7 @@ fun ScheduleScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
@@ -180,6 +186,7 @@ fun ScheduleScreen(
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val weekBtnInteraction = remember { MutableInteractionSource() }
                 Column(
@@ -230,15 +237,22 @@ fun ScheduleScreen(
                                 shape = RoundedCornerShape(AppRadii.Pill),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                 contentColor = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.jumpToCurrentWeek()
-                                },
+                                // 不要换回 Surface(onClick)：它会强制 48dp 最小触控高度。
+                                // 该胶囊只在非本周出现，会把整行撑高，让课表内容在切周时下移。
+                                // 用普通 clickable 保留胶囊自身高度，保证本周/非本周课表顶部完全一致。
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(AppRadii.Pill))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.jumpToCurrentWeek()
+                                    },
                             ) {
                                 Text(
                                     text = "回本周",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
@@ -316,11 +330,14 @@ fun ScheduleScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = weekSpanLabel,
                     style = MaterialTheme.typography.labelMedium.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 HyperViewModePill(
@@ -332,7 +349,13 @@ fun ScheduleScreen(
                 )
             }
 
-            if (state.requiresZfLogin) {
+            AnimatedVisibility(
+                visible = state.requiresZfLogin,
+                enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                    fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+                exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                    fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+            ) {
                 BentoCard(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -340,7 +363,7 @@ fun ScheduleScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "需要连接正方教务以同步最新课表",
+                            "需连接教务以同步课表",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )
@@ -357,12 +380,12 @@ fun ScheduleScreen(
                 ) {
                     EmptyStateCard(
                         icon = AppIcons.CalendarMonth,
-                        title = "还没有本学期课表",
-                        message = "登录教务系统可自动同步课表，也可以点右上角「+」手动添加。",
+                        title = "暂无本学期课表",
+                        message = "登录教务同步，或点右上角「+」添加",
                         actionLabel = when {
                             state.zfConnected -> "同步课表"
-                            !state.casConnected -> "一键连接校园账号"
-                            else -> "连接教务同步课表"
+                            !state.casConnected -> "登录校园账号"
+                            else -> "连接教务"
                         },
                         onAction = {
                             if (state.zfConnected) viewModel.syncFromZf() else onOpenLogin(state.preferredLoginKind)
@@ -371,7 +394,19 @@ fun ScheduleScreen(
                 }
             } else {
                 val totalWeeks = sem.totalWeeks.coerceAtLeast(1)
-                if (state.prefs.viewMode == ScheduleViewMode.TODAY) {
+                AnimatedContent(
+                    targetState = state.prefs.viewMode,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        } else {
+                            fadeIn(AppMotion.navFadeInSpec()) togetherWith fadeOut(AppMotion.navFadeOutSpec())
+                        }
+                    },
+                    label = "schedule_view_mode",
+                    modifier = Modifier.weight(1f),
+                ) { viewMode ->
+                if (viewMode == ScheduleViewMode.TODAY) {
                     TodayTimelineView(
                         state = state,
                         nowTick = nowTick,
@@ -418,7 +453,7 @@ fun ScheduleScreen(
                         val pageState = remember(state, pageWeek) {
                             if (pageWeek == state.selectedWeek) state else state.copy(selectedWeek = pageWeek)
                         }
-                        when (state.prefs.viewMode) {
+                        when (viewMode) {
                             ScheduleViewMode.GRID -> WeekGridView(
                                 state = pageState,
                                 nowTick = nowTick,
@@ -437,6 +472,7 @@ fun ScheduleScreen(
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -460,8 +496,7 @@ fun ScheduleScreen(
             course = target,
             timeTable = state.activeTimeTable,
             onCopyRoom = { room ->
-                val cm = context.getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("room", room))
+                context.copyPlainText("room", room)
                 scope.launch { snackbar.showSnackbar("已复制教室：$room") }
             },
             onEdit = {
@@ -646,7 +681,7 @@ private fun WeekGridView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 4.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
+                        .padding(start = 6.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -709,7 +744,7 @@ private fun WeekGridView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 4.dp, end = 6.dp, top = 4.dp),
+                        .padding(start = 6.dp, end = 6.dp, top = 4.dp),
                 ) {
                     // 左侧可点击作息时间轴
                     Column(
@@ -1027,6 +1062,7 @@ private fun SessionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Spacer(Modifier.width(10.dp))
             val timeLabel = listOfNotNull(
                 session.start?.toString()?.take(5),
                 session.end?.toString()?.take(5),
@@ -1114,7 +1150,11 @@ private fun WeekPickerBottomSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("快速切换周次", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 if (selectedWeek != currentWeek) {
-                    TextButton(onClick = { onPick(currentWeek) }) {
+                    HyperInlineAction(
+                        onClick = { onPick(currentWeek) },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                    ) {
                         Text("回到本周（第${currentWeek}周）")
                     }
                 }

@@ -61,9 +61,13 @@ sealed interface AppDestination {
     @Serializable
     data object Countdown : AppDestination
 
-    /** 校园聊天：只有用户在设置中开启后才显示工具入口。 */
+    /** 校园聊天：服务端审批通过并完成本机登录后才显示工具入口。 */
     @Serializable
     data object Chat : AppDestination
+
+    /** 聊天头像与昵称的统一设置页。 */
+    @Serializable
+    data object ChatProfileSettings : AppDestination
 
     /** 12306 实时列车时刻与余票查询。 */
     @Serializable

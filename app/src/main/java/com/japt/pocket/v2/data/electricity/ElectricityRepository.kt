@@ -158,11 +158,9 @@ class ElectricityRepository @Inject constructor(
     fun hasCloudToken(): Boolean = !tokenStore.getSecret(SEC_WANXIAO_TOKEN).isNullOrBlank()
     fun savedPhoneHint(): String = tokenStore.getSecret(SEC_WANXIAO_PHONE).orEmpty()
 
-    /** 自动带入用户在本 App 统一认证/教务系统里已登录的学号，免手填。 */
+    /** 自动带入当前统一身份认证账号对应的学号（与缓存归属 scope 严格一致，避免混入其它教务账号）。 */
     fun defaultStudentAccount(): String =
-        tokenStore.casAccountHint?.trim()?.takeIf { it.isNotBlank() }
-            ?: tokenStore.zfAccountHint?.trim()?.takeIf { it.isNotBlank() }
-            ?: ""
+        tokenStore.casAccountHint?.trim()?.takeIf { it.isNotBlank() }.orEmpty()
 
     /**
      * 零配置自动初始化 & 旧错误编码自愈：

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.charging
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.Manifest
 import android.content.ActivityNotFoundException
@@ -11,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,7 +82,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.domain.charging.ChargingOutletStatus
 import com.japt.pocket.v2.domain.charging.ChargingStation
 import com.japt.pocket.v2.domain.charging.OutletAvailability
@@ -152,7 +157,7 @@ fun ChargingScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = {
@@ -187,7 +192,7 @@ fun ChargingScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = appScaffoldContainerColor()),
             )
         },
     ) { padding ->
@@ -276,7 +281,14 @@ fun ChargingScreen(
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
-                                    TextButton(onClick = viewModel::recheckPendingAction) { Text("查询结果") }
+                                    HyperInlineAction(
+                                        onClick = viewModel::recheckPendingAction,
+                                        containerColor = Color.Transparent,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        Text("查询结果", maxLines = 1, softWrap = false)
+                                    }
                                 }
                                 state.actionError != null -> {
                                     Text(
@@ -285,7 +297,14 @@ fun ChargingScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
-                                    TextButton(onClick = viewModel::clearActionFeedback) { Text("知道了") }
+                                    HyperInlineAction(
+                                        onClick = viewModel::clearActionFeedback,
+                                        containerColor = Color.Transparent,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        Text("知道了", maxLines = 1, softWrap = false)
+                                    }
                                 }
                                 else -> {
                                     Text(
@@ -293,7 +312,14 @@ fun ChargingScreen(
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
-                                    TextButton(onClick = viewModel::clearActionFeedback) { Text("知道了") }
+                                    HyperInlineAction(
+                                        onClick = viewModel::clearActionFeedback,
+                                        containerColor = Color.Transparent,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        Text("知道了", maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -421,7 +447,11 @@ fun ChargingScreen(
 
                 else -> {
                     items(filteredStations, key = { it.id }) { station ->
-                        StationCard(station = station, onClick = { viewModel.openStation(station) })
+                        StationCard(
+                            station = station,
+                            onClick = { viewModel.openStation(station) },
+                            modifier = Modifier.animateItem(),
+                        )
                     }
 
                     item(key = "footer") {
@@ -474,31 +504,13 @@ fun ChargingScreen(
             }
 
             item(key = "notice") {
-                Surface(
-                    shape = RoundedCornerShape(AppRadii.Card),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 0.dp,
-                    shadowElevation = AppElevation.Card,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        MorphIcon(
-                            AppIcons.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "站点与插座状态来自闪开，可能存在网络延迟。启动、停止会向官方提交指令，受设备离线或现场状态影响；充值请前往闪开官方微信小程序办理。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                Text(
+                    text = "状态以现场设备为准 · 充值请前往闪开小程序",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                )
             }
         }
     }
@@ -549,8 +561,7 @@ fun ChargingScreen(
     confirmStart?.let { outlet ->
         ChargingConfirmDialog(
             title = "启动充电？",
-            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}\n\n" +
-                "确认后会向闪开提交启动指令，并按下单时的计费规则开始计费。请先确认电动车已正确连接、插座处于空闲状态；如现场有安全提示，请遵从现场指引。",
+            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}\n\n确认后将发送启动指令并开始计费，请先插好充电器。",
             confirmText = "确认启动",
             busy = state.actionLocked,
             onConfirm = {
@@ -566,8 +577,7 @@ fun ChargingScreen(
     confirmStop?.let { outlet ->
         ChargingConfirmDialog(
             title = "停止充电？",
-            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}\n\n" +
-                "确认后会向闪开提交结束充电指令。请等待插座断电后再拔出电动车插头，停止结果以官方返回和插座状态为准。",
+            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}\n\n确认后将结束充电，请待断电后再拔插头。",
             confirmText = "确认停止",
             busy = state.actionLocked,
             destructive = true,
@@ -584,7 +594,7 @@ fun ChargingScreen(
     if (confirmLogout) {
         ChargingConfirmDialog(
             title = "退出闪开账号？",
-            message = "仅退出闪开充电账号并清除本机保存的闪开登录凭据，不会退出教务、完美校园或其他校园服务。",
+            message = "将清除本机闪开登录信息，不影响其他账号。",
             confirmText = "退出登录",
             busy = false,
             destructive = true,
@@ -629,7 +639,7 @@ private fun ChargingHero(
     Surface(
         shape = RoundedCornerShape(AppRadii.Sheet),
         color = Color.Transparent,
-        shadowElevation = 2.dp,
+        shadowElevation = AppElevation.Hero,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
@@ -771,15 +781,20 @@ private fun ChargingHero(
 private fun StationCard(
     station: ChargingStation,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val hasFree = station.freeCount > 0
     val dark = isSystemInDarkTheme()
+    val cardInteraction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadii.Modal),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shadowElevation = AppElevation.Card,
-        modifier = Modifier.fillMaxWidth(),
+        interactionSource = cardInteraction,
+        modifier = modifier
+            .fillMaxWidth()
+            .hyperSpringPress(cardInteraction),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1074,9 +1089,9 @@ private fun StationOutletSheet(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (loggedIn) {
-                "当前闪开账号 ${maskChargingMobile(accountMobile)}，可直接在下方启动或停止本账号的充电。"
+                "当前账号 ${maskChargingMobile(accountMobile)}"
             } else {
-                "尚未登录闪开账号，登录后可直接启动空闲插座，或停止本账号正在充电的订单。"
+                "登录后可直接在下方启动或停止充电"
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1210,18 +1225,12 @@ private fun StationOutletSheet(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Surface(
-            shape = RoundedCornerShape(AppRadii.Nested),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "功率、已用时长与电费为闪开实时读数。启动、停止由闪开接口处理，请确认插座编号并遵从现场安全提示；充值请前往闪开官方微信小程序。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            )
-        }
+        Text(
+            text = "实时数据仅供参考 · 充值请前往闪开微信小程序",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
     }
 }
 
@@ -1295,14 +1304,43 @@ private fun OutletStatusRow(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Surface(shape = CircleShape, color = container) {
-                    Text(
-                        text = label,
-                        color = content,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
+                if (outlet.availability == OutletAvailability.AVAILABLE) {
+                    HyperInlineAction(
+                        onClick = { if (loggedIn) onStart() else onLogin() },
+                        enabled = !actionLocked,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                        textStyle = MaterialTheme.typography.labelMedium,
+                    ) {
+                        if (starting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("启动中…", maxLines = 1, softWrap = false)
+                        } else {
+                            MorphIcon(AppIcons.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (loggedIn) "启动充电" else "登录充电",
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                } else {
+                    Surface(shape = CircleShape, color = container) {
+                        Text(
+                            text = label,
+                            color = content,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
             if (outlet.availability == OutletAvailability.OCCUPIED) {
@@ -1327,30 +1365,6 @@ private fun OutletStatusRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-            if (outlet.availability == OutletAvailability.AVAILABLE) {
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { if (loggedIn) onStart() else onLogin() },
-                    enabled = !actionLocked,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadii.Nested),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    if (starting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text("正在提交启动指令…")
-                    } else {
-                        MorphIcon(AppIcons.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (loggedIn) "启动充电" else "登录后启动充电")
-                    }
                 }
             }
             if (outlet.availability == OutletAvailability.OCCUPIED && outlet.isCurrentUserCharging) {

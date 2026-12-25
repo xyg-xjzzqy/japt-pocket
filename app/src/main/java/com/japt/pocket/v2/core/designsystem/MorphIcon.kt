@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -74,6 +75,14 @@ class MorphGlyph(
         compiled.analytical.map { sub -> buildAnalyticalComposePath(sub) to sub }
     }
 
+    internal val cachedStroke: Stroke by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is MorphGlyph) return false
@@ -113,12 +122,24 @@ private fun buildAnalyticalComposePath(sub: AnalyticalSubpath): Path {
 }
 
 /**
+ * 进程级减少动态效果状态：由 [JaptPocketTheme] 在根节点注册唯一一个 ContentObserver 向下分发，
+ * 避免每个 [MorphIcon] 各自在主线程做 Settings.Global Binder IPC 与注册/注销监听。
+ */
+val LocalReduceMotion = staticCompositionLocalOf<Boolean?> { null }
+
+/**
  * Checks Android system animator duration scale so accessibility "Remove animations" is respected cleanly.
- * The scale is observed while composed so changing the system preference takes effect without
- * recreating the activity or restarting the process.
+ * Reads [LocalReduceMotion] in O(1) with zero IPC when inside [JaptPocketTheme], and falls back to a
+ * local observer only in isolated previews/tests.
  */
 @Composable
 fun rememberReduceMotion(): Boolean {
+    LocalReduceMotion.current?.let { return it }
+    return observeReduceMotionSystemSetting()
+}
+
+@Composable
+internal fun observeReduceMotionSystemSetting(): Boolean {
     val context = LocalContext.current
     val resolver = remember(context) { context.contentResolver }
     val scaleUri = remember { Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE) }
@@ -196,17 +217,16 @@ fun MorphIcon(
             return@LaunchedEffect
         }
         if (icon == displayedGlyph) return@LaunchedEffect
-        // Snapshot current geometry (exact mid-flight state if interrupted, or settled source geometry!).
-        val currentGeometry: List<SampledSubpath> = activePlan?.let { plan ->
-            if (morphProgress.value < 0.995f) {
-                MorphIconEngine.evaluate(plan, morphProgress.value)
-            } else {
-                displayedGlyph.compiled.sampled
-            }
-        } ?: displayedGlyph.compiled.sampled
-
-        val targetGeometry = icon.compiled.sampled
-        activePlan = MorphIconEngine.planMorph(currentGeometry, targetGeometry)
+        // Snapshot current geometry (exact mid-flight state if interrupted, or cached settled glyph plan!).
+        val prevPlan = activePlan
+        activePlan = if (prevPlan != null && morphProgress.value < 0.995f) {
+            MorphIconEngine.planMorph(
+                MorphIconEngine.evaluate(prevPlan, morphProgress.value),
+                icon.compiled.sampled,
+            )
+        } else {
+            MorphIconEngine.planMorph(displayedGlyph, icon)
+        }
         displayedGlyph = icon
         morphProgress.snapTo(0f)
         morphProgress.animateTo(
@@ -217,55 +237,66 @@ fun MorphIcon(
     }
 
     // Optional crisp stroke-draw entrance (e.g. Home Hero status icon on initial open).
-    val enterDrawProgress = remember { Animatable(if (drawOnEnter && !reduceMotion) 0f else 1f) }
-    LaunchedEffect(drawOnEnter, reduceMotion) {
-        if (drawOnEnter && !reduceMotion && enterDrawProgress.value < 1f) {
-            enterDrawProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = AppMotion.enterSpec(),
-            )
-        } else {
-            enterDrawProgress.snapTo(1f)
+    val enterDrawProgress = if (drawOnEnter) {
+        val anim = remember { Animatable(if (!reduceMotion) 0f else 1f) }
+        LaunchedEffect(reduceMotion) {
+            if (!reduceMotion && anim.value < 1f) {
+                anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = AppMotion.panelSpec(),
+                )
+            } else {
+                anim.snapTo(1f)
+            }
         }
+        anim.value
+    } else {
+        1f
     }
 
-    // Soft duotone fill alpha & subtle spring pop when active state toggles.
+    // Soft duotone fill alpha & crisp tint transition.
     val animatedTint by animateColorAsState(
         targetValue = tint,
-        animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
+        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(180),
         label = "morph_tint",
     )
     val animatedFillAlpha by animateFloatAsState(
         targetValue = if (active) duotoneFillAlpha else 0f,
-        animationSpec = if (reduceMotion) snap() else AppMotion.followSpec(),
+        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(180),
         label = "morph_duotone_alpha",
     )
 
-    // Subtle press spring micro-bounce & micro-tilt for interactive cards/grid tiles.
-    val pressedState = interactionSource?.collectIsPressedAsState()
-    val isPressed = pressedState?.value == true
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed && !reduceMotion) 0.88f else 1f,
-        animationSpec = if (reduceMotion) {
-            snap()
-        } else if (isPressed) {
-            AppMotion.feedbackSpec()
-        } else {
-            AppMotion.settleSpec()
-        },
-        label = "morph_press_scale",
-    )
-    val pressRotation by animateFloatAsState(
-        targetValue = if (isPressed && !reduceMotion) -4f else 0f,
-        animationSpec = if (reduceMotion) {
-            snap()
-        } else if (isPressed) {
-            AppMotion.feedbackSpec()
-        } else {
-            AppMotion.settleSpec()
-        },
-        label = "morph_press_rot",
-    )
+    // Subtle press spring micro-bounce & micro-tilt only when interactive interactionSource is provided.
+    val pressScale: Float
+    val pressRotation: Float
+    if (interactionSource != null) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        pressScale = animateFloatAsState(
+            targetValue = if (isPressed && !reduceMotion) 0.88f else 1f,
+            animationSpec = if (reduceMotion) {
+                snap()
+            } else if (isPressed) {
+                AppMotion.feedbackSpec()
+            } else {
+                AppMotion.settleSpec()
+            },
+            label = "morph_press_scale",
+        ).value
+        pressRotation = animateFloatAsState(
+            targetValue = if (isPressed && !reduceMotion) -4f else 0f,
+            animationSpec = if (reduceMotion) {
+                snap()
+            } else if (isPressed) {
+                AppMotion.feedbackSpec()
+            } else {
+                AppMotion.settleSpec()
+            },
+            label = "morph_press_rot",
+        ).value
+    } else {
+        pressScale = 1f
+        pressRotation = 0f
+    }
 
     // Continuous spin when loading/refreshing.
     val spinAngle = if (spinning && !reduceMotion) {
@@ -284,9 +315,11 @@ fun MorphIcon(
         0f
     }
 
-    // Reusable scratch Path / PathMeasure objects to minimize frame allocations.
-    val scratchPath = remember { Path() }
-    val pathMeasure = remember { PathMeasure() }
+    // Only allocate scratch Path / PathMeasure / points buffer when morphing or drawing-on-enter.
+    val needsScratchPath = activePlan != null || enterDrawProgress < 0.999f
+    val scratchPath = if (needsScratchPath) remember { Path() } else null
+    val scratchPoints = if (activePlan != null) remember { FloatArray(MorphIconEngine.SAMPLE_COUNT * 2) } else null
+    val pathMeasure = if (enterDrawProgress < 0.999f) remember { PathMeasure() } else null
 
     val semanticsModifier = if (contentDescription != null) {
         Modifier.semantics {
@@ -300,11 +333,17 @@ fun MorphIcon(
     Canvas(
         modifier = modifier
             .size(size)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                rotationZ = pressRotation + spinAngle
-            }
+            .then(
+                if (pressScale != 1f || pressRotation != 0f || spinAngle != 0f) {
+                    Modifier.graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                        rotationZ = pressRotation + spinAngle
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .then(semanticsModifier),
     ) {
         val scaleXFactor = this.size.width / MorphIconEngine.VIEWBOX_SIZE
@@ -312,11 +351,7 @@ fun MorphIcon(
         val uniformScale = minOf(scaleXFactor, scaleYFactor)
         val mirror = displayedGlyph.autoMirror && layoutDirection == LayoutDirection.Rtl
 
-        val strokeStyle = Stroke(
-            width = displayedGlyph.strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-        )
+        val strokeStyle = displayedGlyph.cachedStroke
 
         withTransform({
             translate(
@@ -337,19 +372,20 @@ fun MorphIcon(
         }) {
             val plan = activePlan
             val progress = morphProgress.value
-            val drawTrim = enterDrawProgress.value
+            val drawTrim = enterDrawProgress
 
-            if (plan != null && progress < 0.999f) {
-                // Active Procrustes + Polar morph frame.
-                val evaluated = MorphIconEngine.evaluate(plan, progress)
-                drawMorphedSubpaths(
-                    subpaths = evaluated,
+            if (plan != null && progress < 0.999f && scratchPath != null && scratchPoints != null) {
+                // Active Procrustes + Polar morph frame (zero per-frame heap allocation).
+                drawMorphedPlan(
+                    plan = plan,
+                    progress = progress,
                     tint = animatedTint,
                     fillAlpha = animatedFillAlpha,
                     strokeStyle = strokeStyle,
                     scratchPath = scratchPath,
+                    scratchPoints = scratchPoints,
                 )
-            } else if (drawTrim < 0.999f) {
+            } else if (drawTrim < 0.999f && scratchPath != null && pathMeasure != null) {
                 // Crisp staggered stroke-draw entrance on analytical paths.
                 drawAnalyticalWithTrim(
                     glyph = displayedGlyph,
@@ -434,43 +470,43 @@ private fun DrawScope.drawAnalyticalWithTrim(
     }
 }
 
-private fun DrawScope.drawMorphedSubpaths(
-    subpaths: List<SampledSubpath>,
+private fun DrawScope.drawMorphedPlan(
+    plan: MorphPlan,
+    progress: Float,
     tint: Color,
     fillAlpha: Float,
     strokeStyle: Stroke,
     scratchPath: Path,
+    scratchPoints: FloatArray,
 ) {
-    for (sp in subpaths) {
-        val a = sp.alpha.coerceIn(0f, 1f)
-        if (a <= 0.01f) continue
-        val n = sp.pointCount
-        if (n == 0) continue
+    MorphIconEngine.evaluateInto(plan, progress, scratchPoints) { points, n, closed, fillable, length, rawAlpha ->
+        val a = rawAlpha.coerceIn(0f, 1f)
+        if (a <= 0.01f || n == 0) return@evaluateInto
 
         scratchPath.reset()
-        if (sp.length < 0.03f) {
-            val x = sp.points[0]
-            val y = sp.points[1]
+        if (length < 0.03f) {
+            val x = points[0]
+            val y = points[1]
             scratchPath.moveTo(x, y)
             scratchPath.lineTo(x + 0.01f, y)
         } else {
-            scratchPath.moveTo(sp.points[0], sp.points[1])
+            scratchPath.moveTo(points[0], points[1])
             for (i in 1 until n - 1) {
-                val x = sp.points[i * 2]
-                val y = sp.points[i * 2 + 1]
-                val nx = sp.points[(i + 1) * 2]
-                val ny = sp.points[(i + 1) * 2 + 1]
+                val x = points[i * 2]
+                val y = points[i * 2 + 1]
+                val nx = points[(i + 1) * 2]
+                val ny = points[(i + 1) * 2 + 1]
                 scratchPath.quadraticTo(x, y, (x + nx) * 0.5f, (y + ny) * 0.5f)
             }
-            val lastX = sp.points[(n - 1) * 2]
-            val lastY = sp.points[(n - 1) * 2 + 1]
+            val lastX = points[(n - 1) * 2]
+            val lastY = points[(n - 1) * 2 + 1]
             scratchPath.lineTo(lastX, lastY)
-            if (sp.closed) {
+            if (closed) {
                 scratchPath.close()
             }
         }
 
-        if (sp.closed && sp.fillable && fillAlpha > 0.004f) {
+        if (closed && fillable && fillAlpha > 0.004f) {
             drawPath(
                 path = scratchPath,
                 color = tint.copy(alpha = (tint.alpha * fillAlpha * a).coerceIn(0f, 1f)),

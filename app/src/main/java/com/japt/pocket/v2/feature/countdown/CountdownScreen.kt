@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.countdown
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,21 +29,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.japt.pocket.v2.core.designsystem.BentoCard
+import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,14 +75,25 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.time.CampusTime
+import com.japt.pocket.v2.data.chat.ServerExamClassDto
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.countdown.CountdownCategory
 import com.japt.pocket.v2.data.countdown.CountdownPreset
 import com.japt.pocket.v2.data.countdown.CountdownRepository
+import com.japt.pocket.v2.data.countdown.CountdownSnapshot
+import com.japt.pocket.v2.data.countdown.ServerExamSyncMeta
+import com.japt.pocket.v2.data.countdown.ServerExamSyncRepository
+import com.japt.pocket.v2.data.zf.ZfStudentProfile
+import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -82,16 +103,46 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
+data class ExamSyncUiState(
+    val syncing: Boolean = false,
+    val loadingClasses: Boolean = false,
+    val serverTerm: String = "",
+    val availableClasses: List<ServerExamClassDto> = emptyList(),
+    val notice: String? = null,
+    val error: String? = null,
+)
+
 @HiltViewModel
 class CountdownViewModel @Inject constructor(
     private val repo: CountdownRepository,
+    private val examSyncRepo: ServerExamSyncRepository,
+    private val zfSyncCoordinator: ZfSyncCoordinator,
 ) : ViewModel() {
 
-    val items: StateFlow<List<CampusCountdown>> = repo.observeAll().stateIn(
+    val snapshot: StateFlow<CountdownSnapshot> = repo.observeSnapshot().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = CountdownSnapshot(),
+    )
+
+    val items: StateFlow<List<CampusCountdown>> = snapshot.map { it.items }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList(),
     )
+
+    val studentProfile: StateFlow<ZfStudentProfile?> = zfSyncCoordinator.observeProfile()
+        .map { it?.value }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null,
+        )
+
+    private val _syncState = MutableStateFlow(ExamSyncUiState())
+    val syncState: StateFlow<ExamSyncUiState> = _syncState.asStateFlow()
+
+    private var autoSyncedClass: String? = null
 
     fun save(item: CampusCountdown) {
         viewModelScope.launch { repo.upsert(item) }
@@ -103,6 +154,98 @@ class CountdownViewModel @Inject constructor(
 
     fun togglePin(id: String) {
         viewModelScope.launch { repo.togglePin(id) }
+    }
+
+    fun maybeAutoSync(targetClass: String, studentId: String) {
+        val cleanClass = targetClass.trim()
+        if (cleanClass.isEmpty() || autoSyncedClass == cleanClass) return
+        autoSyncedClass = cleanClass
+        syncExams(className = cleanClass, studentId = studentId, silent = true)
+    }
+
+    fun syncExams(
+        className: String,
+        studentId: String,
+        resetUserOverrides: Boolean = false,
+        silent: Boolean = false,
+    ) {
+        val cleanClass = className.trim()
+        if (cleanClass.isEmpty()) {
+            if (!silent) {
+                _syncState.update { it.copy(error = "请先登录教务获取班级，或点「选择班级」手动指定") }
+            }
+            return
+        }
+        if (_syncState.value.syncing) return
+        viewModelScope.launch {
+            _syncState.update { it.copy(syncing = true, error = null, notice = if (silent) it.notice else null) }
+            try {
+                val res = examSyncRepo.syncForClass(
+                    className = cleanClass,
+                    studentId = studentId.trim(),
+                    resetUserOverrides = resetUserOverrides,
+                )
+                val msg = when {
+                    !res.hasServerBatch -> if (silent) null else "服务器暂未发布本学期考试安排"
+                    res.matchedClassName.isBlank() -> "未找到「$cleanClass」的考试安排，可点「切换班级」手动选择"
+                    resetUserOverrides -> "已恢复「${res.matchedClassName}」服务器原表（共 ${res.activeServerExamCount} 场）"
+                    res.modifiedCount > 0 -> "已同步「${res.matchedClassName}」${res.activeServerExamCount} 场（保留 ${res.modifiedCount} 项手动修改）"
+                    else -> "已同步「${res.matchedClassName}」${res.activeServerExamCount} 场考试"
+                }
+                _syncState.update {
+                    it.copy(
+                        syncing = false,
+                        serverTerm = res.term.ifBlank { it.serverTerm },
+                        notice = if (silent && res.matchedClassName.isNotBlank()) null else msg,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _syncState.update { it.copy(syncing = false) }
+                throw ce
+            } catch (e: Exception) {
+                _syncState.update {
+                    it.copy(
+                        syncing = false,
+                        error = if (silent) null else (e.message ?: "同步服务器考试安排失败，请稍后重试"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadClasses(query: String = "") {
+        viewModelScope.launch {
+            _syncState.update { it.copy(loadingClasses = true, error = null) }
+            try {
+                val payload = examSyncRepo.listClasses(query)
+                _syncState.update {
+                    it.copy(
+                        loadingClasses = false,
+                        serverTerm = payload.batch?.term.orEmpty(),
+                        availableClasses = payload.classes,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _syncState.update { it.copy(loadingClasses = false) }
+                throw ce
+            } catch (e: Exception) {
+                _syncState.update {
+                    it.copy(
+                        loadingClasses = false,
+                        error = e.message ?: "获取服务器班级列表失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun consumeNotice() {
+        if (_syncState.value.notice != null) _syncState.update { it.copy(notice = null) }
+    }
+
+    fun consumeError() {
+        if (_syncState.value.error != null) _syncState.update { it.copy(error = null) }
     }
 }
 
@@ -126,11 +269,42 @@ fun CountdownScreen(
     onBack: () -> Unit,
     viewModel: CountdownViewModel = hiltViewModel(),
 ) {
-    val items by viewModel.items.collectAsStateWithLifecycle()
+    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val items = snapshot.items
+    val syncMeta = snapshot.syncMeta
+    val profile by viewModel.studentProfile.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
     var filter by remember { mutableStateOf<CountdownCategory?>(null) }
     var editing by remember { mutableStateOf<CampusCountdown?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    var showClassPicker by remember { mutableStateOf(false) }
     var today by remember { mutableStateOf(CampusTime.today()) }
+
+    val activeClassName = remember(syncMeta, profile) {
+        syncMeta?.selectedClassName?.takeIf { it.isNotBlank() }
+            ?: profile?.className?.trim().orEmpty()
+    }
+    val studentId = profile?.studentId?.trim().orEmpty()
+    val serverExamCount = remember(items) { items.count { it.isFromServer } }
+    val modifiedServerCount = remember(items) { items.count { it.isFromServer && it.userModified } }
+    val hasOverrides = modifiedServerCount > 0 || snapshot.dismissedSourceKeys.isNotEmpty()
+
+    LaunchedEffect(activeClassName, studentId) {
+        if (activeClassName.isNotBlank()) {
+            viewModel.maybeAutoSync(activeClassName, studentId)
+        }
+    }
+    LaunchedEffect(syncState.notice) {
+        val msg = syncState.notice ?: return@LaunchedEffect
+        viewModel.consumeNotice()
+        snackbar.showSnackbar(msg)
+    }
+    LaunchedEffect(syncState.error) {
+        val err = syncState.error ?: return@LaunchedEffect
+        viewModel.consumeError()
+        snackbar.showSnackbar(err)
+    }
     LaunchedEffect(Unit) {
         while (isActive) {
             val current = CampusTime.today()
@@ -143,6 +317,8 @@ fun CountdownScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text("考试与 DDL 倒计时") },
@@ -151,6 +327,9 @@ fun CountdownScreen(
                         MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = appScaffoldContainerColor(),
+                ),
             )
         },
         floatingActionButton = {
@@ -170,6 +349,35 @@ fun CountdownScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 服务器期末考试安排自动同步卡片
+            item(key = "server_exam_sync") {
+                ServerExamSyncCard(
+                    activeClassName = activeClassName,
+                    syncMeta = syncMeta,
+                    syncing = syncState.syncing,
+                    serverExamCount = serverExamCount,
+                    modifiedCount = modifiedServerCount,
+                    hasOverrides = hasOverrides,
+                    onSync = {
+                        if (activeClassName.isBlank()) {
+                            showClassPicker = true
+                            viewModel.loadClasses()
+                        } else {
+                            viewModel.syncExams(activeClassName, studentId)
+                        }
+                    },
+                    onPickClass = {
+                        showClassPicker = true
+                        viewModel.loadClasses()
+                    },
+                    onResetOverrides = {
+                        if (activeClassName.isNotBlank()) {
+                            viewModel.syncExams(activeClassName, studentId, resetUserOverrides = true)
+                        }
+                    },
+                )
+            }
+
             // 快捷预设模板条
             item(key = "presets") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -279,6 +487,20 @@ fun CountdownScreen(
         }
     }
 
+    if (showClassPicker) {
+        ServerExamClassPickerSheet(
+            currentClassName = activeClassName,
+            serverTerm = syncState.serverTerm.ifBlank { syncMeta?.term.orEmpty() },
+            loading = syncState.loadingClasses,
+            classes = syncState.availableClasses,
+            onDismiss = { showClassPicker = false },
+            onSelectClass = { picked ->
+                showClassPicker = false
+                viewModel.syncExams(className = picked, studentId = studentId)
+            },
+        )
+    }
+
     if (showCreate) {
         CountdownEditorSheet(
             initial = editing,
@@ -330,17 +552,12 @@ private fun CountdownItemCard(
         else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
 
-    Surface(
+    BentoCard(
         onClick = onClick,
-        shadowElevation = AppElevation.Card,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -394,6 +611,21 @@ private fun CountdownItemCard(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (item.isFromServer) {
+                        StatusPill(
+                            text = if (item.userModified) "已手动修改" else "学校考表",
+                            containerColor = if (item.userModified) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            },
+                            contentColor = if (item.userModified) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                        )
+                    }
                 }
                 val dateLine = listOf(item.date, item.time).filter { it.isNotBlank() }.joinToString(" ")
                 Text(
@@ -481,6 +713,13 @@ private fun CountdownEditorSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
+            if (initial?.isFromServer == true) {
+                Text(
+                    text = "此条来自服务器考表，手动修改后会自动保护，刷新同步不会覆盖你的改动。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             HyperTextField(
                 value = title,
@@ -500,12 +739,17 @@ private fun CountdownEditorSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Surface(
                     shape = RoundedCornerShape(AppRadii.Control),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
-                        .weight(1.3f)
+                        .weight(1.2f)
+                        .heightIn(min = 56.dp)
                         .clip(RoundedCornerShape(AppRadii.Control))
                         .clickable { showDatePicker = true },
                 ) {
@@ -515,13 +759,13 @@ private fun CountdownEditorSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 18.dp, tint = MaterialTheme.colorScheme.primary)
-                        Text(date, style = MaterialTheme.typography.bodyMedium.tabular())
+                        Text(date, style = MaterialTheme.typography.bodyMedium.tabular(), maxLines = 1, softWrap = false)
                     }
                 }
                 HyperTextField(
                     value = time,
                     onValueChange = { time = it },
-                    label = { Text("时间（如 09:00）") },
+                    label = { Text("时间（选填）") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -602,6 +846,228 @@ private fun CountdownEditorSheet(
             },
         ) {
             DatePicker(state = state)
+        }
+    }
+}
+
+@Composable
+private fun ServerExamSyncCard(
+    activeClassName: String,
+    syncMeta: ServerExamSyncMeta?,
+    syncing: Boolean,
+    serverExamCount: Int,
+    modifiedCount: Int,
+    hasOverrides: Boolean,
+    onSync: () -> Unit,
+    onPickClass: () -> Unit,
+    onResetOverrides: () -> Unit,
+) {
+    BentoCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MorphIcon(
+                icon = AppIcons.School,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                size = 20.dp,
+                active = true,
+            )
+            Text(
+                text = "学校期末考表同步",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (syncing) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else if (syncMeta != null && syncMeta.matchedClassName.isNotBlank()) {
+                StatusPill(
+                    text = "${serverExamCount} 场",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        val classLabel = syncMeta?.matchedClassName?.takeIf { it.isNotBlank() } ?: activeClassName
+        val subtitle = when {
+            syncMeta != null && syncMeta.matchedClassName.isNotBlank() -> buildString {
+                if (syncMeta.term.isNotBlank()) append("${syncMeta.term}\n")
+                append("当前班级：${syncMeta.matchedClassName}")
+                if (syncMeta.matchedByStudentId) append(" · 已按学号精准匹配考场")
+                if (modifiedCount > 0) append(" · 已手动修改 $modifiedCount 项")
+            }
+            activeClassName.isNotBlank() -> "已识别学籍班级：$activeClassName，点击同步拉取本班考试与考场。"
+            else -> "登录后将自动按学籍班级与学号同步考表，也可手动选择班级；点任意考场可自行修改。"
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onSync,
+                enabled = !syncing,
+                shape = CorporateButtonShape,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = when {
+                        syncing -> "同步中…"
+                        classLabel.isBlank() -> "选择班级同步"
+                        else -> "同步考表"
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            HyperSecondaryButton(
+                onClick = onPickClass,
+                enabled = !syncing,
+                shape = CorporateButtonShape,
+            ) {
+                Text(
+                    text = if (classLabel.isBlank()) "班级列表" else "切换班级",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (hasOverrides && activeClassName.isNotBlank()) {
+                HyperSecondaryButton(
+                    onClick = onResetOverrides,
+                    enabled = !syncing,
+                    shape = CorporateButtonShape,
+                ) {
+                    Text("恢复原表", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServerExamClassPickerSheet(
+    currentClassName: String,
+    serverTerm: String,
+    loading: Boolean,
+    classes: List<ServerExamClassDto>,
+    onDismiss: () -> Unit,
+    onSelectClass: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(classes, query) {
+        val q = query.trim()
+        if (q.isEmpty()) classes
+        else classes.filter {
+            it.className.contains(q, ignoreCase = true) ||
+                it.classKey.contains(q, ignoreCase = true)
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "选择考试班级",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            if (serverTerm.isNotBlank()) {
+                Text(
+                    text = serverTerm,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HyperTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("搜索班级名称（如：25物联网、26软件）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            when {
+                loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                classes.isEmpty() -> {
+                    Text(
+                        text = "服务器暂未发布考试安排表，请等待管理员在监控台上传 .xlsx 文件。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+                filtered.isEmpty() -> {
+                    Text(
+                        text = "未找到包含「$query」的班级。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp),
+                    ) {
+                        items(filtered, key = { it.classKey }) { item ->
+                            val selected = item.className == currentClassName || item.classKey == currentClassName
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AppRadii.Control))
+                                    .clickable { onSelectClass(item.className) }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = item.className,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StatusPill(
+                                    text = "${item.examCount} 场",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        }
+                    }
+                }
+            }
         }
     }
 }

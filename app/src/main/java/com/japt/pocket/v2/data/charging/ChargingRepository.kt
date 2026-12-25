@@ -62,7 +62,9 @@ class ChargingRepository internal constructor(
 
     override fun hasSession(): Boolean = !savedToken().isNullOrBlank()
 
-    override fun savedMobile(): String? = tokenStore.getSecret(SECRET_MOBILE)?.takeIf { it.isNotBlank() }
+    override fun savedMobile(): String? = synchronized(sessionLock) {
+        tokenStore.getSecret(SECRET_MOBILE)?.takeIf { it.isNotBlank() }
+    }
 
     override fun currentSessionEpoch(): Long = synchronized(sessionLock) { sessionEpoch }
 
@@ -231,7 +233,7 @@ class ChargingRepository internal constructor(
     }
 
     override suspend fun refreshAccount(): ChargingAccount = withContext(Dispatchers.IO) {
-        val token = requireToken()
+        val (epoch, token) = synchronized(sessionLock) { sessionEpoch to requireToken() }
         val url = baseUrl.newBuilder()
             .addPathSegments("user/v1/userInfo")
             .build()
@@ -243,8 +245,8 @@ class ChargingRepository internal constructor(
         val raw = execute(request)
         val account = payload { ChargingParser.parseAccount(raw) }
         account.mobile?.takeIf { it.isNotBlank() }?.let { mobile ->
-            // 只允许发起本次请求的令牌回写手机号；换号/退出后迟到的响应不落盘。
-            tokenStore.commitSecretIfToken(token, SECRET_MOBILE, mobile)
+            // 同时校验会话代次与令牌，避免退出后重登拿到相同令牌时被旧请求回写（ABA）。
+            commitSecretIfEpoch(epoch, token, SECRET_MOBILE, mobile)
         }
         account
     }
@@ -288,7 +290,7 @@ class ChargingRepository internal constructor(
         val raw = execute(request)
         val result = payload { ChargingParser.parseOpenResult(raw) }
         result.recordId?.let { recordId ->
-            tokenStore.commitSecretIfToken(token, SECRET_LAST_RECORD, recordId.toString())
+            commitSecretIfEpoch(sessionEpoch, token, SECRET_LAST_RECORD, recordId.toString())
         }
         result
     }
@@ -311,7 +313,7 @@ class ChargingRepository internal constructor(
             .build()
         val raw = execute(request)
         val message = payload { ChargingParser.parseStopResult(raw) }
-        tokenStore.commitSecretIfToken(token, SECRET_LAST_RECORD, null)
+        commitSecretIfEpoch(sessionEpoch, token, SECRET_LAST_RECORD, null)
         ChargingActionResult(message = message, recordId = recordId)
     }
 
@@ -343,7 +345,21 @@ class ChargingRepository internal constructor(
             .header("token", token)
     }
 
-    private fun savedToken(): String? = tokenStore.getSecret(SECRET_TOKEN)?.takeIf { it.isNotBlank() }
+    private fun savedToken(): String? = synchronized(sessionLock) {
+        tokenStore.getSecret(SECRET_TOKEN)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun commitSecretIfEpoch(
+        expectedEpoch: Long,
+        expectedToken: String,
+        key: String,
+        value: String?,
+    ) {
+        synchronized(sessionLock) {
+            if (sessionEpoch != expectedEpoch) return
+            tokenStore.commitSecretIfToken(expectedToken, key, value)
+        }
+    }
 
     private fun requireToken(): String =
         savedToken() ?: throw ChargingException("请先登录闪开账号", authExpired = true)

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.charging
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import com.japt.pocket.v2.domain.charging.ChargingAccount
 import com.japt.pocket.v2.domain.charging.ChargingActionResult
 import com.japt.pocket.v2.domain.charging.ChargingNearbyPage
@@ -25,7 +27,7 @@ import kotlin.math.roundToInt
 /** 闪开公开查询接口的容错解析；字段可能为数字或字符串，未使用字段一律忽略。 */
 object ChargingParser {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = AppJson.Lenient
 
     fun parseNearby(raw: String): ChargingNearbyPage {
         val root = parseEnvelope(raw)
@@ -152,7 +154,11 @@ object ChargingParser {
 
     fun parseSmsSentMessage(raw: String): String {
         val root = parseSuccessEnvelope(raw)
-        return root.textOrNull("msg")?.takeIf { it !in listOf("OK", "ok", "成功", "success") }
+        val msg = root.textOrNull("msg")
+        if (msg != null && isExplicitActionFailureMessage(msg)) {
+            throw ChargingPayloadException(msg, serverCode = root.textOrNull("code"))
+        }
+        return msg?.takeIf { it !in listOf("OK", "ok", "成功", "success") }
             ?: "验证码已发送，请留意短信"
     }
 
@@ -234,11 +240,23 @@ object ChargingParser {
     fun parseStopResult(raw: String): String {
         val root = parseEnvelope(raw, setOf("1", "200"))
         val data = root["data"]
-        return when (data) {
-            is JsonPrimitive -> data.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: "已发送结束指令"
-            is JsonObject -> data.textOrNull("message") ?: data.textOrNull("msg") ?: "已发送结束指令"
-            else -> root.textOrNull("msg")?.takeIf { it != "成功" } ?: "已发送结束指令"
+        if (data is JsonObject &&
+            (data.flexibleBoolean("state") == false || data.flexibleBoolean("success") == false)
+        ) {
+            throw ChargingPayloadException(
+                data.textOrNull("message") ?: data.textOrNull("msg") ?: "结束充电未成功，请刷新插座状态",
+                serverCode = root.textOrNull("code"),
+            )
         }
+        val text = when (data) {
+            is JsonPrimitive -> data.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+            is JsonObject -> data.textOrNull("message") ?: data.textOrNull("msg")
+            else -> root.textOrNull("msg")?.takeIf { it != "成功" }
+        }
+        if (text != null && isExplicitActionFailureMessage(text)) {
+            throw ChargingPayloadException(text, serverCode = root.textOrNull("code"))
+        }
+        return text ?: "已发送结束指令"
     }
 
     /**
@@ -293,16 +311,23 @@ object ChargingParser {
     private fun parseEnvelope(raw: String, allowedCodes: Set<String> = setOf("1")): JsonObject {
         val root = parseJsonObject(raw)
         val code = root.textOrNull("code")
+        val success = root.boolOrNull("success")
         if (code != null && code !in allowedCodes) {
             throw ChargingPayloadException(
                 message = root.textOrNull("msg")?.takeIf { it.isNotBlank() } ?: "闪开服务返回异常",
                 serverCode = code,
             )
         }
-        if (root.boolOrNull("success") == false) {
+        if (success == false) {
             throw ChargingPayloadException(
                 message = root.textOrNull("msg")?.takeIf { it.isNotBlank() } ?: "闪开服务返回异常",
                 serverCode = code,
+            )
+        }
+        // 缺少 code 且没有显式 success=true（如 `{}` 或无关网关 JSON）绝不当成成功响应。
+        if (code == null && success != true) {
+            throw ChargingPayloadException(
+                message = root.textOrNull("msg")?.takeIf { it.isNotBlank() } ?: "闪开服务响应缺少状态标识",
             )
         }
         return root
@@ -338,9 +363,10 @@ object ChargingParser {
         doubleOrNull(key)?.takeIf { it.isFinite() && it in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble() }?.toInt()
 
     private fun JsonObject.longOrNull(key: String): Long? {
-        val primitive = this[key] as? JsonPrimitive ?: return null
-        if (primitive.contentOrNull == null) return null
-        return primitive.contentOrNull?.toLongOrNull() ?: doubleOrNull(key)?.toLong()
+        val raw = (this[key] as? JsonPrimitive)?.contentOrNull?.trim() ?: return null
+        raw.toLongOrNull()?.let { return it }
+        val decimal = raw.toBigDecimalOrNull() ?: return null
+        return runCatching { decimal.longValueExact() }.getOrNull()
     }
 
     private fun JsonObject.boolOrNull(key: String): Boolean? =
@@ -357,6 +383,13 @@ object ChargingParser {
 
     private fun objInt(obj: JsonObject, key: String): Int = obj.intOrNull(key) ?: 0
 
+    private fun isExplicitActionFailureMessage(message: String): Boolean {
+        val lower = message.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return ACTION_FAILURE_WORDS.any { lower.contains(it) }
+    }
+
+    private val ACTION_FAILURE_WORDS = listOf("失败", "错误", "异常", "无效", "频繁", "超限", "过期", "拒绝", "不存在", "未找到", "failed", "error")
     private val NEUTRAL_MESSAGES = setOf("ok", "成功", "success", "操作成功", "请求成功")
     private val LOGIN_SUCCESS_CODES = setOf("0", "1", "200")
     private val LOGIN_SUCCESS_MESSAGES = setOf("注册成功", "登录成功", "操作成功")

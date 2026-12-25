@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.sponsor
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -99,7 +101,7 @@ fun SponsorScreen(
     onBack: () -> Unit,
 ) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("赞助支持", fontWeight = FontWeight.Bold) },
@@ -109,7 +111,7 @@ fun SponsorScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = appScaffoldContainerColor(),
                 ),
             )
         },
@@ -612,7 +614,7 @@ private fun SponsorProviderOption(
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             textAlign = TextAlign.Center,

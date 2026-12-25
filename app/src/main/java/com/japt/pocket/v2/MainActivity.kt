@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
                 preset = prefs.themePreset,
                 variant = prefs.schemeVariant,
                 accentEnabled = prefs.accentEnabled,
+                visualStyle = prefs.visualStyle,
             ) {
                 AppNavHost(
                     startTab = prefs.startTab,

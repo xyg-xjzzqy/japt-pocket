@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.parcel.ui
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -80,6 +83,8 @@ import com.aggapp.core.model.PickupCode
 import com.aggapp.core.model.TrackPoint
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.domain.parcel.ParcelErrorKind
 import com.japt.pocket.v2.domain.parcel.ParcelFailure
@@ -191,7 +196,7 @@ fun ParcelScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = {
@@ -271,7 +276,7 @@ fun ParcelScreen(
             onDismissRequest = { pendingLogout = null },
             title = { Text("退出${platform.label}账号？") },
             text = {
-                Text("仅清除本机保存的${platform.label}快递登录态和包裹缓存，不影响其他快递账号，也不会退出校园账号。")
+                Text("将清除本机${platform.label}登录状态与包裹缓存，不影响其他账号。")
             },
             confirmButton = {
                 TextButton(
@@ -365,7 +370,7 @@ private fun ParcelContent(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = AppSpacing.PageBottom),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "hero") {
@@ -383,7 +388,7 @@ private fun ParcelContent(
 
         if (ui.initialized) {
             item(key = "accounts_header") {
-                SectionHeader(title = "快递账号", hint = "独立登录 · 互不影响")
+                ExpressiveSectionHeader(title = "快递账号", trailingText = "独立登录 · 互不影响")
             }
             item(key = "accounts") {
                 LazyRow(
@@ -427,7 +432,7 @@ private fun ParcelContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             PlatformBadge(Platform.JD, size = 32.dp)
@@ -474,9 +479,9 @@ private fun ParcelContent(
                 }
             } else if (displayItems.isNotEmpty()) {
                 item(key = "list_header") {
-                    SectionHeader(
+                    ExpressiveSectionHeader(
                         title = if (ui.selectedFilter == ParcelFilter.ALL) "全部包裹" else ui.selectedFilter.label,
-                        hint = if (ui.loading) "正在同步…" else "${displayItems.size} 件",
+                        trailingText = if (ui.loading) "正在同步…" else "${displayItems.size} 件",
                     )
                 }
                 items(displayItems, key = { "${it.platform.name}_${it.id}_${it.trackingNo ?: ""}" }) { item ->
@@ -512,27 +517,6 @@ private fun ParcelContent(
     }
 }
 
-@Composable
-private fun SectionHeader(title: String, hint: String, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @Composable
 private fun ParcelHeroSkeleton() {
@@ -565,7 +549,7 @@ private fun ParcelHeroCard(
         color = colors.primaryContainer,
         contentColor = colors.onPrimaryContainer,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+        Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     if (!ui.hasAnyLoggedIn) {
@@ -586,17 +570,18 @@ private fun ParcelHeroCard(
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onPrimaryContainer.copy(alpha = 0.8f),
                         )
-                        Row(verticalAlignment = Alignment.Bottom) {
+                        Row {
                             Text(
                                 text = ui.counts.waitPickup.toString(),
                                 style = MaterialTheme.typography.displayMedium,
                                 fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.alignByBaseline(),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "件",
                                 style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(bottom = 10.dp),
+                                modifier = Modifier.alignByBaseline(),
                             )
                         }
                     } else {
@@ -714,7 +699,7 @@ private fun ParcelAccountCard(
 
     Surface(
         shadowElevation = AppElevation.Card,
-        modifier = Modifier.width(152.dp),
+        modifier = Modifier.width(168.dp),
         shape = RoundedCornerShape(AppRadii.Artwork),
         color = colors.surfaceContainerLow,
         tonalElevation = 0.dp,
@@ -754,7 +739,7 @@ private fun ParcelAccountCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
+                        .height(36.dp)
                         .clip(CircleShape)
                         .background(brand.color.copy(alpha = 0.14f))
                         .clickable(role = Role.Button, onClick = onOpenLogin)
@@ -777,7 +762,7 @@ private fun ParcelAccountCard(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .height(36.dp)
                                 .clip(CircleShape)
                                 .background(colors.errorContainer)
                                 .clickable(role = Role.Button, onClick = onOpenLogin)
@@ -795,7 +780,7 @@ private fun ParcelAccountCard(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .height(36.dp)
                                 .clip(CircleShape)
                                 .background(colors.primary.copy(alpha = 0.12f))
                                 .clickable(
@@ -817,12 +802,12 @@ private fun ParcelAccountCard(
                     }
                     Box(
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(36.dp)
                             .clip(CircleShape)
                             .background(colors.surfaceContainerHighest)
                             .clickable(role = Role.Button, onClick = onLogout)
                             .semantics { contentDescription = "退出${state.platform.label}" }
-                            .padding(horizontal = 9.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1180,12 +1165,20 @@ private fun ParcelCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (waiting && supportsPickup) {
-                        TextButton(onClick = onPickupCode) {
+                        HyperInlineAction(
+                            onClick = onPickupCode,
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ) {
                             Text(if (code == null) "获取取件码" else "出示条码")
                         }
                     }
                     if (supportsDetail) {
-                        TextButton(onClick = onDetail) {
+                        HyperInlineAction(
+                            onClick = onDetail,
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ) {
                             Text("查看详情")
                         }
                     }
@@ -1281,11 +1274,14 @@ private fun ParcelPlatformPickerDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (ps?.loggedIn == true) "重新登录" else "登录",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1935,10 +1931,11 @@ private fun ParcelPickupDialog(
                                 onClick = { onCopyCode(state.code) },
                                 modifier = Modifier.weight(1f),
                                 shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             ) {
-                                MorphIcon(AppIcons.ContentCopy, contentDescription = null, size = 18.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text("复制取件码")
+                                MorphIcon(AppIcons.ContentCopy, contentDescription = null, size = 16.dp)
+                                Spacer(Modifier.width(5.dp))
+                                Text("复制取件码", maxLines = 1, softWrap = false)
                             }
                         } else {
                             HyperSecondaryButton(

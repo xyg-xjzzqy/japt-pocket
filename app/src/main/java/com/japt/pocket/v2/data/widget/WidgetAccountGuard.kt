@@ -1,14 +1,14 @@
 package com.japt.pocket.v2.data.widget
 
+import com.japt.pocket.v2.domain.auth.AccountChangeGuard
+
 /**
  * 粗粒度账号边界：CAS 换号或退出时清除所有仅属于本机当前登录账号的桌面数据。
- * 业务层只依赖此端口；Android 持久化、AlarmManager 与 AppWidget 刷新在平台层装配。
+ * 继承领域端口 [AccountChangeGuard]，Android 持久化、AlarmManager 与 AppWidget 刷新在平台层装配。
  */
-interface WidgetAccountGuard {
-    fun clearForAccountChange()
-
+interface WidgetAccountGuard : AccountChangeGuard {
     companion object {
-        /** 纯 JVM 单测构造 AuthSessionController 时的默认空实现。 */
+        /** 纯 JVM 单测时的默认空实现。 */
         val NoOp: WidgetAccountGuard = object : WidgetAccountGuard {
             override fun clearForAccountChange() = Unit
         }

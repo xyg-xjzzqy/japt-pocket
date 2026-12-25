@@ -1,19 +1,28 @@
 package com.japt.pocket.v2.feature.electricity
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +40,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
+import com.japt.pocket.v2.core.designsystem.copyPlainText
+import com.japt.pocket.v2.core.designsystem.rememberDeadlineCountdownSeconds
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -74,6 +85,7 @@ import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
@@ -82,6 +94,7 @@ import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.rememberCopyMorphTrigger
+import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.toUserMessage
@@ -664,22 +677,13 @@ fun ElectricityScreen(
     var phone by remember(state.savedPhone) { mutableStateOf(state.savedPhone) }
     var smsCode by remember { mutableStateOf("") }
     var smsCooldownDeadline by remember { mutableLongStateOf(0L) }
-    var smsCooldownSeconds by remember { mutableIntStateOf(0) }
+    val smsCooldownSeconds = rememberDeadlineCountdownSeconds(smsCooldownDeadline, SmsCooldown::remainingSeconds)
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
     var selectedArea by remember { mutableStateOf<WanxiaoRoomNode?>(null) }
     var selectedBuilding by remember { mutableStateOf<WanxiaoRoomNode?>(null) }
     var selectedLevel by remember { mutableStateOf<WanxiaoRoomNode?>(null) }
-
-    LaunchedEffect(smsCooldownDeadline) {
-        while (true) {
-            val remain = SmsCooldown.remainingSeconds(smsCooldownDeadline, System.currentTimeMillis())
-            smsCooldownSeconds = remain
-            if (remain <= 0) break
-            delay(250L)
-        }
-    }
 
     LaunchedEffect(state.message) {
         val m = state.message ?: return@LaunchedEffect
@@ -702,7 +706,7 @@ fun ElectricityScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -749,12 +753,6 @@ fun ElectricityScreen(
                 item(key = "mode_switch") {
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
                         Text("绑定宿舍电表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "已内置吉安职业技术学院编码 3109，默认免登录凭学号即可直查宿舍电表与水表（绝不挤掉官方完美校园 App）；如跨校查询也可用一键登录自动识别。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -769,7 +767,7 @@ fun ElectricityScreen(
                             )
                             ElectricityModeTile(
                                 title = "完美校园登录",
-                                subtitle = "自动识别学校宿舍",
+                                subtitle = "识别学校与宿舍",
                                 selected = tab == ElectricityMode.CLOUD_LOGIN,
                                 onClick = { tab = ElectricityMode.CLOUD_LOGIN },
                                 modifier = Modifier.weight(1f),
@@ -781,22 +779,16 @@ fun ElectricityScreen(
                 if (tab == ElectricityMode.DIRECT_ROOM) {
                     item(key = "direct_form") {
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
-                            Text("智能水电免登录直查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "无需完美校园密码与电费链接，只需学校编码与学号即可直接拉取你在完美校园「智能水电」中绑定的全部宿舍/空调。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(12.dp))
+                            Text("学号直查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(10.dp))
                             HyperTextField(
                                 value = schoolCode,
                                 onValueChange = { schoolCode = it.filter(Char::isDigit) },
-                                label = { Text("学校编码 (customercode) *") },
+                                label = { Text("学校编码 *") },
                                 supportingText = if (state.detectedSchoolName.isNotBlank()) {
-                                    { Text("已识别学校：${state.detectedSchoolName}") }
+                                    { Text(state.detectedSchoolName) }
                                 } else {
-                                    { Text("不知道编码？切到「一键登录自动识别」可自动获取") }
+                                    null
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -806,10 +798,7 @@ fun ElectricityScreen(
                             HyperTextField(
                                 value = studentAccount,
                                 onValueChange = { studentAccount = it.trim() },
-                                label = { Text("学号 (account) *") },
-                                supportingText = if (state.defaultStudentAccount.isNotBlank() && studentAccount == state.defaultStudentAccount) {
-                                    { Text("已自动带入本校已登录学号") }
-                                } else null,
+                                label = { Text("学号 *") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -829,61 +818,64 @@ fun ElectricityScreen(
                                 )
                             }
 
-                            if (showAdvancedDirect) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "可填写扫码/链接解析结果、指定房间号，或设置低电量预警阈值。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    HyperTextField(
-                                        value = pasteLink,
-                                        onValueChange = { next ->
-                                            pasteLink = next
-                                            val parsed = WanxiaoCrypto.parseWanxiaoLink(next)
-                                            parsed.schoolCode?.let { schoolCode = it }
-                                            parsed.roomVerify?.let { roomVerify = it }
-                                            parsed.payProId?.let { payProId = it }
-                                        },
-                                        label = { Text("粘贴电费链接自动解析（可选）") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(onClick = onOpenScan) {
-                                        MorphIcon(AppIcons.QrCodeScanner, contentDescription = "扫码识别链接", size = 20.dp)
+                            val reduceMotion = rememberReduceMotion()
+                            AnimatedVisibility(
+                                visible = showAdvancedDirect,
+                                enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                                    fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+                                exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                                    fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        HyperTextField(
+                                            value = pasteLink,
+                                            onValueChange = { next ->
+                                                pasteLink = next
+                                                val parsed = WanxiaoCrypto.parseWanxiaoLink(next)
+                                                parsed.schoolCode?.let { schoolCode = it }
+                                                parsed.roomVerify?.let { roomVerify = it }
+                                                parsed.payProId?.let { payProId = it }
+                                            },
+                                            label = { Text("电费链接（可选）") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(onClick = onOpenScan) {
+                                            MorphIcon(AppIcons.QrCodeScanner, contentDescription = "扫码识别链接", size = 20.dp)
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                HyperTextField(
-                                    value = roomVerify,
-                                    onValueChange = { roomVerify = it },
-                                    label = { Text("指定房间内部编码 roomverify（留空自动查绑定宿舍）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Spacer(Modifier.height(10.dp))
                                     HyperTextField(
-                                        value = roomDisplayName,
-                                        onValueChange = { roomDisplayName = it },
-                                        label = { Text("宿舍昵称（可选）") },
+                                        value = roomVerify,
+                                        onValueChange = { roomVerify = it },
+                                        label = { Text("房间编码（留空自动查）") },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
-                                    HyperTextField(
-                                        value = thresholdText,
-                                        onValueChange = { thresholdText = it.filter(Char::isDigit) },
-                                        label = { Text("低电预警(度)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.width(120.dp),
-                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        HyperTextField(
+                                            value = roomDisplayName,
+                                            onValueChange = { roomDisplayName = it },
+                                            label = { Text("宿舍昵称（可选）") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        HyperTextField(
+                                            value = thresholdText,
+                                            onValueChange = { thresholdText = it.filter(Char::isDigit) },
+                                            label = { Text("预警(度)") },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = Modifier.width(120.dp),
+                                        )
+                                    }
                                 }
                             }
 
@@ -913,7 +905,7 @@ fun ElectricityScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("查询中…")
                                 } else {
-                                    Text("免登录查询电费")
+                                    Text("查询电费")
                                 }
                             }
                         }
@@ -929,7 +921,7 @@ fun ElectricityScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "登录完美校园仅用于自动识别学校编码和宿舍；识别成功后会自动切回学号免登查询，不会影响完美校园使用。",
+                                text = "登录一次即可识别学校与宿舍，完成后自动切回学号直查。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(12.dp),
@@ -984,6 +976,7 @@ fun ElectricityScreen(
                                                 }
                                             },
                                             enabled = !state.smsBusy && !state.loginBusy && smsCooldownSeconds == 0 && phone.length == 11,
+                                            modifier = Modifier.height(56.dp),
                                         ) {
                                             if (state.smsBusy) {
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1075,7 +1068,10 @@ fun ElectricityScreen(
                                             )
                                         }
                                     }
-                                    TextButton(onClick = viewModel::logoutCloud) { Text("退出登录") }
+                                    TextButton(
+                                        onClick = viewModel::logoutCloud,
+                                        contentPadding = PaddingValues(start = 10.dp, top = 4.dp, end = 0.dp, bottom = 4.dp),
+                                    ) { Text("退出登录") }
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1102,8 +1098,9 @@ fun ElectricityScreen(
                                         onClick = {
                                             tab = ElectricityMode.DIRECT_ROOM
                                         },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f),
-                                    ) { Text("改用学号免登") }
+                                    ) { Text("改用学号免登", maxLines = 1, softWrap = false) }
                                     Button(
                                         onClick = {
                                             selectedArea = null
@@ -1112,8 +1109,9 @@ fun ElectricityScreen(
                                             viewModel.loadAreas(schoolCode, payProId)
                                         },
                                         enabled = !state.loadingNodes && schoolCode.isNotBlank(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f),
-                                    ) { Text("拉取云缴费校区") }
+                                    ) { Text("拉取校区", maxLines = 1, softWrap = false) }
                                 }
                                 if (state.loadingNodes) {
                                     Spacer(Modifier.height(10.dp))
@@ -1268,8 +1266,7 @@ fun ElectricityScreen(
                                     val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                                     TextButton(
                                         onClick = {
-                                            val cm = context.getSystemService(ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(ClipData.newPlainText("wanxiao_diag", state.diagnosticsSummary))
+                                            context.copyPlainText("wanxiao_diag", state.diagnosticsSummary)
                                             markDiagCopied()
                                             viewModel.notifyMessage("已复制")
                                         },
@@ -1425,12 +1422,12 @@ private fun ElectricityModeTile(
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
         tonalElevation = 0.dp,
-        modifier = modifier.height(58.dp),
+        modifier = modifier.heightIn(min = 58.dp),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1545,6 +1542,7 @@ private fun BoundMeterRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ElectricityHeroCard(
     snapshot: ElectricitySnapshot,
@@ -1615,7 +1613,11 @@ private fun ElectricityHeroCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = onEdit) { Text("配置/切换") }
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+                onClick = onEdit,
+                contentPadding = PaddingValues(start = 10.dp, top = 4.dp, end = 0.dp, bottom = 4.dp),
+            ) { Text("配置/切换", maxLines = 1, softWrap = false) }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -1651,56 +1653,50 @@ private fun ElectricityHeroCard(
             }
         }
 
-        if (latest != null && (latest.todayUseKwh != null || latest.lineStatusLabel.isNotBlank())) {
+        val hasAnyHeroPills = (latest != null && (latest.todayUseKwh != null || latest.lineStatusLabel.isNotBlank())) ||
+            low || estDays != null || dailyAvg != null
+        if (hasAnyHeroPills) {
             Spacer(Modifier.height(10.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                latest.todayUseKwh?.let { todayUse ->
+                latest?.todayUseKwh?.let { todayUse ->
                     StatusPill(
                         text = "今日已用 ${"%.2f".format(todayUse)} 度",
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                if (latest.lineStatusLabel.isNotBlank()) {
+                if (latest != null && latest.lineStatusLabel.isNotBlank()) {
                     StatusPill(
                         text = latest.lineStatusLabel,
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (low) {
-                StatusPill(
-                    text = "低于 ${snapshot.config.lowBalanceThreshold.toInt()} 度预警",
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                )
-            }
-            if (estDays != null) {
-                StatusPill(
-                    text = "预计可用约 $estDays 天",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            if (dailyAvg != null) {
-                StatusPill(
-                    text = "日均 ${"%.1f".format(dailyAvg)} 度",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (low) {
+                    StatusPill(
+                        text = "低于 ${snapshot.config.lowBalanceThreshold.toInt()} 度预警",
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    )
+                }
+                if (estDays != null) {
+                    StatusPill(
+                        text = "预计可用约 $estDays 天",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                if (dailyAvg != null) {
+                    StatusPill(
+                        text = "日均 ${"%.1f".format(dailyAvg)} 度",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 

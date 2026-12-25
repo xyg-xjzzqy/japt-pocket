@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import okhttp3.ConnectionSpec
 import okhttp3.Call
 import okhttp3.Callback
@@ -29,19 +28,14 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * 校园聊天专用 HTTPS 客户端。
+ * 聊天专用 HTTPS 客户端。
  *
  * 只信任固定公钥指纹对应的那一张自签叶子证书，不复用任何校园服务 Cookie，
- * 也不接受系统根证书下的其他主机证书，避免把共享密码发送给错误的对象。
+ * 也不接受系统根证书下的其他主机证书。
  */
 @Singleton
 class ChatClient @Inject constructor() {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        encodeDefaults = false
-        explicitNulls = false
-    }
+    private val json = chatJson
 
     // 仅保存运行时还原的 HttpUrl，不把地址复制到日志、提示或序列化对象里。
     private val baseUrl: HttpUrl = ChatEndpoint.resolve()
@@ -82,13 +76,68 @@ class ChatClient @Inject constructor() {
         .retryOnConnectionFailure(false)
         .build()
 
-    internal suspend fun login(deviceId: String, password: String, nickname: String?): ChatLoginResponse =
+    internal suspend fun applyAccess(
+        studentId: String,
+        deviceId: String,
+        casTicket: String,
+    ): ChatAccessResponse =
         withContext(Dispatchers.IO) {
-            val body = json.encodeToString(ChatLoginRequest(password = password, deviceId = deviceId, nickname = nickname))
+            val body = json.encodeToString(
+                ChatAccessRequest(studentId = studentId, deviceId = deviceId, casTicket = casTicket),
+            )
                 .toRequestBody(JSON_MEDIA)
             execute(
                 Request.Builder()
-                    .url(endpoint("api", "v1", "auth", "login"))
+                    .url(endpoint("api", "v1", "chat", "access", "apply"))
+                    .post(body)
+                    .build(),
+            )
+        }
+
+    internal suspend fun accessStatus(
+        studentId: String,
+        deviceId: String,
+        casTicket: String,
+    ): ChatAccessResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(
+                ChatAccessRequest(studentId = studentId, deviceId = deviceId, casTicket = casTicket),
+            )
+                .toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "access", "status"))
+                    .post(body)
+                    .build(),
+            )
+        }
+
+    internal suspend fun enterAccess(
+        studentId: String,
+        deviceId: String,
+        casTicket: String,
+    ): ChatLoginResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(
+                ChatAccessRequest(studentId = studentId, deviceId = deviceId, casTicket = casTicket),
+            )
+                .toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "access", "enter"))
+                    .post(body)
+                    .build(),
+            )
+        }
+
+    internal suspend fun deleteAccount(studentId: String, casTicket: String): ChatOkResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(
+                ChatDeleteAccountRequest(studentId = studentId, casTicket = casTicket),
+            ).toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "account", "delete"))
                     .post(body)
                     .build(),
             )
@@ -130,6 +179,89 @@ class ChatClient @Inject constructor() {
                     .header("Authorization", "Bearer $token")
                     .patch(body)
                     .build(),
+            )
+        }
+
+    internal suspend fun updateAvatar(token: String, avatar: String): ChatUserResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(ChatAvatarRequest(avatar = avatar)).toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "me"))
+                    .header("Authorization", "Bearer $token")
+                    .patch(body)
+                    .build(),
+            )
+        }
+
+    internal suspend fun recallMessage(token: String, messageId: Long): ChatSendResponse =
+        withContext(Dispatchers.IO) {
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "messages", messageId.toString(), "recall"))
+                    .header("Authorization", "Bearer $token")
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build(),
+            )
+        }
+
+    internal suspend fun listUsers(token: String, userIds: Set<String>): ChatUsersResponse =
+        withContext(Dispatchers.IO) {
+            val url = endpoint("api", "v1", "chat", "users").newBuilder()
+                .addQueryParameter("ids", userIds.joinToString(","))
+                .build()
+            execute(
+                Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build(),
+            )
+        }
+
+    suspend fun listServerExamClasses(query: String = ""): ServerExamClassesPayload =
+        withContext(Dispatchers.IO) {
+            val url = endpoint("api", "v1", "exams", "classes").newBuilder().apply {
+                val q = query.trim()
+                if (q.isNotEmpty()) addQueryParameter("q", q)
+            }.build()
+            val resp = execute<ServerExamClassesResponse>(
+                Request.Builder()
+                    .url(url)
+                    .get()
+                    .build(),
+            )
+            ServerExamClassesPayload(
+                batch = resp.batch,
+                classes = resp.classes,
+            )
+        }
+
+    suspend fun queryServerExams(
+        className: String,
+        studentId: String = "",
+    ): ServerExamQueryPayload =
+        withContext(Dispatchers.IO) {
+            val url = endpoint("api", "v1", "exams", "query").newBuilder()
+                .addQueryParameter("className", className.trim())
+                .apply {
+                    val sid = studentId.trim()
+                    if (sid.isNotEmpty()) addQueryParameter("studentId", sid)
+                }
+                .build()
+            val resp = execute<ServerExamQueryResponse>(
+                Request.Builder()
+                    .url(url)
+                    .get()
+                    .build(),
+            )
+            ServerExamQueryPayload(
+                batch = resp.batch,
+                requestedClassName = resp.requestedClassName,
+                matchedClassName = resp.matchedClassName,
+                matchedClassKey = resp.matchedClassKey,
+                matchedByStudentId = resp.matchedByStudentId,
+                exams = resp.exams,
             )
         }
 

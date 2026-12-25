@@ -78,8 +78,10 @@ data class HomeUiState(
     val courseEmptyCardPrefsLoaded: Boolean = false,
     /** “今日无课”空状态卡最近一次被滑掉的本地日期（ISO yyyy-MM-dd）；仅当天隐藏，次日自动恢复。 */
     val courseEmptyCardDismissedDate: String? = null,
-    /** 首页 Hero 下方四个快捷入口；始终为四个不重复的已知功能。 */
+    /** 首页 Hero 下方两排快捷入口；始终为八个不重复的已知功能，收起时只展示第一排。 */
     val quickActions: List<HomeQuickAction> = HomeQuickActions.default,
+    /** 是否展开第二排；默认收起，进入编辑模式时始终展开，退出后恢复该偏好。 */
+    val quickActionsExpanded: Boolean = false,
     /** 首页卡片区块的完整顺序与隐藏项，修改后立即生效并异步落盘。 */
     val homeLayout: HomeLayout = HomeLayout(),
     /** 是否由“主题与导航”进入首页布局编辑模式。 */
@@ -120,6 +122,7 @@ private data class HomeCourseUiData(
 private data class HomeLayoutUiData(
     val layout: HomeLayout,
     val editing: Boolean,
+    val quickActionsExpanded: Boolean,
 )
 
 private data class HomePresentationUiData(
@@ -148,6 +151,9 @@ class HomeViewModel @Inject constructor(
     /** 替换快捷入口后的即时值；写入失败时回落为本地已保存的配置。 */
     private val quickActionsOverride = MutableStateFlow<List<HomeQuickAction>?>(null)
     private val quickActionsSaveMutex = Mutex()
+    /** 展开状态切换后的即时值，避免等待 DataStore 落盘造成按钮回弹。 */
+    private val quickActionsExpandedOverride = MutableStateFlow<Boolean?>(null)
+    private val quickActionsExpandedSaveMutex = Mutex()
     /** 拖动/显隐后的即时布局；先覆盖旧偏好避免回弹，持久化失败时再回落。 */
     private val homeLayoutOverride = MutableStateFlow<HomeLayout?>(null)
     private val homeLayoutSaveMutex = Mutex()
@@ -239,10 +245,12 @@ class HomeViewModel @Inject constructor(
         uiPrefsStore.flow,
         homeLayoutOverride,
         homeLayoutEditCoordinator.editing,
-    ) { prefs, layoutOverride, editing ->
+        quickActionsExpandedOverride,
+    ) { prefs, layoutOverride, editing, expandedOverride ->
         HomeLayoutUiData(
             layout = layoutOverride ?: HomeLayout.decode(prefs.homeLayoutOrder, prefs.homeLayoutHidden),
             editing = editing,
+            quickActionsExpanded = expandedOverride ?: prefs.homeQuickActionsExpanded,
         )
     }
 
@@ -280,6 +288,7 @@ class HomeViewModel @Inject constructor(
             courseEmptyCardPrefsLoaded = true,
             courseEmptyCardDismissedDate = courseUi.dismissedDate,
             quickActions = courseUi.quickActions,
+            quickActionsExpanded = layoutUi.quickActionsExpanded,
             homeLayout = layoutUi.layout,
             editingHomeLayout = layoutUi.editing,
             electricity = extra.electricity,
@@ -386,8 +395,10 @@ class HomeViewModel @Inject constructor(
 
     /** 将首页第 [index] 个快捷入口替换为 [action]；已存在于其他位置时两者互换。 */
     fun replaceQuickAction(index: Int, action: HomeQuickAction) {
-        val updated = HomeQuickActions.replace(state.value.quickActions, index, action)
-        if (updated == state.value.quickActions) return
+        // 连续编辑时优先基于尚未合流到 UI state 的即时值，避免第二次替换覆盖第一次。
+        val current = quickActionsOverride.value ?: state.value.quickActions
+        val updated = HomeQuickActions.replace(current, index, action)
+        if (updated == current) return
         quickActionsOverride.value = updated
         viewModelScope.launch {
             quickActionsSaveMutex.withLock {
@@ -400,6 +411,28 @@ class HomeViewModel @Inject constructor(
                 } catch (_: Throwable) {
                     // 本次写入失败时恢复为持久化值，避免界面展示未真正保存的布局。
                     if (quickActionsOverride.value == latest) quickActionsOverride.value = null
+                }
+            }
+        }
+    }
+
+    /** 展开或收起首页快捷入口第二排；只改变展示状态，不影响已保存的八个入口。 */
+    fun setQuickActionsExpanded(expanded: Boolean) {
+        val current = quickActionsExpandedOverride.value ?: state.value.quickActionsExpanded
+        if (current == expanded) return
+        quickActionsExpandedOverride.value = expanded
+        viewModelScope.launch {
+            quickActionsExpandedSaveMutex.withLock {
+                val latest = quickActionsExpandedOverride.value ?: return@withLock
+                try {
+                    uiPrefsStore.setHomeQuickActionsExpanded(latest)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 写入失败时回落到已保存状态，不在界面保留无法持久化的假状态。
+                    if (quickActionsExpandedOverride.value == latest) {
+                        quickActionsExpandedOverride.value = null
+                    }
                 }
             }
         }

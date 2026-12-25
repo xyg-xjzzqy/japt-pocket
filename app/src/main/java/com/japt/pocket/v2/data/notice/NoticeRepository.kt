@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.notice
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.WebHttp
@@ -329,7 +331,7 @@ class NoticeRepository @Inject constructor(
         private const val MAX_NOTICE_IMAGE_REDIRECTS = 3
         private const val NOTICE_IMAGE_ROOT_DOMAIN = "japt.com.cn"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-        private val searchJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val searchJson = AppJson.Lenient
 
         /**
          * 公告正文图片只来自学校官网同域。允许 http/https（官网老文章会写死 http 图片地址），

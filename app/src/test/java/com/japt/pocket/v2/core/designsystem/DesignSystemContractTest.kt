@@ -2,6 +2,7 @@ package com.japt.pocket.v2.core.designsystem
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -57,6 +58,21 @@ class DesignSystemContractTest {
             }
         }
         assertTrue("请统一使用 HyperSecondaryButton / HyperTextField、集合色与投影：$offenders", offenders.isEmpty())
+    }
+
+    @Test
+    fun inlineActionKeepsCompactHeightForConditionalRows() {
+        val source = File(findSourceRoot(), "core/designsystem/Controls.kt").readText()
+        val body = source.substringAfter("fun HyperInlineAction(").substringBefore("/**")
+
+        assertTrue("行内操作必须使用普通 clickable 保持胶囊高度", body.contains(".clickable("))
+        assertFalse("行内操作不能继承 Material Button 的 48dp 最小高度", body.contains("ButtonDefaults.MinHeight"))
+        assertFalse("行内操作不能使用 defaultMinSize 撑高父 Row", body.contains("defaultMinSize("))
+        assertFalse("行内操作不能改用带最小高度的 Surface(onClick)", Regex("""Surface\s*\(\s*onClick""").containsMatchIn(body))
+        assertTrue(
+            "默认内边距应与状态胶囊一致",
+            body.contains("PaddingValues(horizontal = 10.dp, vertical = 4.dp)"),
+        )
     }
 
     private fun findSourceRoot(): File {

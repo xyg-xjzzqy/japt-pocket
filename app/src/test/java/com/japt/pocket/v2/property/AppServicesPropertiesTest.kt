@@ -22,6 +22,7 @@ import com.japt.pocket.v2.data.widget.ParcelWidgetSnapshot
 import com.japt.pocket.v2.data.widget.ScheduleSnapshotBuilder
 import com.japt.pocket.v2.domain.chat.ChatException
 import com.japt.pocket.v2.domain.chat.ChatGateway
+import com.japt.pocket.v2.domain.chat.ChatAccessState
 import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatMessagesPage
 import com.japt.pocket.v2.domain.chat.ChatSession
@@ -154,8 +155,16 @@ private class ScriptedChatGateway(
 ) : ChatGateway {
     override fun currentSession(): ChatSession? = current
 
-    override suspend fun enable(password: String, nickname: String?): ChatUser =
+    override suspend fun applyAccess(studentId: String): ChatAccessState =
         throw UnsupportedOperationException("not used")
+
+    override suspend fun accessStatus(studentId: String): ChatAccessState =
+        throw UnsupportedOperationException("not used")
+
+    override suspend fun enterAccess(studentId: String): ChatUser =
+        throw UnsupportedOperationException("not used")
+
+    override suspend fun deleteAccount(studentId: String) = Unit
 
     override suspend fun disable() = Unit
 
@@ -172,6 +181,15 @@ private class ScriptedChatGateway(
     ): ChatMessage = sendHandler(text, clientId, expectedToken)
 
     override suspend fun updateNickname(nickname: String, expectedToken: String?): ChatUser =
+        throw UnsupportedOperationException("not used")
+
+    override suspend fun updateAvatar(avatar: String, expectedToken: String?): ChatUser =
+        throw UnsupportedOperationException("not used")
+
+    override suspend fun recallMessage(messageId: Long, expectedToken: String?): ChatMessage =
+        throw UnsupportedOperationException("not used")
+
+    override suspend fun listUsers(userIds: Set<String>, expectedToken: String?): List<ChatUser> =
         throw UnsupportedOperationException("not used")
 }
 

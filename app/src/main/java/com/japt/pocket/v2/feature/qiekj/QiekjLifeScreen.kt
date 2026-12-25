@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.qiekj
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -26,13 +28,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -921,7 +923,7 @@ fun QiekjLifeScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -1035,18 +1037,19 @@ fun QiekjLifeScreen(
                                     text = "${if (paymentChecking) state.pendingPayMessage ?: unpaid.message else unpaid.message} · $orderText",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (unpaid.orderNo.isNotBlank()) {
+                                if (unpaid.orderNo.isNotBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         Button(
                                             onClick = viewModel::settleUnpaidOrderNow,
                                             enabled = !state.busy && !paymentChecking,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("余额/小票结清", maxLines = 1)
+                                            Text("余额结清", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                         HyperSecondaryButton(
                                             onClick = {
@@ -1055,9 +1058,10 @@ fun QiekjLifeScreen(
                                                 viewModel.notifyMessage(res.message)
                                             },
                                             enabled = !state.busy && !paymentChecking,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("支付宝直付", maxLines = 1)
+                                            Text("支付宝直付", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -1101,9 +1105,10 @@ fun QiekjLifeScreen(
                                         HyperSecondaryButton(
                                             onClick = { viewModel.retryPendingPayment(orderNo) },
                                             enabled = !state.busy,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("重试余额支付", maxLines = 1)
+                                            Text("重试支付", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                         Button(
                                             onClick = {
@@ -1112,9 +1117,10 @@ fun QiekjLifeScreen(
                                                 viewModel.notifyMessage(res.message)
                                             },
                                             enabled = !state.busy,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("支付宝直付", maxLines = 1)
+                                            Text("支付宝直付", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     QiekjPaymentStatus.CONFIRMED -> Button(
@@ -1568,12 +1574,15 @@ private fun QiekjAccountCard(
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             } else {
-                FilledTonalButton(
+                HyperInlineAction(
                     onClick = onSignIn,
                     enabled = !busy,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    textStyle = MaterialTheme.typography.labelMedium,
                 ) {
-                    Text("每日签到", style = MaterialTheme.typography.labelMedium)
+                    Text("每日签到")
                 }
             }
         }
@@ -1687,33 +1696,41 @@ private fun QiekjDeviceCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = device.goodsName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                Text(
+                    text = device.goodsName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     StatusPill(
                         text = device.category.labelZh,
                         containerColor = tint.copy(alpha = 0.12f),
                         contentColor = tint,
                     )
-                }
-                if (device.locationLabel.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = device.locationLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (device.locationLabel.isNotBlank()) {
+                        Text(
+                            text = device.locationLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                 }
             }
-            IconButton(onClick = onRemove, enabled = !busy && !isRunning) {
+            Spacer(Modifier.width(6.dp))
+            IconButton(
+                onClick = onRemove,
+                enabled = !busy && !isRunning,
+                modifier = Modifier.size(36.dp),
+            ) {
                 MorphIcon(
                     AppIcons.Delete,
                     contentDescription = "移除设备",
@@ -1725,7 +1742,7 @@ private fun QiekjDeviceCard(
             Button(
                 onClick = onControl,
                 enabled = !busy && !isRunning && !blockedByActiveRun,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
                     text = when {
@@ -1735,6 +1752,8 @@ private fun QiekjDeviceCard(
                         else -> "启停"
                     },
                     style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

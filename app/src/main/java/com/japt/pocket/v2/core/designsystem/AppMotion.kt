@@ -2,7 +2,9 @@ package com.japt.pocket.v2.core.designsystem
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import kotlin.math.PI
 import kotlin.math.sin
@@ -31,6 +33,12 @@ object AppMotion {
     /** 大面积面板、全屏滤镜与需要完整叙事的重点转场。 */
     const val LARGE_PANEL_MS: Int = 750
 
+    /** 页面转场与常规内容过渡时长：克制利落，不拖沓。 */
+    const val NAV_MS: Int = 240
+
+    /** 面板展开/折叠、状态切换与颜色过渡时长。 */
+    const val PANEL_MS: Int = 220
+
     /** 一组元素相邻两拍的间隔；处于用户给定的 30–60ms 生物节拍范围内。 */
     const val STAGGER_STEP_MS: Int = 45
 
@@ -54,6 +62,9 @@ object AppMotion {
 
     /** 附属信息：更缓的起步、更稳的收势，比主运动晚半拍却不抢戏。 */
     val FollowEase: Easing = CubicBezierEasing(0.18f, 0f, 0.22f, 1f)
+
+    /** Material 3 强调减速曲线：零反向回拉，起手即动、收势干脆，适合页面转场与面板展开。 */
+    val SmoothEase: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
     /** 单峰克制回弹：快速接近目标，越过最多约 7%，再平滑收回到精确目标。 */
     val RestrainedReboundEase: Easing = Easing { progress -> restrainedRebound(progress) }
@@ -115,6 +126,30 @@ object AppMotion {
         easing = ResponsiveEase,
     )
 
+    /** 页面转场位移：零延迟、零反向蓄力，跟手干脆。 */
+    fun <T> navSlideSpec(durationMillis: Int = NAV_MS): TweenSpec<T> = tween(
+        durationMillis = durationMillis.coerceAtLeast(0),
+        easing = SmoothEase,
+    )
+
+    /** 页面入场淡入：立即开始淡入，避免转场前段出现短暂空白闪烁。 */
+    fun <T> navFadeInSpec(): TweenSpec<T> = tween(
+        durationMillis = 170,
+        easing = SmoothEase,
+    )
+
+    /** 页面退场淡出：干脆收尾，不与新页面叠加拖影。 */
+    fun <T> navFadeOutSpec(): TweenSpec<T> = tween(
+        durationMillis = 130,
+        easing = SmoothEase,
+    )
+
+    /** 卡片/区块展开收起、页签切换、控件聚焦态过渡。 */
+    fun <T> panelSpec(durationMillis: Int = PANEL_MS): TweenSpec<T> = tween(
+        durationMillis = durationMillis.coerceAtLeast(0),
+        easing = SmoothEase,
+    )
+
     /** 松手落位/点击切换：只允许一次克制的过冲，然后静止。 */
     fun <T> settleSpec(
         durationMillis: Int = LIGHT_MS,
@@ -123,6 +158,50 @@ object AppMotion {
         durationMillis = durationMillis.coerceAtLeast(0),
         delayMillis = delayMillis.coerceAtLeast(0),
         easing = RestrainedReboundEase,
+    )
+
+    // ── 5 档物理弹簧体系（参考 Mochi Compose / Material 3 Expressive 物理节奏） ──
+
+    /** 快捷空间弹簧：按压弹回、开关、小标签切换，干脆利落带微弹。 */
+    fun <T> fastSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.80f,
+        stiffness = 920f,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /** 常规空间弹簧：卡片展开、胶囊指示片跟手落位、面板位移。 */
+    fun <T> defaultSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 520f,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /** 舒缓空间弹簧：大面板与舒缓位移。 */
+    fun <T> slowSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.92f,
+        stiffness = 340f,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /** 二级页推拉空间弹簧：高阻尼干脆推入，约 260ms 落位，无拖尾回弹。 */
+    fun <T> pushSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.95f,
+        stiffness = 460f,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /** 快捷效果弹簧（无过冲）：透明度、按压柔光显隐、高亮色。 */
+    fun <T> fastEffects(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 1.0f,
+        stiffness = 1400f,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /** 常规效果弹簧（无过冲）：柔和淡入淡出、底色与玻璃质感切换。 */
+    fun <T> defaultEffects(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 1.0f,
+        stiffness = 680f,
+        visibilityThreshold = visibilityThreshold,
     )
 
     /**

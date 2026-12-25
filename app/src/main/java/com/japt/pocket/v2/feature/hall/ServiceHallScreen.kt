@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.hall
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,12 +29,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -56,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -359,7 +364,7 @@ fun ServiceHallScreen(
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
     ) { padding ->
         if (!state.casConnected || state.requiresLogin) {
             Column(
@@ -564,30 +569,43 @@ private fun HolidayLeaveSectionCard(
     onConfirmBack: (HolidayBatch) -> Unit,
 ) {
     BentoCard(modifier = Modifier.fillMaxWidth()) {
-        ExpressiveSectionHeader(
-            title = "节假日离校登记",
-            trailing = {
-                if (updatedAtMillis > 0L) {
-                    FreshnessBadge(updatedAtMillis = updatedAtMillis)
-                }
-            },
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "寒暑假及节假日去向填报与返校确认",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(10.dp))
         if (batches.isEmpty()) {
-            Button(
-                onClick = { onApplyHoliday(holidayProcessId, "节假日离校登记") },
-                shape = CorporateButtonShape,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("发起离校登记")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "节假日离校登记",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "寒暑假及节假日去向填报与返校确认",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(
+                    onClick = { onApplyHoliday(holidayProcessId, "节假日离校登记") },
+                    shape = CorporateButtonShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("发起登记", maxLines = 1, softWrap = false)
+                }
             }
         } else {
+            ExpressiveSectionHeader(
+                title = "节假日离校登记",
+                trailing = {
+                    if (updatedAtMillis > 0L) {
+                        FreshnessBadge(updatedAtMillis = updatedAtMillis)
+                    }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 batches.take(4).forEach { batch ->
                     val (bg, fg) = when (batch.status) {
@@ -598,66 +616,89 @@ private fun HolidayLeaveSectionCard(
                         "审核不通过" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
                         else -> MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    BentoCard(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        containerColor = MaterialTheme.colorScheme.background,
+                        shape = RoundedCornerShape(AppRadii.Nested),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = batch.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (batch.registerRange.isNotBlank()) {
-                                    Spacer(Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "登记时间：${batch.registerRange}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = batch.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                            }
-                            if (batch.status.isNotBlank()) {
-                                Spacer(Modifier.width(8.dp))
-                                StatusPill(text = batch.status, containerColor = bg, contentColor = fg, showDot = true)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (batch.canApply) {
-                                Button(
-                                    onClick = { onApplyHoliday(holidayProcessId, batch.title) },
-                                    shape = CorporateButtonShape,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    Text(if (batch.status == "审核不通过") "重新填报" else "立即登记", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                            if (batch.canConfirmBack) {
-                                Button(
-                                    enabled = confirmingBatchId != batch.pkid,
-                                    onClick = { onConfirmBack(batch) },
-                                    shape = CorporateButtonShape,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    if (confirmingBatchId == batch.pkid) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(6.dp))
+                                    if (batch.registerRange.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "登记时间：${batch.registerRange}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                    Text("确认返校", style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (batch.status.isNotBlank()) {
+                                    StatusPill(text = batch.status, containerColor = bg, contentColor = fg, showDot = true)
                                 }
                             }
-                            if (!batch.canApply && !batch.canConfirmBack) {
-                                HyperSecondaryButton(
-                                    onClick = { onApplyHoliday(holidayProcessId, batch.title) },
-                                    shape = CorporateButtonShape,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text("查看登记表单", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (batch.canApply) {
+                                    HyperInlineAction(
+                                        onClick = { onApplyHoliday(holidayProcessId, batch.title) },
+                                        shape = CorporateButtonShape,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        Text(
+                                            if (batch.status == "审核不通过") "重新填报" else "立即登记",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (batch.canConfirmBack) {
+                                    HyperInlineAction(
+                                        enabled = confirmingBatchId != batch.pkid,
+                                        onClick = { onConfirmBack(batch) },
+                                        shape = CorporateButtonShape,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        if (confirmingBatchId == batch.pkid) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text("确认返校", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                if (!batch.canApply && !batch.canConfirmBack) {
+                                    HyperInlineAction(
+                                        onClick = { onApplyHoliday(holidayProcessId, batch.title) },
+                                        shape = CorporateButtonShape,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                    ) {
+                                        Text("查看表单", maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }

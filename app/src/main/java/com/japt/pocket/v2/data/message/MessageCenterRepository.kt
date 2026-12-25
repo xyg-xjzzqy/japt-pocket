@@ -151,26 +151,37 @@ class MessageCenterRepository @Inject constructor(
     }
 
     private suspend fun fetchUnifiedTodos(): List<UnifiedTodoItem> {
-        val body = TODO_PAGE_BODY
-        val env = portalClient.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", body)
-        if (env.statusCode == PortalClient.RELOGIN_CODE) {
-            throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+        var last: PortalClient.Envelope? = null
+        var sawBusinessFailure = false
+        for (body in TODO_QUERY_BODIES) {
+            val env = portalClient.postQuery("api/uppcard/unifiedtodo/queryItemDataPage", body)
+            if (env.statusCode == PortalClient.RELOGIN_CODE) {
+                throw AppError.ReLoginRequired("统一身份认证已失效，请重新连接校园账号")
+            }
+            if (!env.success || env.data == null) {
+                last = env
+                continue
+            }
+            // 有些网关把业务失败包装成 meta.success=true + data.success=false；
+            // 这种响应不是“零条待办”，必须保留失败语义，避免把旧待办清空。
+            if (MessageCenterParser.isExplicitBusinessFailure(env.data)) {
+                last = env
+                sawBusinessFailure = true
+                continue
+            }
+            return MessageCenterParser.parseTodos(env.data)
         }
-        if (!env.success || env.data == null) {
-            throw AppError.Server(
-                env.httpCode,
-                MessageCenterErrorPolicy.serviceUnavailableMessage(
-                    "服务暂时不可用，请稍后重试",
-                    env,
-                ),
-            )
+        if (sawBusinessFailure) {
+            throw AppError.Server(last?.httpCode ?: 200, "统一待办服务暂时不可用，请稍后重试")
         }
-        // 有些网关把业务失败包装成 meta.success=true + data.success=false；
-        // 这种响应不是“零条待办”，必须保留失败语义，避免把旧待办清空。
-        if (MessageCenterParser.isExplicitBusinessFailure(env.data)) {
-            throw AppError.Server(env.httpCode, "统一待办服务暂时不可用，请稍后重试")
-        }
-        return MessageCenterParser.parseTodos(env.data)
+        val env = last
+        throw AppError.Server(
+            env?.httpCode ?: 200,
+            MessageCenterErrorPolicy.serviceUnavailableMessage(
+                "服务暂时不可用，请稍后重试",
+                env,
+            ),
+        )
     }
 
     private suspend fun fetchAffairCounts(): AffairCounts {
@@ -276,6 +287,18 @@ class MessageCenterRepository @Inject constructor(
          */
         internal const val DEFAULT_TODO_CONDITION =
             "{'type':'mytodo','status':'todo','origin':'swzx'}"
+
+        internal val TODO_CONDITION_PAGE_BODY: String = buildJsonObject {
+            put("pageNum", 1)
+            put("pageSize", 30)
+            put("status", "0")
+            put("condition", DEFAULT_TODO_CONDITION)
+        }.toString()
+
+        internal val TODO_QUERY_BODIES: List<String> = listOf(
+            TODO_PAGE_BODY,
+            TODO_CONDITION_PAGE_BODY,
+        )
     }
 }
 

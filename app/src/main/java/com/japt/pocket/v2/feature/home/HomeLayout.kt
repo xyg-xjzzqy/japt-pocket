@@ -15,7 +15,7 @@ enum class HomeSection(
     val icon: MorphGlyph,
 ) {
     HERO_STATUS("hero_status", "Hero 小组件", "校园状态与下一节课的堆叠卡片", AppIcons.AutoAwesome),
-    QUICK_ROW("quick_row", "快捷入口", "四个常用功能的快捷方式", AppIcons.GridOutlined),
+    QUICK_ROW("quick_row", "快捷入口", "可展开为两排的自定义快捷方式", AppIcons.GridOutlined),
     CLASS_FOCUS("class_focus", "课程焦点卡", "正在上课、空课表等状态提示", AppIcons.Schedule),
     COUNTDOWN_STRIP("countdown_strip", "倒计时提醒", "临近考试与截止日期的提醒条", AppIcons.Timer),
     METRICS_STRIP("metrics_strip", "校园概览", "余额、借阅与今日课程统计", AppIcons.TrendingUp),

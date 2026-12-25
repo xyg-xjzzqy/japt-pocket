@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.academic
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.snap
@@ -250,6 +252,7 @@ fun AcademicScreen(
     val reduceMotion = rememberReduceMotion()
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("校历与学业") },
@@ -779,19 +782,20 @@ private fun CalendarHeroCard(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row {
                 Text(
                     text = "第 $curWeek 周",
                     style = MaterialTheme.typography.displaySmall.tabular(),
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.alignByBaseline(),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "/ 共 ${calendar.totalWeeks} 周",
                     style = MaterialTheme.typography.titleMedium.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    modifier = Modifier.alignByBaseline(),
                 )
             }
             Spacer(Modifier.height(10.dp))

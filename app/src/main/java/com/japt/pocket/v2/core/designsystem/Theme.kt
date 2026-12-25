@@ -13,6 +13,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
@@ -67,6 +68,19 @@ object MiuixColors {
     val TextPrimaryDark = Color(0xFFF2F2F5)
     val TextMutedDark = Color(0xFF8E8E93)
     val DividerDark = Color(0xFF2C2C2F)
+
+    // 液态玻璃主题画布与玻璃容器基色（保留真实明暗亮度，兼容所有对比度与亮度判定）
+    val GlassCanvasLight = Color(0xFFEEF3FA)
+    val GlassCardLight = Color(0xFFFFFFFF)
+    val GlassInputLight = Color(0xFFE5EDF8)
+    val GlassSurfaceHighLight = Color(0xFFDCE7F6)
+    val GlassDividerLight = Color(0xFFD3DFEE)
+
+    val GlassCanvasDark = Color(0xFF070B14)
+    val GlassCardDark = Color(0xFF161F32)
+    val GlassInputDark = Color(0xFF1D2840)
+    val GlassSurfaceHighDark = Color(0xFF263450)
+    val GlassDividerDark = Color(0xFF25324B)
 }
 
 /**
@@ -302,12 +316,37 @@ private val MiuixDarkColorScheme = darkColorScheme(
     onErrorContainer = MiuixColors.ErrorFgDark,
 )
 
+private val LiquidGlassLightColorScheme = MiuixLightColorScheme.copy(
+    background = MiuixColors.GlassCanvasLight,
+    surface = MiuixColors.GlassCanvasLight,
+    surfaceVariant = MiuixColors.GlassInputLight,
+    surfaceContainerLowest = MiuixColors.GlassCardLight,
+    surfaceContainerLow = MiuixColors.GlassCardLight,
+    surfaceContainer = MiuixColors.GlassInputLight,
+    surfaceContainerHigh = MiuixColors.GlassSurfaceHighLight,
+    surfaceContainerHighest = MiuixColors.GlassInputLight,
+    outlineVariant = MiuixColors.GlassDividerLight,
+)
+
+private val LiquidGlassDarkColorScheme = MiuixDarkColorScheme.copy(
+    background = MiuixColors.GlassCanvasDark,
+    surface = MiuixColors.GlassCanvasDark,
+    surfaceVariant = MiuixColors.GlassCardDark,
+    surfaceContainerLowest = MiuixColors.GlassCardDark,
+    surfaceContainerLow = MiuixColors.GlassCardDark,
+    surfaceContainer = MiuixColors.GlassInputDark,
+    surfaceContainerHigh = MiuixColors.GlassSurfaceHighDark,
+    surfaceContainerHighest = MiuixColors.GlassInputDark,
+    outlineVariant = MiuixColors.GlassDividerDark,
+)
+
 @Composable
 fun JaptPocketTheme(
     darkMode: DarkMode = DarkMode.LIGHT,
     preset: ThemePreset = ThemePreset.BLUE,
     variant: SchemeVariant = SchemeVariant.TONAL_SPOT,
     accentEnabled: Boolean = false,
+    visualStyle: VisualStyle = VisualStyle.MIUIX,
     content: @Composable () -> Unit,
 ) {
     val dark = when (darkMode) {
@@ -320,13 +359,20 @@ fun JaptPocketTheme(
         dark = dark,
         variant = variant,
         accentEnabled = accentEnabled,
+        visualStyle = visualStyle,
     )
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = JaptTypography,
-        shapes = JaptShapes,
-        content = content,
-    )
+    val reduceMotion = observeReduceMotionSystemSetting()
+    CompositionLocalProvider(
+        LocalReduceMotion provides reduceMotion,
+        LocalVisualStyle provides visualStyle,
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = JaptTypography,
+            shapes = JaptShapes,
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -335,9 +381,13 @@ fun rememberAppColorScheme(
     dark: Boolean,
     variant: SchemeVariant = SchemeVariant.TONAL_SPOT,
     accentEnabled: Boolean = false,
+    visualStyle: VisualStyle = VisualStyle.MIUIX,
 ): ColorScheme {
-    val base = remember(dark) {
-        if (dark) MiuixDarkColorScheme else MiuixLightColorScheme
+    val base = remember(dark, visualStyle) {
+        when (visualStyle) {
+            VisualStyle.MIUIX -> if (dark) MiuixDarkColorScheme else MiuixLightColorScheme
+            VisualStyle.LIQUID_GLASS -> if (dark) LiquidGlassDarkColorScheme else LiquidGlassLightColorScheme
+        }
     }
     if (!accentEnabled) return base
 

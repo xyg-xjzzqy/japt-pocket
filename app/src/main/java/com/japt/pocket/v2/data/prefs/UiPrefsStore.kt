@@ -15,6 +15,7 @@ import com.japt.pocket.v2.core.designsystem.DarkMode
 import com.japt.pocket.v2.core.designsystem.LabeledEnum
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.core.designsystem.ThemePreset
+import com.japt.pocket.v2.core.designsystem.VisualStyle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -70,6 +71,11 @@ internal fun navBarStyleOrDefault(raw: String?): NavBarStyle = when (raw) {
     else -> NavBarStyle.CLASSIC
 }
 
+internal fun visualStyleOrDefault(raw: String?): VisualStyle = when (raw) {
+    VisualStyle.LIQUID_GLASS.name -> VisualStyle.LIQUID_GLASS
+    else -> VisualStyle.MIUIX
+}
+
 data class UiPrefs(
     val themePreset: ThemePreset = ThemePreset.BLUE,
     val schemeVariant: SchemeVariant = SchemeVariant.TONAL_SPOT,
@@ -94,13 +100,16 @@ data class UiPrefs(
     val firstDayOfWeek: Int = 1,
     /** ISO 日期（yyyy-MM-dd）：首页“今日无课”空状态卡被滑掉后，当天不再显示。 */
     val homeCourseEmptyDismissedDate: String? = null,
-    /** 首页 Hero 下方四个快捷入口的稳定 key，逗号分隔；null 表示使用默认布局。 */
+    /** 首页 Hero 下方两排快捷入口（最多八个）的稳定 key，逗号分隔；null 表示使用默认布局。 */
     val homeQuickActionIds: String? = null,
+    /** 首页快捷入口是否展开第二排；默认收起，用户右滑展开或左滑收起后记住选择。 */
+    val homeQuickActionsExpanded: Boolean = false,
     /** 首页卡片区块的排列顺序（稳定 key，逗号分隔）；null 表示默认顺序。 */
     val homeLayoutOrder: String? = null,
     /** 首页被用户隐藏的卡片区块（稳定 key，逗号分隔）；null 表示全部显示。 */
     val homeLayoutHidden: String? = null,
     val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
+    val visualStyle: VisualStyle = VisualStyle.MIUIX,
     /** 默认关闭，避免旧版本保存的 themePreset / schemeVariant 在升级后突然改变原有固定配色。 */
     val accentEnabled: Boolean = false,
     /** 校园聊天默认关闭；只有在设置中用聊天密码开启后才在工具页显示入口。 */
@@ -176,9 +185,11 @@ class UiPrefsStore @Inject constructor(
             firstDayOfWeek = p[KEY_FIRST_DAY] ?: 1,
             homeCourseEmptyDismissedDate = p[KEY_HOME_COURSE_EMPTY_DISMISSED_DATE],
             homeQuickActionIds = p[KEY_HOME_QUICK_ACTION_IDS],
+            homeQuickActionsExpanded = p[KEY_HOME_QUICK_ACTIONS_EXPANDED] ?: false,
             homeLayoutOrder = p[KEY_HOME_LAYOUT_ORDER],
             homeLayoutHidden = p[KEY_HOME_LAYOUT_HIDDEN],
             navBarStyle = navBarStyleOrDefault(p[KEY_NAV_BAR_STYLE]),
+            visualStyle = visualStyleOrDefault(p[KEY_VISUAL_STYLE]),
             accentEnabled = p[KEY_ACCENT_ENABLED] ?: false,
             chatEnabled = p[KEY_CHAT_ENABLED] ?: false,
         )
@@ -189,6 +200,15 @@ class UiPrefsStore @Inject constructor(
     suspend fun setDarkMode(v: DarkMode) = store.edit { it[KEY_DARK_MODE] = v.name }
     suspend fun setStartTab(v: StartTabPref) = store.edit { it[KEY_START_TAB] = v.name }
     suspend fun setNavBarStyle(v: NavBarStyle) = store.edit { it[KEY_NAV_BAR_STYLE] = v.name }
+    suspend fun setVisualStyle(
+        v: VisualStyle,
+        autoSwitchFloatingNav: Boolean = v == VisualStyle.LIQUID_GLASS,
+    ) = store.edit { prefs ->
+        prefs[KEY_VISUAL_STYLE] = v.name
+        if (autoSwitchFloatingNav) {
+            prefs[KEY_NAV_BAR_STYLE] = NavBarStyle.FLOATING.name
+        }
+    }
     suspend fun setAccentEnabled(v: Boolean) = store.edit { it[KEY_ACCENT_ENABLED] = v }
     suspend fun setChatEnabled(v: Boolean) = store.edit { it[KEY_CHAT_ENABLED] = v }
     suspend fun setShowWeekend(v: Boolean) = store.edit { it[KEY_SHOW_WEEKEND] = v }
@@ -208,6 +228,9 @@ class UiPrefsStore @Inject constructor(
     }
     suspend fun setHomeQuickActionIds(ids: String) = store.edit {
         it[KEY_HOME_QUICK_ACTION_IDS] = ids
+    }
+    suspend fun setHomeQuickActionsExpanded(expanded: Boolean) = store.edit {
+        it[KEY_HOME_QUICK_ACTIONS_EXPANDED] = expanded
     }
     suspend fun setHomeLayoutConfig(order: String, hidden: String) = store.edit {
         it[KEY_HOME_LAYOUT_ORDER] = order
@@ -240,6 +263,7 @@ class UiPrefsStore @Inject constructor(
         val KEY_DARK_MODE = stringPreferencesKey("dark_mode")
         val KEY_START_TAB = stringPreferencesKey("start_tab")
         val KEY_NAV_BAR_STYLE = stringPreferencesKey("nav_bar_style")
+        val KEY_VISUAL_STYLE = stringPreferencesKey("visual_style")
         val KEY_ACCENT_ENABLED = booleanPreferencesKey("accent_enabled")
         val KEY_CHAT_ENABLED = booleanPreferencesKey("chat_enabled")
         val KEY_SHOW_WEEKEND = booleanPreferencesKey("show_weekend")
@@ -261,6 +285,7 @@ class UiPrefsStore @Inject constructor(
         val KEY_FIRST_DAY = intPreferencesKey("first_day_of_week")
         val KEY_HOME_COURSE_EMPTY_DISMISSED_DATE = stringPreferencesKey("home_course_empty_dismissed_date")
         val KEY_HOME_QUICK_ACTION_IDS = stringPreferencesKey("home_quick_action_ids")
+        val KEY_HOME_QUICK_ACTIONS_EXPANDED = booleanPreferencesKey("home_quick_actions_expanded_v2")
         val KEY_HOME_LAYOUT_ORDER = stringPreferencesKey("home_layout_order")
         val KEY_HOME_LAYOUT_HIDDEN = stringPreferencesKey("home_layout_hidden")
     }

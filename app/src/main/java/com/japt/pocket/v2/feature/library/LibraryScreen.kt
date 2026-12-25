@@ -1,8 +1,9 @@
 package com.japt.pocket.v2.feature.library
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.content.ClipData
-import android.content.ClipboardManager
+import com.japt.pocket.v2.core.designsystem.copyPlainText
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.snap
@@ -13,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,14 +89,13 @@ import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
-import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.core.security.AccountEpochGuard
 import com.japt.pocket.v2.data.library.DueUrgency
 import com.japt.pocket.v2.data.library.LibCategory
-import com.japt.pocket.v2.data.library.LibClient
 import com.japt.pocket.v2.data.library.LibLoan
 import com.japt.pocket.v2.data.library.LibSearchHit
 import com.japt.pocket.v2.data.library.LibSearchSpec
+import com.japt.pocket.v2.data.library.LibraryRepository
 import com.japt.pocket.v2.data.library.SearchField
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -111,13 +113,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
 import javax.inject.Inject
-
-@Serializable
-data class SavedBooksSnapshot(val books: List<LibSearchHit> = emptyList())
 
 data class LibraryUiState(
     val casConnected: Boolean = false,
@@ -172,9 +168,8 @@ private data class LibVolatile(
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
-    private val libClient: LibClient,
+    private val libraryRepository: LibraryRepository,
     private val authSession: AuthSessionController,
-    private val cacheStore: EncryptedCacheStore,
 ) : ViewModel() {
 
     private val volatile = MutableStateFlow(LibVolatile())
@@ -184,7 +179,6 @@ class LibraryViewModel @Inject constructor(
     private var initialDelayDone = false
     private val accountLock = Any()
     private val accountEpoch = AccountEpochGuard(DISCONNECTED_EPOCH, initiallyActive = true)
-    private val savedBooksMutex = Mutex()
     private var loansJob: Deferred<Boolean>? = null
     private var searchJob: Job? = null
     private var autoRefreshJob: Job? = null
@@ -226,15 +220,15 @@ class LibraryViewModel @Inject constructor(
     val state: StateFlow<LibraryUiState> = combine(
         authSession.connectedKinds,
         authSession.casAccountEpoch,
-        libClient.observeCachedLoans(),
-        cacheStore.observe(KEY_SAVED_BOOKS, SavedBooksSnapshot.serializer()),
+        libraryRepository.observeCachedLoans(),
+        libraryRepository.observeSavedBooks(),
         volatile,
     ) { kinds, ver, cached, saved, v ->
         val connected = AuthKind.CAS in kinds
-        val visibleCache = cached?.takeIf { connected && it.value.casVersion == ver && ver >= 0L }
+        val visibleCache = cached?.takeIf { connected && it.snapshot.casVersion == ver && ver >= 0L }
         LibraryUiState(
             casConnected = connected,
-            loans = visibleCache?.value?.loans.orEmpty(),
+            loans = visibleCache?.snapshot?.loans.orEmpty(),
             loansUpdatedAt = visibleCache?.updatedAtMillis ?: 0L,
             loansLoading = v.loansLoading,
             loansError = v.loansError,
@@ -252,7 +246,7 @@ class LibraryViewModel @Inject constructor(
             hotKeywords = v.hotKeywords,
             categories = v.categories,
             categoriesLoading = v.categoriesLoading,
-            savedBooks = saved?.value?.books.orEmpty(),
+            savedBooks = saved,
             message = v.message,
             diagnostic = v.diagnostic,
             diagnosing = v.diagnosing,
@@ -266,23 +260,12 @@ class LibraryViewModel @Inject constructor(
 
     fun toggleBookmark(hit: LibSearchHit) {
         viewModelScope.launch {
-            savedBooksMutex.withLock {
-                val cur = cacheStore.get(KEY_SAVED_BOOKS, SavedBooksSnapshot.serializer())?.value?.books.orEmpty()
-                val key = hit.bookRecno.ifBlank { "${hit.title}|${hit.callNo}" }
-                val exists = cur.any { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
-                val next = if (exists) {
-                    cur.filterNot { it.bookRecno.ifBlank { "${it.title}|${it.callNo}" } == key }
-                } else {
-                    listOf(hit) + cur
-                }
-                cacheStore.put(KEY_SAVED_BOOKS, owner = null, value = SavedBooksSnapshot(next), serializer = SavedBooksSnapshot.serializer())
-                notify(if (exists) "已从书单移除《${hit.title}》" else "已收藏《${hit.title}》到书单")
-            }
+            val added = libraryRepository.toggleBookmark(hit)
+            notify(if (added) "已收藏《${hit.title}》到书单" else "已从书单移除《${hit.title}》")
         }
     }
 
     private companion object {
-        const val KEY_SAVED_BOOKS = "lib_saved_books_v1"
         const val DISCONNECTED_EPOCH = -1L
     }
 
@@ -365,7 +348,7 @@ class LibraryViewModel @Inject constructor(
             if (!isCurrent(token)) return@async false
             volatile.update { it.copy(loansLoading = true, loansError = null, loansRequiresLogin = false) }
             try {
-                libClient.currentLoans()
+                libraryRepository.currentLoans()
                 if (!isCurrent(token)) return@async false
                 volatile.update {
                     it.copy(
@@ -434,7 +417,7 @@ class LibraryViewModel @Inject constructor(
         if (!begun) return
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val res = libClient.renew(loan)
+                val res = libraryRepository.renew(loan)
                 if (!isCurrent(token)) return@launch
                 synchronized(renewLock) {
                     if (isCurrent(token)) {
@@ -515,7 +498,7 @@ class LibraryViewModel @Inject constructor(
             if (!isCurrent(token)) return@launch
             volatile.update { it.copy(searchSpec = spec, searchLoading = true, searchError = null) }
             try {
-                val res = libClient.search(spec)
+                val res = libraryRepository.search(spec)
                 if (!isCurrent(token)) return@launch
                 volatile.update { cur ->
                     if (!isCurrent(token) || cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
@@ -569,7 +552,7 @@ class LibraryViewModel @Inject constructor(
             if (!isCurrent(token)) return@launch
             volatile.update { it.copy(discoverLoading = true, discoverError = null) }
             try {
-                val batch = libClient.randomDiscovery(count = 10, excludeCode = lastDiscoverCode)
+                val batch = libraryRepository.randomDiscovery(count = 10, excludeCode = lastDiscoverCode)
                 if (!isCurrent(token)) return@launch
                 lastDiscoverCode = batch.categoryCode
                 volatile.update {
@@ -596,7 +579,7 @@ class LibraryViewModel @Inject constructor(
             if (!isCurrent(token)) return@launch
             volatile.update { it.copy(categoriesLoading = true) }
             try {
-                val list = libClient.categories(parentId)
+                val list = libraryRepository.categories(parentId)
                 if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(categoriesLoading = false, categories = list) }
             } catch (e: CancellationException) {
@@ -614,7 +597,7 @@ class LibraryViewModel @Inject constructor(
         hotJob = viewModelScope.launch {
             if (!isCurrent(token)) return@launch
             try {
-                val words = libClient.fetchHotKeywords()
+                val words = libraryRepository.fetchHotKeywords()
                 if (isCurrent(token) && words.isNotEmpty()) {
                     volatile.update { it.copy(hotKeywords = words) }
                 }
@@ -637,7 +620,7 @@ class LibraryViewModel @Inject constructor(
             if (!isCurrent(token)) return@launch
             volatile.update { it.copy(diagnosing = true) }
             try {
-                val text = libClient.diagnoseLoans()
+                val text = libraryRepository.diagnoseLoans()
                 if (!isCurrent(token)) return@launch
                 volatile.update { it.copy(diagnosing = false, diagnostic = text) }
             } catch (e: CancellationException) {
@@ -679,8 +662,7 @@ fun LibraryScreen(
 
     fun copyCallNo(callNo: String) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val cm = context.getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText("call_no", callNo))
+        context.copyPlainText("call_no", callNo)
         viewModel.notify("已复制索书号：$callNo")
     }
 
@@ -702,6 +684,7 @@ fun LibraryScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -887,7 +870,10 @@ private fun LoansTab(
                 val days = loan.daysLeft()
                 val urgency = DueUrgency.of(days)
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(loan.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
@@ -970,8 +956,7 @@ private fun LoansTab(
                         )
                         val (diagCopied, markDiagCopied) = rememberCopyMorphTrigger()
                         HyperSecondaryButton(onClick = {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("lib_diag", state.diagnostic))
+                            context.copyPlainText("lib_diag", state.diagnostic)
                             markDiagCopied()
                             onCopied()
                         }) {
@@ -1210,6 +1195,7 @@ private fun SearchTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookHitCard(
     hit: LibSearchHit,
@@ -1247,7 +1233,10 @@ private fun BookHitCard(
                 }
                 if (hit.callNo.isNotBlank() || hit.mediaType.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (hit.callNo.isNotBlank()) {
                             val (callNoCopied, markCallNoCopied) = rememberCopyMorphTrigger()
                             StatusPill(
@@ -1273,6 +1262,7 @@ private fun BookHitCard(
                     }
                 }
             }
+            Spacer(Modifier.width(6.dp))
             IconButton(onClick = onToggleBookmark, modifier = Modifier.size(34.dp)) {
                 MorphIcon(
                     icon = if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
@@ -1358,7 +1348,10 @@ private fun CategoriesTab(
     ) {
         items(state.categories, key = { it.id.ifBlank { it.name } }) { cat ->
             BentoCard(modifier = Modifier.fillMaxWidth(), onClick = { onPickCategory(cat) }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(cat.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                     MorphIcon(AppIcons.ChevronRight, contentDescription = null, size = 20.dp)
                 }

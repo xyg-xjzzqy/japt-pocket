@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.train
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import com.japt.pocket.v2.domain.traffic.TrainSeat
 import com.japt.pocket.v2.domain.traffic.TrainStation
 import com.japt.pocket.v2.domain.traffic.TrainTicket
@@ -24,7 +26,7 @@ object TrainTicketParser {
 
     const val DEFAULT_QUERY_PATH = "leftTicket/queryG"
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = AppJson.Lenient
 
     private val queryPathRegex = Regex("""var\s+CLeftTicketUrl\s*=\s*['"]([^'"]+)['"]""")
     private val queryPathWhitelist = Regex("""leftTicket/query[A-Za-z0-9]{1,8}""")

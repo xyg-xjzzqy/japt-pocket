@@ -14,6 +14,11 @@ enum class DarkMode(override val labelZh: String) : LabeledEnum {
     DARK("深色"),
 }
 
+enum class VisualStyle(override val labelZh: String) : LabeledEnum {
+    MIUIX("简约 Miuix"),
+    LIQUID_GLASS("液态玻璃"),
+}
+
 enum class ThemePreset(val seedArgb: Int?, override val labelZh: String) : LabeledEnum {
     DYNAMIC(null, "跟随壁纸"),
     BLUE(0xFF1A73E8.toInt(), "晴空蓝"),

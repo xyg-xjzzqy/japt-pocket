@@ -34,7 +34,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -746,12 +749,8 @@ class PddAdapter private constructor(
     private fun JsonObject.arr(key: String): List<JsonElement> =
         (this[key] as? JsonArray)?.toList() ?: emptyList()
 
-    /** "2026-09-26 10:45:00" → epoch 毫秒（本地时区）；解析失败返回 null */
-    private fun String.parseTime(): Long? = try {
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).parse(this)?.time
-    } catch (_: Exception) {
-        null
-    }
+    /** "2026-09-26 10:45:00" → epoch 毫秒（严格公历，拒绝 2026-02-31 与尾随脏字符） */
+    private fun String.parseTime(): Long? = parseStrictDateTime(this)
 
     /** "name=value; Path=/; ..." → (name, value)：取首个分号段，value 内含 '=' 时按首个 '=' 切分 */
     private fun parseCookiePair(raw: String): Pair<String, String>? {
@@ -770,6 +769,21 @@ class PddAdapter private constructor(
     )
 
     internal companion object {
+        private val STRICT_DATETIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.CHINA)
+                .withResolverStyle(ResolverStyle.STRICT)
+
+        internal fun parseStrictDateTime(raw: String): Long? {
+            val text = raw.trim()
+            if (text.length != 19) return null
+            return runCatching {
+                LocalDateTime.parse(text, STRICT_DATETIME_FORMATTER)
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+
         const val TAG = "AggApp"
 
         /** 快递助手翻页间隔（54001 查询频率太快，2026-09-29 实测） */

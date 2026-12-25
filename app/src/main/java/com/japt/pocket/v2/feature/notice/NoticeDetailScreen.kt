@@ -1,8 +1,9 @@
 package com.japt.pocket.v2.feature.notice
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.content.ClipData
-import android.content.ClipboardManager
+import com.japt.pocket.v2.core.designsystem.copyPlainText
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
@@ -201,7 +202,7 @@ fun NoticeDetailScreen(
     LaunchedEffect(url) { viewModel.load(url) }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -217,8 +218,7 @@ fun NoticeDetailScreen(
                     }
                     MorphCopyIconButton(
                         onCopy = {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("notice_url", url))
+                            context.copyPlainText("notice_url", url)
                             scope.launch { snackbar.showSnackbar("已复制公告链接") }
                         },
                         contentDescription = "复制公告链接",

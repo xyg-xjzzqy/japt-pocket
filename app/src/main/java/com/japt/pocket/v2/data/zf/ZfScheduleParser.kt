@@ -8,7 +8,7 @@ import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.domain.schedule.Course
 import com.japt.pocket.v2.domain.schedule.WeeksSpec
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -37,7 +37,7 @@ data class KbEntry(
 
 object ZfScheduleParser {
 
-    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
     private const val MAX_NUM = 30
 
     private val NAME_KEYS = arrayOf("KCMC", "kcmc", "COURSENAME", "courseName")

@@ -116,7 +116,7 @@ object ZfClassroomBookingParser {
         require(ROOM_ID.matches(request.roomId)) { "教室标识无效" }
         require(request.week in 1..30) { "周次无效" }
         require(request.dayOfWeek in 1..7) { "星期无效" }
-        require(request.sections.any { it in 1..20 }) { "请选择节次" }
+        require(request.sections.isNotEmpty() && request.sections.all { it in 1..20 }) { "请选择节次" }
         require(request.reason.trim().length <= 200 && request.audience.trim().length <= 200) { "填写内容过长" }
         require(request.xnm == context.xnm && request.xqm == context.xqm) { "学年学期与预约页不一致" }
         val week = weekMask(request.week)

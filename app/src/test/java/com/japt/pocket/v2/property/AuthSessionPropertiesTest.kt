@@ -767,7 +767,7 @@ class AuthSessionPropertiesTest {
                     throw ChatHttpException(401, "old session expired")
                 }
             }
-            val repository = ChatRepository(client, store, uiPrefs)
+            val repository = ChatRepository(client, store, uiPrefs) { "ST-test-ticket-0001" }
             val guardedExpected = when (mode) {
                 0, 2 -> oldToken
                 else -> null

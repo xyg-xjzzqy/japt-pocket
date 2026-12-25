@@ -1,15 +1,25 @@
 package com.japt.pocket.v2.feature.me
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,10 +76,12 @@ import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
+import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.rememberMinuteNowMillis
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
@@ -189,7 +201,7 @@ fun MeScreen(
     ).count { it }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Box(
@@ -241,7 +253,13 @@ fun MeScreen(
                         onOpenCampusCard = onOpenCampusCard,
                     )
 
-                    if (account.initialized && !account.casConnected && !account.zfConnected) {
+                    AnimatedVisibility(
+                        visible = account.initialized && !account.casConnected && !account.zfConnected,
+                        enter = expandVertically(if (reduceMotion) snap() else AppMotion.panelSpec()) +
+                            fadeIn(if (reduceMotion) snap() else AppMotion.navFadeInSpec()),
+                        exit = shrinkVertically(if (reduceMotion) snap() else AppMotion.panelSpec(180)) +
+                            fadeOut(if (reduceMotion) snap() else AppMotion.navFadeOutSpec()),
+                    ) {
                         LoginPromptCard(onLogin = { onOpenLogin(AuthKind.CAS) })
                     }
 
@@ -360,11 +378,12 @@ private fun ProfileOverviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(AppSpacing.CardPadding),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Surface(
                     shape = RoundedCornerShape(AppRadii.Fine),
@@ -488,7 +507,7 @@ private fun ProfileOverviewCard(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "登录校园账号后，学号、学院、专业与班级会显示在这里。",
+                                text = "登录后同步学籍信息",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -544,7 +563,13 @@ private fun ProfileInfoRow(label: String, value: String) {
 private fun SemesterProgressPanel(calendar: ZfCalendarInfo) {
     val totalWeeks = calendar.totalWeeks.coerceAtLeast(1)
     val currentWeek = calendar.currentWeek().coerceIn(1, totalWeeks)
-    val progress = (currentWeek.toFloat() / totalWeeks.toFloat()).coerceIn(0f, 1f)
+    val targetProgress = (currentWeek.toFloat() / totalWeeks.toFloat()).coerceIn(0f, 1f)
+    val reduceMotion = rememberReduceMotion()
+    val progress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(320),
+        label = "semester_progress",
+    )
     Surface(
         shape = SoftPanelShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -617,9 +642,11 @@ private fun CampusServicesSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionHeader(title = "校园服务")
+        ExpressiveSectionHeader(title = "校园服务")
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ServiceTile(
@@ -629,7 +656,7 @@ private fun CampusServicesSection(
                 iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                 iconTint = MaterialTheme.colorScheme.primary,
                 onClick = onOpenAcademic,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             ServiceTile(
                 icon = AppIcons.CreditCard,
@@ -638,16 +665,16 @@ private fun CampusServicesSection(
                 iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 iconTint = MaterialTheme.colorScheme.tertiary,
                 onClick = onOpenCampusCard,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }
 }
 
 private fun campusCardTileSubtitle(status: MeWanxiaoCardStatus): String {
-    if (!status.connected) return "绑定后查看余额与账单"
+    if (!status.connected) return "点击绑定"
     val balance = status.snapshot?.totalBalance
-    return if (balance != null) "余额 ¥${"%.2f".format(balance)}" else "已绑定 · 查看账单"
+    return if (balance != null) "余额 ¥${"%.2f".format(balance)}" else "查看账单"
 }
 
 @Composable
@@ -660,18 +687,20 @@ private fun ServiceTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tileInteraction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         shape = ServiceTileShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = AppElevation.Card,
-        modifier = modifier,
+        interactionSource = tileInteraction,
+        modifier = modifier.hyperSpringPress(tileInteraction),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(AppSpacing.CardPadding),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -714,7 +743,6 @@ private fun ServiceTile(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -733,63 +761,57 @@ private fun LoginPromptCard(onLogin: () -> Unit) {
         shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(AppSpacing.CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Surface(
+                shape = RoundedCornerShape(AppRadii.Nested),
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(42.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(AppRadii.Nested),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        MorphIcon(
-                            icon = AppIcons.AccountCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            size = 22.dp,
-                            active = true,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "登录校园账号",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "一次登录，连接校园服务",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    MorphIcon(
+                        icon = AppIcons.AccountCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        size = 22.dp,
+                        active = true,
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "输入一次统一认证学号密码，即可同时登录门户，并用统一认证票据免密连接教务系统。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f),
-            )
-            Spacer(Modifier.height(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "登录校园账号",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "同步门户与教务数据",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Button(
                 onClick = onLogin,
                 shape = CorporateButtonShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("去登录", fontWeight = FontWeight.SemiBold)
+                Text("去登录", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -812,9 +834,9 @@ private fun AccountsSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionHeader(
+        ExpressiveSectionHeader(
             title = "账号与身份",
-            trailing = "已连接 $connectedCount/3",
+            trailingText = "已连接 $connectedCount/3",
         )
         Surface(
             shape = ProfileCardShape,
@@ -838,7 +860,7 @@ private fun AccountsSection(
                             "已登录 · ${RelativeTime.formatAge(account.casIssuedAt, accountNowMillis)}",
                         ).joinToString(" · ")
                     } else {
-                        "用于图书馆、请假和办事大厅"
+                        "门户与办事服务"
                     },
                     onConnect = { onOpenLogin(AuthKind.CAS) },
                     onSignOut = { onRequestSignOut(AuthKind.CAS) },
@@ -856,7 +878,7 @@ private fun AccountsSection(
                             "已登录 · ${RelativeTime.formatAge(account.zfLoginAt, accountNowMillis)}",
                         ).joinToString(" · ")
                     } else {
-                        "用于课表、成绩和空教室"
+                        "课表与成绩"
                     },
                     onConnect = { onOpenLogin(AuthKind.ZF) },
                     onSignOut = { onRequestSignOut(AuthKind.ZF) },
@@ -874,37 +896,11 @@ private fun AccountsSection(
     }
 }
 
-@Composable
-private fun SectionHeader(title: String, trailing: String? = null) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        if (!trailing.isNullOrBlank()) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelMedium.tabular(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
 
 @Composable
 private fun AccountCardDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(vertical = 16.dp),
+        modifier = Modifier.padding(vertical = 12.dp),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
     )
 }
@@ -1046,23 +1042,24 @@ private fun AccountRowItem(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!connected) {
+                Button(
+                    onClick = onConnect,
+                    shape = CorporateButtonShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("去登录", maxLines = 1, softWrap = false)
+                }
+            }
         }
-        Spacer(Modifier.height(12.dp))
         if (connected) {
+            Spacer(Modifier.height(10.dp))
             AccountActionButtons(
                 primaryLabel = "重新登录",
                 onPrimary = onConnect,
                 dangerLabel = "退出登录",
                 onDanger = onSignOut,
             )
-        } else {
-            Button(
-                onClick = onConnect,
-                shape = CorporateButtonShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("登录${kind.shortLabel}")
-            }
         }
     }
 }
@@ -1082,7 +1079,7 @@ private fun WanxiaoAccountRowItem(
             balanceText ?: "已绑定",
         ).joinToString(" · ")
     } else {
-        "查看校园卡余额与消费记录"
+        "余额与消费记录"
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1148,23 +1145,24 @@ private fun WanxiaoAccountRowItem(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!status.connected) {
+                Button(
+                    onClick = onOpenCard,
+                    shape = CorporateButtonShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("去绑定", maxLines = 1, softWrap = false)
+                }
+            }
         }
-        Spacer(Modifier.height(12.dp))
         if (status.connected) {
+            Spacer(Modifier.height(10.dp))
             AccountActionButtons(
                 primaryLabel = "查看账单",
                 onPrimary = onOpenCard,
                 dangerLabel = "解绑",
                 onDanger = onSignOut,
             )
-        } else {
-            Button(
-                onClick = onOpenCard,
-                shape = CorporateButtonShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("绑定校园卡")
-            }
         }
     }
 }

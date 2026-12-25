@@ -1,7 +1,11 @@
 package com.japt.pocket.v2.feature.volunteer
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -495,7 +499,7 @@ fun VolunteerScreen(
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(
             modifier = Modifier
@@ -619,15 +623,17 @@ private fun ActivitySquarePane(
                     )
                     Button(onClick = onSubmitSearch) { Text("搜索") }
                 }
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
                         selected = state.onlyAvailable,
                         onClick = { onToggleAvailable(!state.onlyAvailable) },
-                        label = { Text("仅看可报名") },
+                        label = { Text("仅看可报名", maxLines = 1, softWrap = false) },
                     )
+                    Spacer(Modifier.weight(1f))
                     if (state.updatedAtMillis > 0L) {
                         FreshnessBadge(updatedAtMillis = state.updatedAtMillis)
                     }
@@ -706,6 +712,7 @@ private fun MyActivitiesPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VolunteerActivityCard(
     activity: VolunteerActivity,
@@ -723,24 +730,29 @@ private fun VolunteerActivityCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (activity.projectName.isNotBlank()) {
-                StatusPill(
-                    text = activity.projectName,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (activity.projectName.isNotBlank()) {
+                    StatusPill(
+                        text = activity.projectName,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (activity.levelName.isNotBlank()) {
+                    StatusPill(
+                        text = activity.levelName,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            if (activity.levelName.isNotBlank()) {
-                StatusPill(
-                    text = activity.levelName,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.weight(1f))
             if (activity.status.isNotBlank()) {
                 StatusPill(text = activity.status, containerColor = bg, contentColor = fg)
             }

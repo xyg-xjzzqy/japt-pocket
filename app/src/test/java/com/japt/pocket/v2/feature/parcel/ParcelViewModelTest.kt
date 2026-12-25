@@ -898,6 +898,25 @@ class ParcelViewModelTest {
         assertEquals("京东不能去调取件码接口", 0, fake(Platform.JD).pickupCalls)
     }
 
+    @Test
+    fun pickupCode_sfMimpPreservesListPickupCodeWithoutCallingUnsupportedSingleQuery() = runTest(dispatcher) {
+        val sfMimpCred = testCredential(Platform.SF).copy(extra = mapOf("mimp" to "1"))
+        val sfItem = testItem(Platform.SF, "sf-campus-1", pickupCode = "6-3-208")
+        fake(Platform.SF).onList = { _, _ -> listOf(sfItem) }
+        fake(Platform.SF).onPickup = { _, _ -> null }
+        val vm = createVm(mapOf(Platform.SF to sfMimpCred)).first
+        advanceUntilIdle()
+
+        vm.requestPickupCode(vm.state.value.items.single())
+        advanceUntilIdle()
+
+        val ui = vm.state.value.pickupCode!!
+        assertEquals("顺丰校园 MIMP 不应触发单查并清空列表有效取件码", 0, fake(Platform.SF).pickupCalls)
+        assertEquals("6-3-208", ui.code)
+        assertNull(ui.notice)
+        assertEquals("6-3-208", vm.state.value.items.single().pickupCode)
+    }
+
     // ---------- 物流详情：支持/降级/边界，失败不污染列表 ----------
 
     @Test

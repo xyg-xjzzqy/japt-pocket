@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.leave
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import android.content.Intent
@@ -122,12 +124,12 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.bpm.BpmApproverOption
-import com.japt.pocket.v2.data.bpm.BpmClient
 import com.japt.pocket.v2.data.bpm.BpmField
 import com.japt.pocket.v2.data.bpm.BpmFieldKind
 import com.japt.pocket.v2.data.bpm.BpmFormParser
 import com.japt.pocket.v2.data.bpm.BpmLeaveForm
 import com.japt.pocket.v2.data.bpm.BpmSubmitOutcome
+import com.japt.pocket.v2.data.bpm.LeaveRepository
 import com.japt.pocket.v2.data.portal.AffairTab
 import com.japt.pocket.v2.data.portal.PortalAffairItem
 import com.japt.pocket.v2.data.portal.PortalAffairRepository
@@ -184,7 +186,7 @@ data class LeaveUiState(
 @HiltViewModel
 class LeaveViewModel @Inject constructor(
     private val authSession: AuthSessionController,
-    private val bpmClient: BpmClient,
+    private val leaveRepository: LeaveRepository,
     private val affairRepo: PortalAffairRepository,
 ) : ViewModel() {
 
@@ -207,7 +209,7 @@ class LeaveViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            bpmClient.observeCachedLeaveForm().collect { cached ->
+            leaveRepository.observeCachedLeaveForm().collect { cached ->
                 val epoch = authSession.currentCasAccountEpoch()
                 if (epoch != lastAccountEpoch || epoch != authSession.currentCasAccountEpoch()) return@collect
                 if (activeProcessId != SchoolConfig.BPM_LEAVE_PROCESS_ID) return@collect
@@ -479,7 +481,7 @@ class LeaveViewModel @Inject constructor(
                 }
             }
             try {
-                val form = bpmClient.loadLeaveForm(processId = targetProcessId)
+                val form = leaveRepository.loadLeaveForm(processId = targetProcessId)
                 if (!isAccountCurrent(epoch) || activeProcessId != targetProcessId) {
                     throw CancellationException("账号或流程已切换，忽略旧表单响应")
                 }
@@ -660,7 +662,7 @@ class LeaveViewModel @Inject constructor(
                 }
             }
             try {
-                val result = bpmClient.submitLeaveFormChecked(
+                val result = leaveRepository.submitLeaveFormChecked(
                     form = form,
                     values = cur.fieldValues,
                     selectedApprover = cur.selectedApprover,
@@ -868,6 +870,7 @@ fun LeaveScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -1034,15 +1037,17 @@ fun LeaveScreen(
                                         viewModel.selectAffairTab(AffairTab.APPLY)
                                         mainTab = 1
                                     },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("先核对我的申请")
+                                    Text("核对我的申请", maxLines = 1, softWrap = false)
                                 }
                                 HyperSecondaryButton(
                                     onClick = viewModel::resetAfterUnconfirmed,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("已核对，重新填写")
+                                    Text("重新填写", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

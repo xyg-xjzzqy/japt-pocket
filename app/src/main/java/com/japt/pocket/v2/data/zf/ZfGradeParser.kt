@@ -4,7 +4,7 @@ import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.pickRows
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.core.time.CampusTime
-import kotlinx.serialization.json.Json
+import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -13,7 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 import java.time.LocalDate
 
 object ZfGradeParser {
-    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     private val NAME_KEYS = arrayOf("kcmc", "KCMC", "kcmc_name", "coursename", "COURSENAME")
     private val CODE_KEYS = arrayOf("kch", "KCH", "kch_id", "kchm")
@@ -64,6 +64,7 @@ object ZfGradeParser {
         val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
             ?: return ZfRowsResult.Failure("成绩数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
         if (root !is JsonObject && root !is JsonArray) {
+            ZfResponseChecks.businessFailure(root, hasRows = false)?.let { return ZfRowsResult.Failure(it) }
             return ZfRowsResult.Failure("成绩数据格式异常，未更新成绩与缓存。")
         }
         val parsed = runCatching { parseElement(root) }.getOrNull()
@@ -84,15 +85,13 @@ object ZfGradeParser {
         is JsonArray -> node.filterIsInstance<JsonObject>()
         is JsonObject -> node.flatMap { (key, value) ->
             when {
-                key in ROW_CONTAINER_KEYS && value is JsonArray -> value.filterIsInstance<JsonObject>()
+                key in ZfResponseChecks.ROW_CONTAINER_KEYS && value is JsonArray -> value.filterIsInstance<JsonObject>()
                 value is JsonObject || value is JsonArray -> collectRowObjects(value)
                 else -> emptyList()
             }
         }
         else -> emptyList()
     }
-
-    private val ROW_CONTAINER_KEYS = setOf("rows", "items", "data", "list", "records", "datas")
 
     /** 统计按课程去重，正常/补考/重修多次记录不重复计入。 */
     fun stats(grades: List<ZfGrade>): GradeStats = ZfGradeSyncPolicy.stats(grades)
@@ -178,9 +177,9 @@ object ZfGradeParser {
             code = row.textOf(*CODE_KEYS).orEmpty(),
             teacher = row.textOf(*TEACHER_KEYS).orEmpty(),
             scoreText = scoreText,
-            score = scoreText.toDoubleOrNull(),
-            gradePoint = row.textOf(*GPA_KEYS)?.trim()?.toDoubleOrNull(),
-            credit = row.textOf(*CREDIT_KEYS)?.trim()?.toDoubleOrNull(),
+            score = scoreText.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
+            gradePoint = row.textOf(*GPA_KEYS)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
+            credit = row.textOf(*CREDIT_KEYS)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
             examType = row.textOf(*EXAM_KEYS).orEmpty(),
             courseType = row.textOf(*COURSE_TYPE_KEYS).orEmpty(),
             college = row.textOf(*COLLEGE_KEYS).orEmpty(),

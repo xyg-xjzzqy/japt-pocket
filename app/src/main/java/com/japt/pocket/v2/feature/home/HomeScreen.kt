@@ -1,9 +1,15 @@
 package com.japt.pocket.v2.feature.home
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -128,6 +134,7 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
     var inspectingWeather by remember { mutableStateOf<PortalWeather?>(null) }
     val todayKey = remember(state.clockTickMillis / 60_000L) {
         CampusTime.todayAt(state.clockTickMillis).toString()
@@ -165,10 +172,22 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        if (state.editingHomeLayout) {
+        AnimatedContent(
+            targetState = state.editingHomeLayout,
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    (fadeIn(AppMotion.navFadeInSpec()) + scaleIn(AppMotion.panelSpec(), initialScale = 0.98f)) togetherWith
+                        fadeOut(AppMotion.navFadeOutSpec())
+                }
+            },
+            label = "home_layout_mode",
+        ) { editing ->
+        if (editing) {
             HomeLayoutEditorScreen(
                 layout = state.homeLayout,
                 onMove = viewModel::moveHomeSection,
@@ -221,7 +240,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -229,8 +248,19 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = viewModel::startHomeLayoutEditing) {
-                                    Text("重新编辑")
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(AppRadii.Fine))
+                                        .clickable(onClick = viewModel::startHomeLayoutEditing)
+                                        .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    Text(
+                                        text = "重新编辑",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
                             }
                         }
@@ -242,25 +272,31 @@ fun HomeScreen(
                     when (section) {
                         HomeSection.HERO_STATUS -> if (state.authReady) {
                             item(key = section.key) {
-                                HomeHeroWidgetStack(
-                                    state = state,
-                                    onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
-                                    onOpenLogin = onOpenLogin,
-                                    onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
-                                    onOpenSchedule = onOpenSchedule,
-                                )
+                                Box(modifier = Modifier.animateItem()) {
+                                    HomeHeroWidgetStack(
+                                        state = state,
+                                        onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
+                                        onOpenLogin = onOpenLogin,
+                                        onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
+                                        onOpenSchedule = onOpenSchedule,
+                                    )
+                                }
                             }
                         }
 
                         HomeSection.QUICK_ROW -> item(key = section.key) {
-                            MinimalQuickRow(
-                                items = state.quickActions,
-                                onSelect = { dest ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenDestination(dest)
-                                },
-                                onReplace = viewModel::replaceQuickAction,
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                MinimalQuickRow(
+                                    items = state.quickActions,
+                                    expanded = state.quickActionsExpanded,
+                                    onExpandedChange = viewModel::setQuickActionsExpanded,
+                                    onSelect = { dest ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenDestination(dest)
+                                    },
+                                    onReplace = viewModel::replaceQuickAction,
+                                )
+                            }
                         }
 
                         // 只有“下一节”已提升到顶部堆叠且当前没有正在上的课时，才隐藏旧卡；
@@ -273,40 +309,46 @@ fun HomeScreen(
                             )
                         ) {
                             item(key = section.key) {
-                                LiveClassHeroCard(
-                                    focus = state.courseFocus,
-                                    zfConnected = state.zfConnected,
-                                    emptyCardDismissedForToday = state.courseEmptyCardDismissedDate == todayKey,
-                                    onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
-                                    onOpenSchedule = onOpenSchedule,
-                                    onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
-                                    onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
-                                )
+                                Box(modifier = Modifier.animateItem()) {
+                                    LiveClassHeroCard(
+                                        focus = state.courseFocus,
+                                        zfConnected = state.zfConnected,
+                                        emptyCardDismissedForToday = state.courseEmptyCardDismissedDate == todayKey,
+                                        onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
+                                        onOpenSchedule = onOpenSchedule,
+                                        onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
+                                        onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
+                                    )
+                                }
                             }
                         }
 
                         HomeSection.COUNTDOWN_STRIP -> state.nextCountdown?.let { nextCd ->
                             item(key = section.key) {
-                                CountdownHighlightStrip(
-                                    countdown = nextCd,
-                                    totalUpcoming = state.upcomingCountdownsCount,
-                                    onClick = { onOpenDestination(AppDestination.Countdown) },
-                                )
+                                Box(modifier = Modifier.animateItem()) {
+                                    CountdownHighlightStrip(
+                                        countdown = nextCd,
+                                        totalUpcoming = state.upcomingCountdownsCount,
+                                        onClick = { onOpenDestination(AppDestination.Countdown) },
+                                    )
+                                }
                             }
                         }
 
                         HomeSection.METRICS_STRIP -> item(key = section.key) {
-                            CampusMetricsStrip(
-                                balance = state.effectiveCardBalance,
-                                isWanxiaoBalance = state.wanxiaoCard != null,
-                                borrowed = state.overview.borrowedBooks,
-                                todayClassCount = state.courseFocus.totalTodayCount,
-                                remainingClassCount = state.courseFocus.remainingCount,
-                                updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
-                                onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
-                                onOpenLibrary = { onOpenDestination(AppDestination.Library) },
-                                onOpenSchedule = onOpenSchedule,
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                CampusMetricsStrip(
+                                    balance = state.effectiveCardBalance,
+                                    isWanxiaoBalance = state.wanxiaoCard != null,
+                                    borrowed = state.overview.borrowedBooks,
+                                    todayClassCount = state.courseFocus.totalTodayCount,
+                                    remainingClassCount = state.courseFocus.remainingCount,
+                                    updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
+                                    onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
+                                    onOpenLibrary = { onOpenDestination(AppDestination.Library) },
+                                    onOpenSchedule = onOpenSchedule,
+                                )
+                            }
                         }
 
                         HomeSection.OVERVIEW_STALE_BANNER -> if (
@@ -320,24 +362,26 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.tertiaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                     shadowElevation = AppElevation.Card,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
                                             text = when {
-                                                !state.overview.hasAnyData -> "校园数据本次未能更新，暂时没有可展示的数据"
-                                                state.overviewPartial -> "部分校园数据本次未更新，已保留上次成功获取的内容"
-                                                else -> "校园数据本次未能更新，当前显示的是上次成功获取的内容"
+                                                !state.overview.hasAnyData -> "校园数据暂未更新，下拉重试"
+                                                state.overviewPartial -> "部分数据未更新，已保留上次内容"
+                                                else -> "数据暂未更新，当前为上次内容"
                                             },
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                         if (state.overviewFailures.isNotEmpty()) {
                                             Text(
-                                                text = "未更新：${state.overviewFailures.joinToString("、")} · 下拉可重试",
+                                                text = "未更新：${state.overviewFailures.joinToString("、")}",
                                                 fontSize = 11.sp,
                                                 lineHeight = 15.sp,
                                                 color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
@@ -350,20 +394,24 @@ fun HomeScreen(
 
                         HomeSection.ELECTRICITY_STRIP -> state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
                             item(key = section.key) {
-                                DormElectricityHomeStrip(
-                                    snapshot = elecSnap,
-                                    onClick = { onOpenDestination(AppDestination.Electricity) },
-                                )
+                                Box(modifier = Modifier.animateItem()) {
+                                    DormElectricityHomeStrip(
+                                        snapshot = elecSnap,
+                                        onClick = { onOpenDestination(AppDestination.Electricity) },
+                                    )
+                                }
                             }
                         }
 
                         HomeSection.TODAY_TIMELINE -> if (state.courseFocus.todaySessions.isNotEmpty()) {
                             item(key = section.key) {
-                                TodayTimelineCard(
-                                    sessions = state.courseFocus.todaySessions,
-                                    clockTickMillis = state.clockTickMillis,
-                                    onOpenSchedule = onOpenSchedule,
-                                )
+                                Box(modifier = Modifier.animateItem()) {
+                                    TodayTimelineCard(
+                                        sessions = state.courseFocus.todaySessions,
+                                        clockTickMillis = state.clockTickMillis,
+                                        onOpenSchedule = onOpenSchedule,
+                                    )
+                                }
                             }
                         }
 
@@ -371,23 +419,26 @@ fun HomeScreen(
                             val noticesList = state.overview.notices.orEmpty()
                             if (noticesList.isNotEmpty()) {
                                 item(key = section.key) {
-                                    MinimalNoticesCard(
-                                        notices = noticesList.take(4),
-                                        onOpenNotice = { notice ->
-                                            if (notice.url.startsWith("http://", true) || notice.url.startsWith("https://", true)) {
-                                                onOpenDestination(AppDestination.NoticeDetail(notice.url, notice.title))
-                                            } else {
-                                                onOpenDestination(AppDestination.Notice())
-                                            }
-                                        },
-                                        onOpenAll = { onOpenDestination(AppDestination.Notice()) },
-                                    )
+                                    Box(modifier = Modifier.animateItem()) {
+                                        MinimalNoticesCard(
+                                            notices = noticesList.take(4),
+                                            onOpenNotice = { notice ->
+                                                if (notice.url.startsWith("http://", true) || notice.url.startsWith("https://", true)) {
+                                                    onOpenDestination(AppDestination.NoticeDetail(notice.url, notice.title))
+                                                } else {
+                                                    onOpenDestination(AppDestination.Notice())
+                                                }
+                                            },
+                                            onOpenAll = { onOpenDestination(AppDestination.Notice()) },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
         }
         }
     }
@@ -480,25 +531,28 @@ private fun MinimalTodayHeader(
                 shape = RoundedCornerShape(AppRadii.Pill),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 interactionSource = bellInteraction,
+                modifier = Modifier.hyperSpringPress(bellInteraction, pressedScale = 0.94f),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     MorphIcon(
                         icon = AppIcons.Notifications,
                         contentDescription = "消息与待办",
                         tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 18.dp,
+                        size = 17.dp,
                         active = pendingCount > 0,
                         interactionSource = bellInteraction,
                     )
                     if (pendingCount > 0) {
                         Text(
                             text = if (pendingCount > 99) "99+" else pendingCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -514,21 +568,26 @@ private fun WeatherMiniPill(
     onClick: () -> Unit,
 ) {
     val temp = weather.temperature?.let { "${it.toInt()}°" } ?: weather.condition.take(2)
+    val weatherInteraction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadii.Pill),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        interactionSource = weatherInteraction,
+        modifier = Modifier.hyperSpringPress(weatherInteraction, pressedScale = 0.94f),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier
+                .height(34.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             MorphIcon(
                 icon = weatherIconFor(weather.condition),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                size = 15.dp,
+                size = 16.dp,
                 active = true,
             )
             Text(
@@ -1078,13 +1137,6 @@ private fun DismissibleEmptyCourseCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "左滑可隐藏",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
-                    maxLines = 1,
-                )
             }
             Spacer(Modifier.width(12.dp))
             Surface(
@@ -1127,7 +1179,7 @@ private fun CountdownHighlightStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1276,6 +1328,7 @@ private fun MetricColumn(
     val compactMetricLabel = LocalDensity.current.fontScale >= 1.4f
     Column(
         modifier = modifier
+            .hyperSpringPress(colInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(AppRadii.Badge))
             .clickable(interactionSource = colInteraction, indication = null, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -1328,7 +1381,7 @@ private fun TodayTimelineCard(
         shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1339,11 +1392,19 @@ private fun TodayTimelineCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = onOpenSchedule,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(AppRadii.Fine))
+                        .clickable(onClick = onOpenSchedule)
+                        .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Text("完整课表", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "完整课表",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1449,7 +1510,7 @@ private fun DormElectricityHomeStrip(
             .hyperSpringPress(interactionSource),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1515,7 +1576,7 @@ private fun MinimalNoticesCard(
         shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1526,13 +1587,22 @@ private fun MinimalNoticesCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = onOpenAll,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(AppRadii.Fine))
+                        .clickable(onClick = onOpenAll)
+                        .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Text("全部公告", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "全部公告",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
+            Spacer(Modifier.height(6.dp))
             notices.forEachIndexed { idx, notice ->
                 if (idx > 0) {
                     HorizontalDivider(

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.bus
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -110,6 +112,7 @@ fun BusQueryScreen(
     var showCityPicker by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = {
@@ -134,8 +137,9 @@ fun BusQueryScreen(
             item(key = "search") {
                 BentoCard(Modifier.fillMaxWidth()) {
                     Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -149,10 +153,12 @@ fun BusQueryScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        TextButton(onClick = { showCityPicker = true }) { Text("切换城市") }
+                        TextButton(onClick = { showCityPicker = true }) { Text("切换城市", maxLines = 1, softWrap = false) }
                     }
+                    Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         HyperTextField(
                             value = state.query,
                             onValueChange = viewModel::setQuery,
@@ -346,7 +352,7 @@ fun BusQueryScreen(
 
             item(key = "data-note") {
                 Text(
-                    "到站时间、车辆与运营状态来自车来了官方公开接口，可能受网络、收班或定位上报影响；未返回的数据不作推测。",
+                    "到站信息来自车来了公开接口，以实际运行为准",
                     Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -396,6 +402,7 @@ private fun BusSectionHeader(title: String, subtitle: String? = null, badge: Str
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -445,8 +452,12 @@ private fun NearbyStationCard(
     onOpenLine: (BusLineBoard) -> Unit,
 ) {
     BentoCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(item.station.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
@@ -482,6 +493,7 @@ private fun BoardLineRow(board: BusLineBoard, onClick: () -> Unit) {
                     Text(BusPresentation.directionLabel(board.line), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(BusPresentation.statusLabel(board.line, board.arrivals.isNotEmpty()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Spacer(Modifier.width(8.dp))
                 MorphIcon(AppIcons.ChevronRight, null, Modifier.size(18.dp))
             }
             if (board.arrivals.isNotEmpty()) {
@@ -512,7 +524,7 @@ private fun ArrivalChip(arrival: BusArrival) {
 @Composable
 private fun BusLineCard(line: BusLine, onClick: () -> Unit) {
     BentoCard(Modifier.fillMaxWidth(), onClick = onClick) {
-        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             LineBadge(line.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -528,6 +540,7 @@ private fun BusLineCard(line: BusLine, onClick: () -> Unit) {
                     Text("首班 ${line.firstTime.ifBlank { "—" }} · 末班 ${line.lastTime.ifBlank { "—" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            Spacer(Modifier.width(8.dp))
             MorphIcon(AppIcons.ChevronRight, null, Modifier.size(20.dp))
         }
     }
@@ -536,7 +549,7 @@ private fun BusLineCard(line: BusLine, onClick: () -> Unit) {
 @Composable
 private fun SimpleStationCard(station: BusStation, onOpen: () -> Unit) {
     BentoCard(Modifier.fillMaxWidth(), onClick = onOpen) {
-        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { MorphIcon(AppIcons.BusFront, null, Modifier.size(20.dp)) }
             }
@@ -551,6 +564,7 @@ private fun SimpleStationCard(station: BusStation, onOpen: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(Modifier.width(8.dp))
             MorphIcon(AppIcons.ChevronRight, null, Modifier.size(20.dp))
         }
     }
@@ -702,6 +716,7 @@ private fun StopTimelineRow(stop: BusStop, highlighted: Boolean) {
         Spacer(Modifier.width(12.dp))
         Text(stop.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal)
         if (highlighted) {
+            Spacer(Modifier.width(8.dp))
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
                 Text("车辆附近", Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
             }
@@ -712,7 +727,7 @@ private fun StopTimelineRow(stop: BusStop, highlighted: Boolean) {
 @Composable
 private fun VehicleCard(vehicle: BusVehicle) {
     BentoCard(Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.Top) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { MorphIcon(AppIcons.BusFront, null, Modifier.size(20.dp)) }
             }
@@ -776,7 +791,7 @@ private fun BusStationSheet(station: BusStation, state: BusQueryUiState, onRetry
                     item(key = "board-title") { BusSectionHeader(title = "本站各线路", subtitle = if (board != null) "同一实体站牌的多方向线路已合并展示" else "基础到站信息", badge = "${lines.size} 条") }
                     items(lines, key = { "board-${it.line.identity}" }) { item ->
                         BentoCard(Modifier.fillMaxWidth(), onClick = { onOpenLine(item) }) {
-                            Box(Modifier.padding(12.dp)) { BoardLineRow(board = item, onClick = { onOpenLine(item) }) }
+                            BoardLineRow(board = item, onClick = { onOpenLine(item) })
                         }
                     }
                 }

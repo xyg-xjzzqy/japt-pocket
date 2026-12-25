@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.library
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -164,6 +166,7 @@ internal fun LibraryBorrowScreen(
         LibraryBorrowUiState.Closed -> ""
     }
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text(title) },
@@ -563,9 +566,22 @@ private fun BorrowMessage(
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Button(onClick = primary.second, modifier = Modifier.fillMaxWidth()) { Text(primary.first) }
         if (secondary != null) {
-            HyperSecondaryButton(onClick = secondary.second, modifier = Modifier.fillMaxWidth()) { Text(secondary.first) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HyperSecondaryButton(
+                    onClick = secondary.second,
+                    modifier = Modifier.weight(1f),
+                ) { Text(secondary.first, maxLines = 1, softWrap = false) }
+                Button(
+                    onClick = primary.second,
+                    modifier = Modifier.weight(1f),
+                ) { Text(primary.first, maxLines = 1, softWrap = false) }
+            }
+        } else {
+            Button(onClick = primary.second, modifier = Modifier.fillMaxWidth()) { Text(primary.first) }
         }
     }
 }
@@ -608,7 +624,18 @@ private fun BorrowResult(
                 Text(message, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("完成") }
-        HyperSecondaryButton(onClick = onBackToMenu, modifier = Modifier.fillMaxWidth()) { Text("继续使用借阅服务") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            HyperSecondaryButton(
+                onClick = onBackToMenu,
+                modifier = Modifier.weight(1f),
+            ) { Text("继续办理", maxLines = 1, softWrap = false) }
+            Button(
+                onClick = onClose,
+                modifier = Modifier.weight(1f),
+            ) { Text("完成", maxLines = 1, softWrap = false) }
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.train
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -108,7 +110,7 @@ fun TrainTicketsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = {
@@ -646,6 +648,7 @@ private fun TrainTicketCard(ticket: TrainTicket) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -678,7 +681,7 @@ private fun TrainTicketCard(ticket: TrainTicket) {
             }
 
             Column(
-                modifier = Modifier.width(88.dp),
+                modifier = Modifier.width(80.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(

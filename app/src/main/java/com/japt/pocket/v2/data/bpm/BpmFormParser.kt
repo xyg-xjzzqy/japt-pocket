@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.bpm
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,10 +23,7 @@ import kotlinx.serialization.json.put
  */
 object BpmFormParser {
 
-    private val parserJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val parserJson = AppJson.Lenient
 
     data class FormInstanceMeta(
         val docUnid: String = "",
@@ -1318,6 +1317,20 @@ object BpmFormParser {
                 }
             }
         }
+        // BPM-DAYS-01: 请假天数/时长数字字段不得放行 0、负数、非数字或极端越界值。
+        form.fields.forEach { field ->
+            if (!field.isEditable || field.kind != BpmFieldKind.NUMBER) return@forEach
+            val lowerKey = field.key.lowercase()
+            val isLeaveDuration = field.label.contains("天数") ||
+                lowerKey.contains("qjts") || lowerKey == "days" || lowerKey.contains("leavedays")
+            if (!isLeaveDuration) return@forEach
+            val current = (if (values.containsKey(field.key)) values[field.key].orEmpty() else field.value).trim()
+            if (current.isEmpty()) return@forEach
+            val parsed = current.toDoubleOrNull()
+            if (parsed == null || !parsed.isFinite() || parsed <= 0.0 || parsed > 365.0) {
+                blockers += "${field.label.ifBlank { "请假天数" }}需为大于 0 且不超过 365 的有效数字"
+            }
+        }
         return BpmSubmissionAudit(
             blockers = blockers.filter { it.isNotBlank() }.distinct(),
             missingRequired = missing,
@@ -1538,21 +1551,25 @@ object BpmFormParser {
         return cleanLabel(raw).ifBlank { fallback }
     }
 
-    private fun cleanLabel(raw: String): String =
-        raw.replace(Regex("<[^>]+>"), "")
-            .replace("\u00A0", " ")
-            .trim()
-            .trimStart('*', '＊')
-            .trimEnd(':', '：', '*', '＊')
-            .trim()
+    private val HTML_TAG_REGEX = Regex("<[^>]+>")
 
-    private fun isContainerType(compLower: String): Boolean = compLower in setOf(
+    private val CONTAINER_TYPES = setOf(
         "tablelayout", "table", "tbody", "thead", "tfoot", "td", "th",
         "grid", "row", "col", "card", "cardlayout", "collapse", "collapsepanel",
         "tabs", "tabpane", "form", "formitem", "div", "container",
         "section", "group", "panel", "flex", "space", "layout", "wrapper",
         "inlinelayout", "h5pageswiper", "repeater",
     )
+
+    private fun cleanLabel(raw: String): String =
+        raw.replace(HTML_TAG_REGEX, "")
+            .replace("\u00A0", " ")
+            .trim()
+            .trimStart('*', '＊')
+            .trimEnd(':', '：', '*', '＊')
+            .trim()
+
+    private fun isContainerType(compLower: String): Boolean = compLower in CONTAINER_TYPES
 
     private fun classifyUnsupported(compLower: String): String? = when {
         compLower.contains("dynamictable") ||

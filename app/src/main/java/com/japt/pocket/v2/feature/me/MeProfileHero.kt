@@ -3,6 +3,7 @@ package com.japt.pocket.v2.feature.me
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +46,9 @@ import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 
 private val MeCoverHeight = 238.dp
 private val MeCoverCornerRadius = AppRadii.Sheet
@@ -103,7 +107,11 @@ internal fun MeProfileHero(
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(start = 20.dp, end = 16.dp, top = 8.dp),
+                        .padding(
+                            start = AppSpacing.ScreenHorizontal,
+                            end = AppSpacing.ScreenHorizontal,
+                            top = 8.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -118,6 +126,7 @@ internal fun MeProfileHero(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
+                    val editInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = onEditProfile,
                         shape = CircleShape,
@@ -125,6 +134,8 @@ internal fun MeProfileHero(
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
                         shadowElevation = AppElevation.Floating,
+                        interactionSource = editInteraction,
+                        modifier = Modifier.hyperSpringPress(editInteraction, pressedScale = 0.94f),
                     ) {
                         Row(
                             modifier = Modifier
@@ -138,6 +149,7 @@ internal fun MeProfileHero(
                                 contentDescription = null,
                                 tint = coverInk,
                                 size = 15.dp,
+                                interactionSource = editInteraction,
                             )
                             Text(
                                 text = "编辑",
@@ -148,7 +160,8 @@ internal fun MeProfileHero(
                             )
                         }
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(10.dp))
+                    val settingsInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = onOpenSettings,
                         shape = CircleShape,
@@ -156,7 +169,10 @@ internal fun MeProfileHero(
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
                         shadowElevation = AppElevation.Floating,
-                        modifier = Modifier.size(40.dp),
+                        interactionSource = settingsInteraction,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .hyperSpringPress(settingsInteraction, pressedScale = 0.92f),
                     ) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -167,6 +183,7 @@ internal fun MeProfileHero(
                                 contentDescription = "设置",
                                 tint = coverInk,
                                 size = 21.dp,
+                                interactionSource = settingsInteraction,
                             )
                         }
                     }

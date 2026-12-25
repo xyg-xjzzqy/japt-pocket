@@ -8,6 +8,7 @@ import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
+import com.japt.pocket.v2.domain.chat.ChatUser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -33,6 +34,10 @@ data class ChatUiMessage(
     val sentAt: Long,
     val outgoing: Boolean,
     val delivery: ChatDelivery,
+    val revision: Long = 0L,
+    val recalled: Boolean = false,
+    val recalledAt: Long? = null,
+    val senderAvatarVersion: Int = 0,
 )
 
 data class ChatUiState(
@@ -46,11 +51,15 @@ data class ChatUiState(
     val loadError: String? = null,
     val sendError: String? = null,
     val authExpired: Boolean = false,
-    val showNicknameDialog: Boolean = false,
-    val nicknameDraft: String = "",
-    val nicknameSaving: Boolean = false,
-    val nicknameError: String? = null,
-)
+    val profiles: Map<String, ChatUser> = emptyMap(),
+    val serverTime: Long = 0L,
+    val mutedUntil: Long = 0L,
+    val recallingIds: Set<Long> = emptySet(),
+    val actionError: String? = null,
+) {
+    val avatar: String get() = profiles[userId]?.avatar.orEmpty()
+    val muted: Boolean get() = mutedUntil > serverTime && serverTime > 0L
+}
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
@@ -63,6 +72,7 @@ class ChatViewModel @Inject constructor(
     private val refreshMutex = Mutex()
     /** 当前 UI 状态所属的聊天 token；token 变化时绝不复用旧消息或旧昵称。 */
     private var boundToken: String? = null
+    private var resetEpoch: Long? = null
 
     /**
      * 仅在页面处于前台时轮询。进入时立即刷新一次，随后每 2 秒增量拉取；
@@ -126,15 +136,54 @@ class ChatViewModel @Inject constructor(
             if (_state.value.messages.any { it.serverId == null && it.delivery == ChatDelivery.Sending }) {
                 return
             }
-            val afterId = _state.value.messages.mapNotNull { it.serverId }.maxOrNull()
+            val tracked = _state.value.messages.filter { it.serverId != null }
+            // 新协议按 revision 增量同步（含撤回/删除产生的墓碑）；兼容旧服务端/旧测试消息时退回 id。
+            val afterId = tracked.mapNotNull { it.revision.takeIf { revision -> revision > 0L } }.maxOrNull()
+                ?: tracked.mapNotNull { it.serverId }.maxOrNull()
             val page = repository.listMessages(afterId = afterId, limit = 100, expectedToken = session.token)
             if (boundToken != session.token) return
+            val current = _state.value
+            val knownProfiles = current.profiles + listOfNotNull(page.me).associateBy { it.id }
+            // 只拉取头像版本比本地缓存更新的发送者。历史消息保存的是当时版本，不能因此每轮都重拉。
+            val needProfiles = page.messages.asSequence()
+                .filter { it.senderId != page.me?.id && it.senderAvatarVersion > 0 }
+                .filter { it.senderAvatarVersion > (knownProfiles[it.senderId]?.avatarVersion ?: -1) }
+                .map { it.senderId }
+                .toSet()
+            val fetchedProfiles = if (needProfiles.isEmpty()) {
+                emptyList()
+            } else {
+                try {
+                    repository.listUsers(needProfiles, session.token)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: ChatStaleSessionException) {
+                    throw e
+                } catch (e: ChatAuthExpiredException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 头像只是附属信息，服务端此接口临时失败不能阻断消息同步；下轮仍会重试。
+                    emptyList()
+                }
+            }
+            if (boundToken != session.token) return
+            val epochChanged = resetEpoch?.let { it != page.resetEpoch } == true
+            resetEpoch = page.resetEpoch
             _state.update { current ->
+                val userId = current.userId.ifBlank { session.userId }
+                val me = page.me
+                val profiles = current.profiles + fetchedProfiles.associateBy { it.id } + listOfNotNull(me).associateBy { it.id }
+                val existing = if (epochChanged) emptyList() else current.messages
                 current.copy(
-                    userId = session.userId,
-                    nickname = if (current.nickname.isBlank()) session.nickname else current.nickname,
+                    userId = userId,
+                    nickname = me?.nickname?.takeIf { it.isNotBlank() }
+                        ?: if (current.nickname.isBlank()) session.nickname else current.nickname,
                     online = page.online,
-                    messages = mergeChatMessages(current.messages, page.messages, current.userId.ifBlank { session.userId }),
+                    messages = mergeChatMessages(existing, page.messages, userId),
+                    profiles = profiles,
+                    serverTime = page.serverTime,
+                    mutedUntil = me?.mutedUntil ?: current.mutedUntil,
+                    recallingIds = if (epochChanged) emptySet() else current.recallingIds,
                     initialLoading = false,
                     loadError = null,
                     authExpired = false,
@@ -176,6 +225,10 @@ class ChatViewModel @Inject constructor(
     fun sendMessage() {
         val text = _state.value.input.trim()
         if (text.isEmpty()) return
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法发送消息") }
+            return
+        }
         val session = repository.currentSession()
         if (session == null) {
             boundToken = null
@@ -197,6 +250,7 @@ class ChatViewModel @Inject constructor(
             sentAt = System.currentTimeMillis(),
             outgoing = true,
             delivery = ChatDelivery.Sending,
+            senderAvatarVersion = _state.value.profiles[session.userId]?.avatarVersion ?: 0,
         )
         _state.update {
             it.copy(
@@ -209,6 +263,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun retryMessage(clientId: String) {
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法发送消息") }
+            return
+        }
         val message = _state.value.messages.firstOrNull {
             it.clientId == clientId && it.serverId == null && it.delivery == ChatDelivery.Failed
         } ?: return
@@ -244,6 +302,10 @@ class ChatViewModel @Inject constructor(
                         sentAt = sent.sentAt,
                         outgoing = sent.senderId == current.userId.ifBlank { pending.senderId },
                         delivery = ChatDelivery.Sent,
+                        revision = sent.revision,
+                        recalled = sent.recalled,
+                        recalledAt = sent.recalledAt,
+                        senderAvatarVersion = sent.senderAvatarVersion,
                     )
                     val withoutOld = current.messages.filterNot {
                         it.clientId == pending.clientId || (it.serverId != null && it.serverId == sent.id)
@@ -291,75 +353,67 @@ class ChatViewModel @Inject constructor(
         _state.update { it.copy(sendError = null) }
     }
 
-    fun openNicknameDialog() {
-        _state.update {
-            it.copy(
-                showNicknameDialog = true,
-                nicknameDraft = it.nickname,
-                nicknameError = null,
-            )
-        }
+    fun dismissActionError() {
+        _state.update { it.copy(actionError = null) }
     }
 
-    fun updateNicknameDraft(value: String) {
-        if (value.codePointCount(0, value.length) > MAX_NICKNAME_LENGTH + 4) return
-        _state.update { it.copy(nicknameDraft = value, nicknameError = null) }
-    }
-
-    fun closeNicknameDialog() {
-        if (_state.value.nicknameSaving) return
-        _state.update { it.copy(showNicknameDialog = false, nicknameError = null) }
-    }
-
-    fun saveNickname() {
-        val current = _state.value
-        if (current.nicknameSaving) return
-        val nickname = current.nicknameDraft.trim()
-        val validation = chatNicknameError(nickname)
-        if (validation != null) {
-            _state.update { it.copy(nicknameError = validation) }
-            return
-        }
-        _state.update { it.copy(nicknameSaving = true, nicknameError = null) }
+    fun recallMessage(clientId: String) {
+        val message = _state.value.messages.firstOrNull { it.clientId == clientId } ?: return
+        val serverId = message.serverId ?: return
+        if (!message.outgoing || message.recalled || message.delivery != ChatDelivery.Sent) return
+        if (serverId in _state.value.recallingIds) return
         val session = repository.currentSession()
         if (session == null) {
-            expireSession(null, null)
+            expireSession(boundToken, null)
             return
         }
         resetIfSessionChanged(session)
+        _state.update {
+            it.copy(recallingIds = it.recallingIds + serverId, actionError = null)
+        }
         viewModelScope.launch {
             try {
-                val user = repository.updateNickname(nickname, session.token)
+                val recalled = repository.recallMessage(serverId, session.token)
                 if (boundToken != session.token) return@launch
-                _state.update {
-                    it.copy(
-                        nickname = user.nickname,
-                        nicknameDraft = user.nickname,
-                        nicknameSaving = false,
-                        showNicknameDialog = false,
-                        nicknameError = null,
+                _state.update { current ->
+                    current.copy(
+                        messages = mergeChatMessages(
+                            current.messages,
+                            listOf(recalled.copy(recalled = true)),
+                            current.userId.ifBlank { session.userId },
+                        ),
+                        recallingIds = current.recallingIds - serverId,
+                        actionError = null,
                     )
                 }
             } catch (ce: CancellationException) {
-                if (boundToken == session.token) _state.update { it.copy(nicknameSaving = false) }
+                if (boundToken == session.token) {
+                    _state.update { it.copy(recallingIds = it.recallingIds - serverId) }
+                }
                 throw ce
             } catch (_: ChatStaleSessionException) {
+                _state.update { it.copy(recallingIds = it.recallingIds - serverId) }
                 adoptActiveSessionOrExpire(session.token)
             } catch (e: ChatAuthExpiredException) {
+                _state.update { it.copy(recallingIds = it.recallingIds - serverId) }
                 if (boundToken != session.token) return@launch
-                _state.update { it.copy(nicknameSaving = false) }
                 expireSession(session.token, e.message)
             } catch (e: ChatException) {
                 if (boundToken != session.token) return@launch
                 _state.update {
                     it.copy(
-                        nicknameSaving = false,
-                        nicknameError = e.message ?: "昵称修改失败，请稍后重试",
+                        recallingIds = it.recallingIds - serverId,
+                        actionError = e.message ?: "消息撤回失败，请稍后重试",
                     )
                 }
             } catch (_: Exception) {
                 if (boundToken != session.token) return@launch
-                _state.update { it.copy(nicknameSaving = false, nicknameError = "昵称修改失败，请稍后重试") }
+                _state.update {
+                    it.copy(
+                        recallingIds = it.recallingIds - serverId,
+                        actionError = "消息撤回失败，请稍后重试",
+                    )
+                }
             }
         }
     }
@@ -367,6 +421,7 @@ class ChatViewModel @Inject constructor(
     private fun resetIfSessionChanged(session: ChatSession) {
         if (boundToken == session.token) return
         boundToken = session.token
+        resetEpoch = null
         // token 属于另一轮会话：丢弃旧消息、待发送气泡、草稿与弹窗，避免跨会话串数据。
         _state.value = ChatUiState(
             userId = session.userId,
@@ -404,7 +459,6 @@ class ChatViewModel @Inject constructor(
     private companion object {
         const val POLL_INTERVAL_MS = 2_000L
         const val MAX_MESSAGE_LENGTH = 500
-        const val MAX_NICKNAME_LENGTH = 16
     }
 }
 
@@ -417,6 +471,23 @@ internal fun chatNicknameError(nickname: String): String? {
     }
 }
 
+internal fun chatAvatarError(dataUrl: String): String? {
+    if (dataUrl.length > MAX_AVATAR_DATA_URL_CHARS) return "头像图片过大，请换一张更小的图片"
+    val prefix = when {
+        dataUrl.startsWith("data:image/jpeg;base64,") -> "data:image/jpeg;base64,"
+        dataUrl.startsWith("data:image/png;base64,") -> "data:image/png;base64,"
+        dataUrl.startsWith("data:image/webp;base64,") -> "data:image/webp;base64,"
+        else -> return "头像格式不支持，请重新选择"
+    }
+    val payload = dataUrl.removePrefix(prefix)
+    if (payload.isEmpty() || payload.any { it !in 'A'..'Z' && it !in 'a'..'z' && it !in '0'..'9' && it != '+' && it != '/' && it != '=' }) {
+        return "头像图片数据无效，请重新选择"
+    }
+    return null
+}
+
+private const val MAX_AVATAR_DATA_URL_CHARS = 44_000
+
 internal fun sortChatMessages(messages: List<ChatUiMessage>): List<ChatUiMessage> =
     messages.sortedWith(
         compareBy<ChatUiMessage> { it.sentAt }
@@ -428,7 +499,7 @@ internal fun sortChatMessages(messages: List<ChatUiMessage>): List<ChatUiMessage
  * 合并服务端增量消息：服务端 id 是唯一键；如果轮询先于发送响应带回自己刚发的消息，
  * 则按发送者与文本认领对应的本地乐观消息，避免短暂显示双气泡。
  */
-    internal fun mergeChatMessages(
+internal fun mergeChatMessages(
     existing: List<ChatUiMessage>,
     incoming: List<ChatMessage>,
     userId: String,
@@ -437,13 +508,20 @@ internal fun sortChatMessages(messages: List<ChatUiMessage>): List<ChatUiMessage
     for (message in incoming) {
         val sameServer = result.indexOfFirst { it.serverId == message.id }
         if (sameServer >= 0) {
-            result[sameServer] = result[sameServer].copy(
+            val old = result[sameServer]
+            // 撤回/管理员删除后的墓碑不接收乱序到达的旧明文快照，避免“已撤回”又被还原。
+            val keepTombstone = old.recalled
+            result[sameServer] = old.copy(
                 senderId = message.senderId,
                 senderName = message.senderName,
-                text = message.text,
+                text = if (keepTombstone && !message.recalled) "" else message.text,
                 sentAt = message.sentAt,
                 outgoing = message.senderId == userId,
                 delivery = ChatDelivery.Sent,
+                revision = maxOf(old.revision, message.revision),
+                recalled = old.recalled || message.recalled,
+                recalledAt = message.recalledAt ?: old.recalledAt,
+                senderAvatarVersion = maxOf(old.senderAvatarVersion, message.senderAvatarVersion),
             )
             continue
         }
@@ -452,7 +530,7 @@ internal fun sortChatMessages(messages: List<ChatUiMessage>): List<ChatUiMessage
             // 失败气泡更不能靠文本猜测（否则会把已落库的另一条误标成失败）。
             val candidates = result.withIndex().filter {
                 it.value.serverId == null && it.value.outgoing && it.value.text == message.text &&
-                    it.value.delivery == ChatDelivery.Sending
+                    it.value.delivery == ChatDelivery.Sending && !message.recalled
             }
             candidates.singleOrNull()?.index ?: -1
         } else {
@@ -467,6 +545,10 @@ internal fun sortChatMessages(messages: List<ChatUiMessage>): List<ChatUiMessage
             sentAt = message.sentAt,
             outgoing = message.senderId == userId,
             delivery = ChatDelivery.Sent,
+            revision = message.revision,
+            recalled = message.recalled,
+            recalledAt = message.recalledAt,
+            senderAvatarVersion = message.senderAvatarVersion,
         )
         if (pendingIndex >= 0) result[pendingIndex] = mapped else result.add(mapped)
     }

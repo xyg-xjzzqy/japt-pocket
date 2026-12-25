@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.core.designsystem
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -178,6 +179,19 @@ object MorphIconEngine {
     const val SAMPLE_COUNT = 48
     private const val CURVE_FLATTEN_STEPS = 20
     private const val KAPPA = 0.5522847498f
+    private const val PLAN_CACHE_LIMIT = 256
+
+    private val glyphPlanCache = ConcurrentHashMap<Pair<MorphGlyph, MorphGlyph>, MorphPlan>()
+
+    /** Cached MorphPlan between two settled [MorphGlyph]s (avoids repeated Hungarian + Procrustes work). */
+    fun planMorph(from: MorphGlyph, to: MorphGlyph): MorphPlan {
+        val key = from to to
+        glyphPlanCache[key]?.let { return it }
+        val plan = planMorph(from.compiled.sampled, to.compiled.sampled)
+        if (glyphPlanCache.size >= PLAN_CACHE_LIMIT) glyphPlanCache.clear()
+        glyphPlanCache[key] = plan
+        return plan
+    }
 
     fun compile(specs: List<StrokeSpec>): CompiledGlyph {
         val analytical = ArrayList<AnalyticalSubpath>(specs.size * 2)
@@ -904,7 +918,9 @@ object MorphIconEngine {
                 pts[i * 2] = px
                 pts[i * 2 + 1] = py
                 if (i > 0) {
-                    minLen += hypot((px - pts[(i - 1) * 2]).toDouble(), (py - pts[(i - 1) * 2 + 1]).toDouble()).toFloat()
+                    val dx = px - pts[(i - 1) * 2]
+                    val dy = py - pts[(i - 1) * 2 + 1]
+                    minLen += sqrt(dx * dx + dy * dy)
                 }
             }
             out.add(
@@ -920,6 +936,73 @@ object MorphIconEngine {
             )
         }
         return out
+    }
+
+    /**
+     * Zero-allocation frame evaluation into caller-owned [scratchPoints] for hot Compose draw loops.
+     */
+    internal inline fun evaluateInto(
+        plan: MorphPlan,
+        t: Float,
+        scratchPoints: FloatArray,
+        onSubpath: (
+            points: FloatArray,
+            pointCount: Int,
+            closed: Boolean,
+            fillable: Boolean,
+            length: Float,
+            alpha: Float,
+        ) -> Unit,
+    ) {
+        val clampedT = t.coerceIn(0f, 1f)
+        val wA = 1f - t
+        val wB = t
+        for (pair in plan.pairs) {
+            val alpha = when (pair.alphaMode) {
+                SubpathAlphaMode.SOLID -> pair.fromAlpha + (pair.toAlpha - pair.fromAlpha) * clampedT
+                SubpathAlphaMode.FADE_IN -> ((clampedT / 0.42f).coerceIn(0f, 1f)) * pair.toAlpha
+                SubpathAlphaMode.FADE_OUT -> ((1f - (clampedT - 0.58f) / 0.42f).coerceIn(0f, 1f)) * pair.fromAlpha
+            }
+            val n = pair.fromLocal.size / 2
+            val pts = if (scratchPoints.size >= n * 2) scratchPoints else FloatArray(n * 2)
+            val cx = pair.fromCentroidX + (pair.toCentroidX - pair.fromCentroidX) * t
+            val cy = pair.fromCentroidY + (pair.toCentroidY - pair.fromCentroidY) * t
+
+            val angleA = t * pair.optimalAngleRad
+            val angleB = (t - 1f) * pair.optimalAngleRad
+            val cosA = cos(angleA.toDouble()).toFloat()
+            val sinA = sin(angleA.toDouble()).toFloat()
+            val cosB = cos(angleB.toDouble()).toFloat()
+            val sinB = sin(angleB.toDouble()).toFloat()
+
+            var minLen = 0f
+            var prevX = 0f
+            var prevY = 0f
+            for (i in 0 until n) {
+                val ax = pair.fromLocal[i * 2]
+                val ay = pair.fromLocal[i * 2 + 1]
+                val bx = pair.toLocal[i * 2]
+                val by = pair.toLocal[i * 2 + 1]
+
+                val rax = ax * cosA - ay * sinA
+                val ray = ax * sinA + ay * cosA
+                val rbx = bx * cosB - by * sinB
+                val rby = bx * sinB + by * cosB
+
+                val px = cx + wA * rax + wB * rbx
+                val py = cy + wA * ray + wB * rby
+                pts[i * 2] = px
+                pts[i * 2 + 1] = py
+                if (i > 0) {
+                    val dx = px - prevX
+                    val dy = py - prevY
+                    minLen += sqrt(dx * dx + dy * dy)
+                }
+                prevX = px
+                prevY = py
+            }
+            onSubpath(pts, n, pair.closed, pair.fillable, minLen, alpha)
+        }
     }
 
     /**
@@ -1065,7 +1148,9 @@ object MorphIconEngine {
         idxA: Int,
         idxB: Int,
     ): Float {
-        val dist = hypot((a.centroidX - b.centroidX).toDouble(), (a.centroidY - b.centroidY).toDouble()).toFloat()
+        val dx = a.centroidX - b.centroidX
+        val dy = a.centroidY - b.centroidY
+        val dist = sqrt(dx * dx + dy * dy)
         val lenDiff = abs(a.length - b.length)
         val closedPenalty = if (a.closed != b.closed) 2.2f else 0f
         // Tiny deterministic index tie-breaker keeps concentric symmetric strokes (e.g. Plus -> Close) spinning in unison!

@@ -8,6 +8,7 @@ import com.japt.pocket.v2.data.db.EncryptedCacheDao
 import com.japt.pocket.v2.data.db.EncryptedCacheEntity
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.library.LibClient
+import com.japt.pocket.v2.data.library.LibraryRepository
 import com.japt.pocket.v2.data.library.LibLoan
 import com.japt.pocket.v2.data.library.LibLoansSnapshot
 import com.japt.pocket.v2.data.library.LibRenewResult
@@ -144,7 +145,7 @@ class LibraryRenewViewModelTest {
     /** 先走完初始的延时刷新，后续每个测试只由显式操作和响应闸门推进。 */
     private fun TestScope.boot(initialLoans: List<LibLoan>): LibraryViewModel {
         cachedLoans.value = snapshot(initialLoans, updatedAt = 1_000L)
-        val model = LibraryViewModel(lib, auth, cache)
+        val model = LibraryViewModel(LibraryRepository(lib, cache), auth)
         vm = model
         stateJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { model.state.collect { } }
         advanceUntilIdle()

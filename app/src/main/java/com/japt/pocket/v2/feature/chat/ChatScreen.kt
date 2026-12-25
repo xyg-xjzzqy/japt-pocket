@@ -1,5 +1,10 @@
 package com.japt.pocket.v2.feature.chat
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.util.LruCache
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +13,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,16 +63,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -84,12 +95,15 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenProfileSettings: () -> Unit,
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -97,10 +111,10 @@ fun ChatScreen(
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val reduceMotion = rememberReduceMotion()
+    var initialPositioned by remember { mutableStateOf(false) }
     // 入场错峰序号：同一批新到的消息拿 0,1,2… 连续序号，已在屏上的消息保持原序号。
     val entranceTracker = remember { ChatEntranceTracker() }
     val entranceOrders = entranceTracker.resolve(state.messages)
-
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -125,13 +139,31 @@ fun ChatScreen(
         snackbar.showSnackbar(message)
     }
 
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(state.actionError) {
+        val message = state.actionError ?: return@LaunchedEffect
+        viewModel.dismissActionError()
+        snackbar.showSnackbar(message)
+    }
+
+    LaunchedEffect(state.messages.isEmpty(), state.messages.size) {
+        if (state.messages.isEmpty()) {
+            initialPositioned = false
+            return@LaunchedEffect
+        }
+        if (!initialPositioned) {
+            // LazyColumn 还包含频道介绍卡，等首帧完成布局后直接定位到真正的最后一项。
+            val count = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            listState.scrollToItem(count - 1)
+            initialPositioned = true
+            return@LaunchedEffect
+        }
         val info = listState.layoutInfo
+        val count = info.totalItemsCount
+        if (count == 0) return@LaunchedEffect
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-        val nearBottom = info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 3
+        val nearBottom = lastVisible >= count - 3
         if (nearBottom || state.messages.lastOrNull()?.outgoing == true) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+            listState.animateScrollToItem(count - 1)
         }
     }
 
@@ -139,7 +171,7 @@ fun ChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -149,16 +181,21 @@ fun ChatScreen(
                 enabled = !state.authExpired,
                 onBack = onBack,
                 onRefresh = viewModel::refreshNow,
-                onEditNickname = viewModel::openNicknameDialog,
+                onOpenProfileSettings = onOpenProfileSettings,
             )
         },
         bottomBar = {
             if (!state.authExpired) {
-                ChatComposer(
-                    value = state.input,
-                    onValueChange = viewModel::onInputChange,
-                    onSend = viewModel::sendMessage,
-                )
+                Column {
+                    if (state.muted) ChatMutedBanner(state.mutedUntil)
+                    ChatComposer(
+                        value = state.input,
+                        onValueChange = viewModel::onInputChange,
+                        onSend = viewModel::sendMessage,
+                        enabled = !state.muted,
+                        muted = state.muted,
+                    )
+                }
             }
         },
     ) { padding ->
@@ -215,7 +252,14 @@ fun ChatScreen(
                                     message = message,
                                     showTime = showTime,
                                     staggerIndex = entranceOrders[message.clientId] ?: 0,
+                                    avatar = if (message.outgoing) {
+                                        state.avatar
+                                    } else {
+                                        state.profiles[message.senderId]?.avatar.orEmpty()
+                                    },
+                                    recalling = message.serverId in state.recallingIds,
                                     onRetry = { viewModel.retryMessage(message.clientId) },
+                                    onRecall = { viewModel.recallMessage(message.clientId) },
                                 )
                             }
                         }
@@ -225,16 +269,6 @@ fun ChatScreen(
         }
     }
 
-    if (state.showNicknameDialog) {
-        ChatNicknameDialog(
-            draft = state.nicknameDraft,
-            saving = state.nicknameSaving,
-            error = state.nicknameError,
-            onDraftChange = viewModel::updateNicknameDraft,
-            onDismiss = viewModel::closeNicknameDialog,
-            onConfirm = viewModel::saveNickname,
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -245,7 +279,7 @@ private fun ChatTopBar(
     enabled: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onEditNickname: () -> Unit,
+    onOpenProfileSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = rememberReduceMotion()
@@ -255,7 +289,7 @@ private fun ChatTopBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 title = {
                     Column {
-                        Text("校园聊天", fontWeight = FontWeight.Bold)
+                        Text("聊天室", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
@@ -291,8 +325,8 @@ private fun ChatTopBar(
                                 MorphIcon(AppIcons.Refresh, contentDescription = "刷新消息")
                             }
                         }
-                        IconButton(onClick = onEditNickname) {
-                            MorphIcon(AppIcons.Edit, contentDescription = "修改聊天昵称")
+                        IconButton(onClick = onOpenProfileSettings) {
+                            MorphIcon(AppIcons.Settings, contentDescription = "聊天资料设置")
                         }
                     }
                 },
@@ -344,9 +378,9 @@ private fun ChannelIntroCard() {
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("吉职校园频道", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("公共聊天室", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "公共聊天室 · 友善交流，请勿发送账号密码等敏感信息",
+                    "轻松交流，友善发言 · 请勿发送账号密码等敏感信息",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -360,7 +394,10 @@ private fun ChatMessageItem(
     message: ChatUiMessage,
     showTime: Boolean,
     staggerIndex: Int,
+    avatar: String,
+    recalling: Boolean,
     onRetry: () -> Unit,
+    onRecall: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = rememberReduceMotion()
@@ -410,13 +447,32 @@ private fun ChatMessageItem(
                 }
             }
         }
+        if (message.recalled) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).then(metaMotion),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceContainerHigh.copy(alpha = 0.72f),
+                ) {
+                    Text(
+                        if (message.outgoing) "你撤回了一条消息" else "${message.senderName} 撤回了一条消息",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            return
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).then(bodyMotion),
             horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Top,
         ) {
             if (!message.outgoing) {
-                ChatAvatar(name = message.senderName, seed = message.senderId, outgoing = false)
+                ChatAvatar(name = message.senderName, seed = message.senderId, outgoing = false, avatar = avatar)
                 Spacer(Modifier.width(8.dp))
             }
             Column(
@@ -490,19 +546,36 @@ private fun ChatMessageItem(
                             )
                         }
                     }
+                } else if (message.outgoing && message.delivery == ChatDelivery.Sent) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        if (recalling) "撤回中…" else "撤回",
+                        modifier = metaMotion
+                            .clickable(enabled = !recalling, onClick = onRecall)
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
             }
             if (message.outgoing) {
                 Spacer(Modifier.width(8.dp))
-                ChatAvatar(name = message.senderName, seed = message.senderId, outgoing = true)
+                ChatAvatar(name = message.senderName, seed = message.senderId, outgoing = true, avatar = avatar)
             }
         }
     }
 }
 
 @Composable
-private fun ChatAvatar(name: String, seed: String, outgoing: Boolean) {
+internal fun ChatAvatar(
+    name: String,
+    seed: String,
+    outgoing: Boolean,
+    avatar: String = "",
+    size: Dp = 34.dp,
+) {
     val colors = MaterialTheme.colorScheme
+    val bitmap = remember(avatar) { ChatAvatarBitmaps.load(avatar) }
     val styles = remember(colors) {
         listOf(
             colors.primaryContainer to colors.onPrimaryContainer,
@@ -515,17 +588,64 @@ private fun ChatAvatar(name: String, seed: String, outgoing: Boolean) {
     else styles[(seed.hashCode() and Int.MAX_VALUE) % styles.size]
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(size)
             .clip(CircleShape)
             .background(pair.first),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = name.trim().take(1).ifEmpty { "吉" },
-            color = pair.second,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-        )
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "$name 的头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Text(
+                text = name.trim().take(1).ifEmpty { "聊" },
+                color = pair.second,
+                style = if (size.value >= 56f) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+private object ChatAvatarBitmaps {
+    private val cache = object : LruCache<String, ImageBitmap>(64) {}
+
+    fun load(dataUrl: String): ImageBitmap? {
+        if (dataUrl.isBlank()) return null
+        cache.get(dataUrl)?.let { return it }
+        if (chatAvatarError(dataUrl) != null) return null
+        val comma = dataUrl.indexOf(',')
+        if (comma < 0) return null
+        return runCatching {
+            val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+            bitmap.asImageBitmap().also { cache.put(dataUrl, it) }
+        }.getOrNull()
+    }
+}
+
+@Composable
+private fun ChatMutedBanner(mutedUntil: Long) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MorphIcon(AppIcons.Lock, contentDescription = null, size = 16.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "你已被禁言，预计 ${formatMuteUntil(mutedUntil)} 解除，暂时无法发送消息",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
@@ -534,6 +654,8 @@ private fun ChatComposer(
     value: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
+    enabled: Boolean,
+    muted: Boolean,
 ) {
     val reduceMotion = rememberReduceMotion()
     Surface(
@@ -555,15 +677,16 @@ private fun ChatComposer(
                     value = value,
                     onValueChange = onValueChange,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("说点什么…") },
+                    enabled = enabled,
+                    placeholder = { Text(if (muted) "禁言期间无法发言" else "说点什么…") },
                     maxLines = 4,
                     shape = RoundedCornerShape(AppRadii.Artwork),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (value.isNotBlank()) onSend() }),
+                    keyboardActions = KeyboardActions(onSend = { if (enabled && value.isNotBlank()) onSend() }),
                 )
                 FilledIconButton(
                     onClick = onSend,
-                    enabled = value.isNotBlank(),
+                    enabled = enabled && value.isNotBlank(),
                     modifier = Modifier.padding(bottom = 4.dp).size(48.dp),
                     shape = CircleShape,
                     colors = IconButtonDefaults.filledIconButtonColors(
@@ -602,61 +725,6 @@ private fun ChatComposer(
 }
 
 @Composable
-private fun ChatNicknameDialog(
-    draft: String,
-    saving: Boolean,
-    error: String?,
-    onDraftChange: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val length = remember(draft) { draft.codePointCount(0, draft.length) }
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("修改聊天昵称") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                HyperTextField(
-                    value = draft,
-                    onValueChange = onDraftChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !saving,
-                    singleLine = true,
-                    label = { Text("昵称") },
-                    supportingText = {
-                        Text(if (length > 16) "已超出 ${length - 16} 个字" else "$length/16")
-                    },
-                    isError = error != null || length > 16 || length == 0,
-                )
-                if (!error.isNullOrBlank()) {
-                    Text(
-                        error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onConfirm, enabled = !saving) {
-                if (saving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(if (saving) "保存中…" else "保存")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
-        },
-    )
-}
-
-@Composable
 private fun ChatLoadingState() {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -665,7 +733,7 @@ private fun ChatLoadingState() {
     ) {
         CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 3.dp)
         Spacer(Modifier.height(12.dp))
-        Text("正在连接校园频道…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("正在连接聊天室…", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -695,7 +763,7 @@ private fun ChatEmptyState() {
         Text("还没有消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(5.dp))
         Text(
-            "来发第一条消息，和同学打个招呼吧",
+            "来发第一条消息，和大家打个招呼吧",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -836,5 +904,17 @@ private fun formatChatTime(epochMillis: Long): String {
             val date = time.format(DateTimeFormatter.ofPattern("M月d日", Locale.getDefault()))
             if (time.year == today.year) "$date $timePart" else "${time.year}年$date $timePart"
         }
+    }
+}
+
+private fun formatMuteUntil(epochMillis: Long): String {
+    val zone = ZoneId.systemDefault()
+    val time = Instant.ofEpochMilli(epochMillis).atZone(zone)
+    val today = LocalDate.now(zone)
+    val clock = time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))
+    return when (time.toLocalDate()) {
+        today -> "今天 $clock"
+        today.plusDays(1) -> "明天 $clock"
+        else -> "${time.monthValue}月${time.dayOfMonth}日 $clock"
     }
 }

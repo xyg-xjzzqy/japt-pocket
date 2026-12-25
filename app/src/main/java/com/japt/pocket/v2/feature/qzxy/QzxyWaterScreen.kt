@@ -1,11 +1,12 @@
 package com.japt.pocket.v2.feature.qzxy
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import com.japt.pocket.v2.core.designsystem.copyPlainText
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
@@ -1079,7 +1081,7 @@ fun QzxyWaterScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = appScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -1215,7 +1217,7 @@ fun QzxyWaterScreen(
                     item(key = "actions") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             HyperSecondaryButton(
                                 onClick = onOpenScan,
@@ -1224,7 +1226,7 @@ fun QzxyWaterScreen(
                             ) {
                                 MorphIcon(AppIcons.QrCodeScanner, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
-                                Text("扫码绑定", style = MaterialTheme.typography.labelMedium)
+                                Text("扫码绑定", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             HyperSecondaryButton(
                                 onClick = {
@@ -1238,7 +1240,7 @@ fun QzxyWaterScreen(
                             ) {
                                 MorphIcon(AppIcons.Bluetooth, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
-                                Text("附近蓝牙", style = MaterialTheme.typography.labelMedium)
+                                Text("附近蓝牙", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             HyperSecondaryButton(
                                 onClick = { showUseCodeSheet = true },
@@ -1247,7 +1249,7 @@ fun QzxyWaterScreen(
                             ) {
                                 MorphIcon(AppIcons.Key, contentDescription = null, size = 16.dp)
                                 Spacer(Modifier.width(4.dp))
-                                Text("使用码", style = MaterialTheme.typography.labelMedium)
+                                Text("使用码", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1287,35 +1289,44 @@ fun QzxyWaterScreen(
                         }
                     }
 
-                    // 近期用水账单
+                    // 近期用水账单（合并为单卡分组列表，避免每条账单套独立大卡片造成视觉稀疏）
                     if (state.wallet.bills.isNotEmpty()) {
-                        item(key = "bill_hdr") {
-                            ExpressiveSectionHeader(title = "近期消费账单（${state.wallet.bills.size}）")
-                        }
-                        items(state.wallet.bills.take(20), key = { "${it.orderId}_${it.consumeDate}" }) { bill ->
-                            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = bill.description,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = bill.consumeDate,
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                        item(key = "bills_group") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ExpressiveSectionHeader(title = "近期消费账单（${state.wallet.bills.size}）")
+                                val bills = state.wallet.bills.take(20)
+                                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                                    bills.forEachIndexed { idx, bill ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 10.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = bill.description,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = bill.consumeDate,
+                                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "-¥${bill.consumeMoneyYuan}",
+                                                style = MaterialTheme.typography.titleSmall.tabular(),
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "-¥${bill.consumeMoneyYuan}",
-                                        style = MaterialTheme.typography.titleSmall.tabular(),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
                                 }
                             }
                         }
@@ -1344,7 +1355,13 @@ fun QzxyWaterScreen(
                     if (state.bleScanning) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
-                        TextButton(onClick = viewModel::startBleScan) { Text("重新扫描") }
+                        HyperInlineAction(
+                            onClick = viewModel::startBleScan,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text("重新扫描")
+                        }
                     }
                 }
                 Text(
@@ -1428,10 +1445,7 @@ fun QzxyWaterScreen(
                         }
                         uc?.useCode?.takeIf { it.isNotBlank() }?.let { code ->
                             MorphCopyIconButton(
-                                onCopy = {
-                                    val cm = context.getSystemService(ClipboardManager::class.java)
-                                    cm?.setPrimaryClip(ClipData.newPlainText("use_code", code))
-                                },
+                                onCopy = { context.copyPlainText("use_code", code) },
                                 contentDescription = "复制使用码",
                                 iconSize = 20.dp,
                             )
@@ -1782,6 +1796,7 @@ private fun QzxyActiveOrderCard(
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = when {
                     pendingHint != null -> "待确认"
@@ -1790,6 +1805,8 @@ private fun QzxyActiveOrderCard(
                 },
                 style = if (pendingHint != null || autoStopped) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall.tabular(),
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         if (pendingHint != null) {
@@ -1810,22 +1827,28 @@ private fun QzxyActiveOrderCard(
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            Button(
-                onClick = onRefreshState,
-                enabled = !busy,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("刷新水表状态")
-            }
-            Spacer(Modifier.height(8.dp))
-            HyperSecondaryButton(
-                onClick = onStop,
-                enabled = !busy,
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("停止用水并结算")
+                Button(
+                    onClick = onRefreshState,
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("刷新状态", maxLines = 1, softWrap = false)
+                }
+                HyperSecondaryButton(
+                    onClick = onStop,
+                    enabled = !busy,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("停止并结算", maxLines = 1, softWrap = false)
+                }
             }
         } else {
             Spacer(Modifier.height(14.dp))

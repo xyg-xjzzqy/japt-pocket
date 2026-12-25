@@ -350,10 +350,16 @@ class ParcelViewModel internal constructor(
             // 账本尚未追上 credentials：等 onCredentials 清掉旧账号并触发新列表刷新，不用新凭据去查旧卡片。
             return
         }
-        if (!repository.capabilities(platform).supportsPickupCode) {
+        // 顺丰校园 MIMP 链路没有按运单号单查取件码的接口（取件码仅由列表直出）；
+        // 若仍触发单查会返回 null 并清空列表里本已有效的取件码。
+        val supportsSinglePickupQuery = repository.capabilities(platform).supportsPickupCode &&
+            !(platform == Platform.SF && cred.extra["mimp"] == "1")
+        if (!supportsSinglePickupQuery) {
             if (cached != null) {
                 // 无单查接口时，列表码已是该平台能提供的全部信息，保持只读缓存展示。
                 pickupPlatform = null
+            } else if (platform == Platform.SF) {
+                finishPickup(gen, target, null, PICKUP_NOT_FOUND_TEXT, null)
             } else {
                 finishPickup(gen, target, null, ParcelErrorPolicy.pickupUnsupportedMessage(platform), ParcelErrorKind.UNSUPPORTED)
             }

@@ -99,7 +99,8 @@ internal object NetworkClientFactory {
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
-            val target = "${request.url.host}${sanitizeDiagnosticPath(request.url.encodedPath)}"
+            val safePath = sanitizeDiagnosticPath(request.url.encodedPath)
+            val target = "${request.url.host}$safePath"
             val startedAt = System.nanoTime()
             return try {
                 val response = chain.proceed(request)
@@ -111,7 +112,7 @@ internal object NetworkClientFactory {
                 if (mirrorToLogcat) {
                     android.util.Log.d(
                         "japtv2",
-                        "${request.method} ${request.url.encodedPath} -> ${response.code}",
+                        "${request.method} $safePath -> ${response.code}",
                     )
                 }
                 response
@@ -124,7 +125,7 @@ internal object NetworkClientFactory {
                 if (mirrorToLogcat) {
                     android.util.Log.w(
                         "japtv2",
-                        "${request.method} ${request.url.encodedPath} failed: ${e.javaClass.simpleName}",
+                        "${request.method} $safePath failed: ${e.javaClass.simpleName}",
                     )
                 }
                 throw e

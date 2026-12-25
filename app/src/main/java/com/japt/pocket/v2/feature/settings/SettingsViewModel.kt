@@ -8,13 +8,15 @@ import com.japt.pocket.v2.core.diagnostics.DiagnosticLogExport
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.data.auth.AuthAccountInfo
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.domain.chat.ChatAccessState
 import com.japt.pocket.v2.domain.chat.ChatGateway
-import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.data.prefs.AppCacheRepository
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
 import com.japt.pocket.v2.core.designsystem.ThemePreset
+import com.japt.pocket.v2.core.designsystem.VisualStyle
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.update.ApkDownloadState
@@ -28,12 +30,14 @@ import com.japt.pocket.v2.data.update.UpdateSourceConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -49,23 +53,25 @@ data class UpdatePanelUiState(
 )
 
 data class ChatSettingsUiState(
+    val checking: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null,
-    val nickname: String = "",
-    /** 对话框由 ViewModel 保留，旋转屏幕/重建 Composable 后仍能看到在途状态或失败原因。 */
-    val showDialog: Boolean = false,
+    val studentId: String = "",
+    val access: ChatAccessState = ChatAccessState(),
+    val signedIn: Boolean = false,
+    val notice: String? = null,
 )
 
 sealed interface ChatSettingsEvent {
-    data object Enabled : ChatSettingsEvent
-    data object Disabled : ChatSettingsEvent
+    data object Entered : ChatSettingsEvent
+    data object SignedOut : ChatSettingsEvent
 }
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val uiPrefsStore: UiPrefsStore,
     private val authSession: AuthSessionController,
-    private val cacheStore: EncryptedCacheStore,
+    private val appCacheRepository: AppCacheRepository,
     private val updateRepository: AppUpdateRepository,
     private val homeLayoutEditCoordinator: HomeLayoutEditCoordinator,
     private val chatRepository: ChatGateway,
@@ -79,7 +85,7 @@ class SettingsViewModel @Inject constructor(
 
     val accountInfo: StateFlow<AuthAccountInfo> = authSession.accountInfo
 
-    val cachedSnapshotCount: StateFlow<Int> = cacheStore.observeEntryCount().stateIn(
+    val cachedSnapshotCount: StateFlow<Int> = appCacheRepository.observeCachedSnapshotCount().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = 0,
@@ -94,13 +100,46 @@ class SettingsViewModel @Inject constructor(
     private var downloadGeneration = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
     private val _chatState = MutableStateFlow(
-        ChatSettingsUiState(nickname = chatRepository.currentSession()?.nickname.orEmpty()),
+        ChatSettingsUiState(
+            studentId = authenticatedStudentId(accountInfo.value),
+            signedIn = false,
+        ),
     )
     val chatState: StateFlow<ChatSettingsUiState> = _chatState.asStateFlow()
 
     private val _chatEvents = MutableSharedFlow<ChatSettingsEvent>(extraBufferCapacity = 1)
     val chatEvents = _chatEvents.asSharedFlow()
     private var chatJob: Job? = null
+    private var chatRequestGeneration = 0L
+
+    init {
+        viewModelScope.launch {
+            var lastStudentId: String? = null
+            accountInfo.collectLatest { info ->
+                val studentId = authenticatedStudentId(info)
+                if (lastStudentId == studentId) return@collectLatest
+                val firstEmission = lastStudentId == null
+                lastStudentId = studentId
+                chatJob?.cancel()
+                chatRequestGeneration++
+                _chatState.update {
+                    ChatSettingsUiState(
+                        studentId = studentId,
+                        signedIn = false,
+                    )
+                }
+                if (firstEmission) {
+                    // 等进入设置页的推入过渡动画落稳再读加密会话与查询聊天状态，避免首帧抢占主线程。
+                    delay(SETTINGS_ENTER_DEFER_MS)
+                    val hasSession = studentId.isNotBlank() && chatRepository.currentSession() != null
+                    if (hasSession) {
+                        _chatState.update { it.copy(signedIn = true) }
+                    }
+                }
+                if (studentId.isNotBlank()) refreshChatStatus()
+            }
+        }
+    }
 
     fun setThemePreset(preset: ThemePreset) {
         viewModelScope.launch { uiPrefsStore.setThemePreset(preset) }
@@ -122,65 +161,165 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { uiPrefsStore.setNavBarStyle(style) }
     }
 
+    fun setVisualStyle(style: VisualStyle) {
+        viewModelScope.launch { uiPrefsStore.setVisualStyle(style) }
+    }
+
     fun setAccentEnabled(enabled: Boolean) {
         viewModelScope.launch { uiPrefsStore.setAccentEnabled(enabled) }
     }
 
-    fun openChatDialog() {
-        if (_chatState.value.busy) return
-        _chatState.update { it.copy(showDialog = true, error = null) }
-    }
-
-    fun dismissChatDialog() {
-        if (_chatState.value.busy) return
-        _chatState.update { it.copy(showDialog = false) }
-    }
-
-    /** 只在密码通过服务端校验后持久化聊天 token 并打开入口。 */
-    fun enableChat(password: String, nickname: String) {
-        if (_chatState.value.busy) return
-        if (password.isBlank()) {
-            _chatState.update { it.copy(error = "请输入聊天密码", showDialog = true) }
+    /** 申请、审批、黑名单和设备绑定是否可进入均由服务端判定；客户端只展示结果。 */
+    fun refreshChatStatus() {
+        val current = _chatState.value
+        if (current.busy || current.checking) return
+        val studentId = current.studentId.trim()
+        val validation = chatStudentIdError(studentId)
+        if (validation != null) {
+            _chatState.update { it.copy(checking = false, error = validation) }
             return
         }
-        _chatState.update { it.copy(busy = true, error = null, showDialog = true) }
+        val generation = ++chatRequestGeneration
+        _chatState.update { it.copy(checking = true, error = null) }
         chatJob = viewModelScope.launch {
             try {
-                val user = chatRepository.enable(password, nickname)
-                _chatState.update {
-                    it.copy(busy = false, error = null, nickname = user.nickname, showDialog = false)
-                }
-                _chatEvents.emit(ChatSettingsEvent.Enabled)
-            } catch (ce: CancellationException) {
-                _chatState.update { it.copy(busy = false) }
-                throw ce
-            } catch (e: Exception) {
-                // 不依赖一次性事件或局部 remember：失败留在可重建的聊天 UI 状态中。
+                val access = chatRepository.accessStatus(studentId)
+                if (generation != chatRequestGeneration) return@launch
                 _chatState.update {
                     it.copy(
-                        busy = false,
-                        error = e.message ?: "聊天开启失败，请稍后重试",
-                        showDialog = true,
+                        checking = false,
+                        error = null,
+                        studentId = studentId,
+                        access = access,
+                        signedIn = chatRepository.currentSession() != null,
                     )
+                }
+            } catch (ce: CancellationException) {
+                if (generation == chatRequestGeneration) _chatState.update { it.copy(checking = false) }
+                throw ce
+            } catch (e: Exception) {
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update {
+                    it.copy(checking = false, error = e.message ?: "查询聊天开通状态失败，请稍后重试")
                 }
             }
         }
     }
 
-    /** 关闭后立即隐藏入口与清除本地会话；服务端注销短时超时不会阻塞 UI。 */
-    fun disableChat() {
+    fun applyChat() {
+        val current = _chatState.value
+        if (current.busy) return
+        val studentId = current.studentId.trim()
+        val validation = chatStudentIdError(studentId)
+        if (validation != null) {
+            _chatState.update { it.copy(error = validation) }
+            return
+        }
+        val generation = ++chatRequestGeneration
+        _chatState.update { it.copy(busy = true, error = null) }
+        chatJob = viewModelScope.launch {
+            try {
+                val access = chatRepository.applyAccess(studentId)
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update {
+                    it.copy(
+                        busy = false,
+                        error = null,
+                        studentId = studentId,
+                        access = access,
+                        signedIn = chatRepository.currentSession() != null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (generation == chatRequestGeneration) _chatState.update { it.copy(busy = false) }
+                throw ce
+            } catch (e: Exception) {
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = e.message ?: "提交申请失败，请稍后重试") }
+            }
+        }
+    }
+
+    /** 点击进入时才向服务端换取会话，未审批、黑名单或设备不匹配都不会拿到 token。 */
+    fun enterChat() {
+        val current = _chatState.value
+        if (current.busy) return
+        val studentId = current.studentId.trim()
+        val validation = chatStudentIdError(studentId)
+        if (validation != null) {
+            _chatState.update { it.copy(error = validation) }
+            return
+        }
+        val generation = ++chatRequestGeneration
+        _chatState.update { it.copy(busy = true, error = null) }
+        chatJob = viewModelScope.launch {
+            try {
+                chatRepository.enterAccess(studentId)
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = null, signedIn = true) }
+                _chatEvents.emit(ChatSettingsEvent.Entered)
+            } catch (ce: CancellationException) {
+                if (generation == chatRequestGeneration) _chatState.update { it.copy(busy = false) }
+                throw ce
+            } catch (e: Exception) {
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = e.message ?: "进入聊天失败，请稍后重试") }
+            }
+        }
+    }
+
+    /** 仅清除本机会话；审批资格保留，下次进入仍由服务端校验审批和黑名单。 */
+    fun leaveChat() {
         if (_chatState.value.busy) return
+        val generation = ++chatRequestGeneration
         _chatState.update { it.copy(busy = true, error = null) }
         chatJob = viewModelScope.launch {
             try {
                 chatRepository.disable()
-                _chatState.update { it.copy(busy = false, error = null) }
-                _chatEvents.emit(ChatSettingsEvent.Disabled)
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = null, signedIn = false) }
+                _chatEvents.emit(ChatSettingsEvent.SignedOut)
             } catch (ce: CancellationException) {
-                _chatState.update { it.copy(busy = false) }
+                if (generation == chatRequestGeneration) _chatState.update { it.copy(busy = false) }
                 throw ce
             } catch (e: Exception) {
-                _chatState.update { it.copy(busy = false, error = e.message ?: "关闭聊天失败，请稍后重试") }
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = e.message ?: "退出聊天失败，请稍后重试") }
+            }
+        }
+    }
+
+    /** 二次确认后永久删除聊天账号；黑名单与审核记录由服务端保留。 */
+    fun deleteChatAccount() {
+        val current = _chatState.value
+        if (current.busy) return
+        val studentId = authenticatedStudentId(accountInfo.value)
+        if (studentId.isBlank()) {
+            _chatState.update { it.copy(error = "请先登录统一身份认证后再管理聊天账号") }
+            return
+        }
+        val generation = ++chatRequestGeneration
+        _chatState.update { it.copy(busy = true, error = null, notice = null) }
+        chatJob = viewModelScope.launch {
+            try {
+                chatRepository.deleteAccount(studentId)
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update {
+                    it.copy(
+                        busy = false,
+                        error = null,
+                        signedIn = false,
+                        access = ChatAccessState(),
+                        notice = "聊天账号已删除，本机聊天会话已退出",
+                    )
+                }
+                _chatEvents.emit(ChatSettingsEvent.SignedOut)
+            } catch (ce: CancellationException) {
+                if (generation == chatRequestGeneration) _chatState.update { it.copy(busy = false) }
+                throw ce
+            } catch (e: Exception) {
+                if (generation != chatRequestGeneration) return@launch
+                _chatState.update { it.copy(busy = false, error = e.message ?: "删除聊天账号失败，请稍后重试") }
             }
         }
     }
@@ -327,4 +466,20 @@ class SettingsViewModel @Inject constructor(
         updateRepository.openCloudDrive(context)
 
     fun createLogExport(): DiagnosticLogExport = AppDiagnosticLog.createExport()
+
+    companion object {
+        const val MAX_CHAT_STUDENT_ID_LENGTH = 32
+        private const val SETTINGS_ENTER_DEFER_MS = 260L
+    }
 }
+
+private fun chatStudentIdError(studentId: String): String? = when {
+    studentId.isBlank() -> "请先登录统一身份认证"
+    studentId.length > SettingsViewModel.MAX_CHAT_STUDENT_ID_LENGTH -> "学号格式不正确"
+    studentId.any { it.isWhitespace() || it.isISOControl() } -> "学号格式不正确"
+    else -> null
+}
+
+/** 聊天申请的学号只取统一身份认证的登录账号，绝不回退到教务账号或用户输入。 */
+private fun authenticatedStudentId(info: AuthAccountInfo): String =
+    info.casAccountHint?.trim().orEmpty()

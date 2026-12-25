@@ -11,8 +11,12 @@ data class TimeSlot(
     val end: String = "",
     val label: String = "",
 ) {
-    val startTime: LocalTime? get() = parseHm(start)
-    val endTime: LocalTime? get() = parseHm(end)
+    private val cachedStartTime: LocalTime? by lazy(LazyThreadSafetyMode.PUBLICATION) { parseHm(start) }
+
+    private val cachedEndTime: LocalTime? by lazy(LazyThreadSafetyMode.PUBLICATION) { parseHm(end) }
+
+    val startTime: LocalTime? get() = cachedStartTime
+    val endTime: LocalTime? get() = cachedEndTime
 
     val rangeText: String
         get() = when {
@@ -23,11 +27,28 @@ data class TimeSlot(
 
     companion object {
         fun parseHm(raw: String): LocalTime? {
-            val t = raw.trim()
-            if (t.isEmpty()) return null
-            val m = Regex("^(\\d{1,2}):(\\d{2})").find(t) ?: return null
-            val h = m.groupValues[1].toIntOrNull() ?: return null
-            val mi = m.groupValues[2].toIntOrNull() ?: return null
+            var startIdx = 0
+            var endIdx = raw.length
+            while (startIdx < endIdx && raw[startIdx] <= ' ') startIdx++
+            while (endIdx > startIdx && raw[endIdx - 1] <= ' ') endIdx--
+            val len = endIdx - startIdx
+            if (len < 4) return null
+            val colon = when {
+                raw[startIdx + 1] == ':' -> startIdx + 1
+                raw[startIdx + 2] == ':' -> startIdx + 2
+                else -> return null
+            }
+            if (colon + 2 >= endIdx) return null
+            var h = 0
+            for (i in startIdx until colon) {
+                val d = raw[i] - '0'
+                if (d !in 0..9) return null
+                h = h * 10 + d
+            }
+            val m1 = raw[colon + 1] - '0'
+            val m2 = raw[colon + 2] - '0'
+            if (m1 !in 0..9 || m2 !in 0..9) return null
+            val mi = m1 * 10 + m2
             if (h !in 0..23 || mi !in 0..59) return null
             return LocalTime.of(h, mi)
         }
@@ -42,8 +63,25 @@ data class TimeTable(
     val effectiveTo: String = "",
     val slots: List<TimeSlot> = emptyList(),
 ) {
-    fun slot(index: Int): TimeSlot? = slots.firstOrNull { it.index == index }
-    val maxIndex: Int get() = slots.maxOfOrNull { it.index } ?: 0
+    private val slotByIndex: Map<Int, TimeSlot> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (slots.isEmpty()) emptyMap()
+        else HashMap<Int, TimeSlot>(slots.size * 2).apply {
+            for (slot in slots) {
+                putIfAbsent(slot.index, slot)
+            }
+        }
+    }
+
+    private val cachedMaxIndex: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var max = 0
+        for (slot in slots) {
+            if (slot.index > max) max = slot.index
+        }
+        max
+    }
+
+    fun slot(index: Int): TimeSlot? = slotByIndex[index]
+    val maxIndex: Int get() = cachedMaxIndex
     val hasTimes: Boolean get() = slots.any { it.startTime != null }
 
     fun covers(date: LocalDate): Boolean {

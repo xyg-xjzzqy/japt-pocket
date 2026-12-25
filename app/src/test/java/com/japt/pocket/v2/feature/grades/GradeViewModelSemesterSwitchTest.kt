@@ -5,6 +5,7 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.zf.GradeRepository
 import com.japt.pocket.v2.data.zf.GradeSnapshot
 import com.japt.pocket.v2.data.zf.GradeStats
 import com.japt.pocket.v2.data.zf.ZfClient
@@ -116,7 +117,7 @@ class GradeViewModelSemesterSwitchTest {
         Dispatchers.resetMain()
     }
 
-    private fun newVm(): GradeViewModel = GradeViewModel(zfClient, cacheStore, auth).also { vm = it }
+    private fun newVm(): GradeViewModel = GradeViewModel(GradeRepository(zfClient, cacheStore, auth), auth).also { vm = it }
 
     private fun cacheKey(option: ZfSemesterOption): String = ZfGradeSyncPolicy.cacheKey(option)
 

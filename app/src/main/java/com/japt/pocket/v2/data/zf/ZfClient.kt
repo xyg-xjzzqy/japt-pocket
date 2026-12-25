@@ -1,7 +1,9 @@
 package com.japt.pocket.v2.data.zf
 
 import com.japt.pocket.v2.core.config.SchoolConfig
+import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.json.AppJson
 import com.japt.pocket.v2.core.network.AppUserAgent
 import com.japt.pocket.v2.core.network.ZfHttp
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -157,6 +159,7 @@ class ZfClient @Inject constructor(
             } catch (e: AppError.Parse) {
                 lastError = e
             } catch (e: AppError.Business) {
+                if (ZfResponseChecks.isPermissionDeniedMessage(e.message.orEmpty())) throw e
                 lastError = e
             }
         }
@@ -346,42 +349,35 @@ class ZfClient @Inject constructor(
 
     /**
      * 校验正方 JSON 信封与行容器，避免把登录页/网关错误页/业务失败的空响应误当成“无数据”。
-     * 仅显式成功的信封且包含 rows/items/data/list/records 数组时才放行（允许空数组）。
+     * 放行三类合法正方响应：含已知行容器数组、含已识别正方业务行对象、或显式 `total=0` 的分页空结果。
      */
-    private fun validateRowsJson(raw: String, label: String): String {
+    internal fun validateRowsJson(raw: String, label: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) throw AppError.Parse("$label 接口返回空响应")
-        val root = runCatching { Json.parseToJsonElement(trimmed) }.getOrElse {
+        val root = runCatching { AppJson.Lenient.parseToJsonElement(trimmed) }.getOrElse {
             throw AppError.Parse("$label 接口返回了无法解析的数据", it)
         }
         if (root is JsonNull) throw AppError.Parse("$label 接口返回空数据")
-        if (root is JsonObject) {
-            val successEl = root["success"]
-            if (successEl is JsonPrimitive && successEl.contentOrNull.equals("false", ignoreCase = true)) {
-                val msg = (root["msg"] ?: root["message"])?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                throw AppError.Business(msg.ifBlank { "$label 查询失败，请稍后重试" })
+        val hasRows = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.hasRecognizedDomainRow(root)
+        ZfResponseChecks.businessFailure(root, hasRows)?.let { msg ->
+            if (ZfResponseChecks.isPermissionDeniedMessage(msg)) {
+                throw AppError.Business("学校教务系统当前未开放${label}查询权限（$msg）")
             }
-            val codeEl = root["code"]
-            if (codeEl is JsonPrimitive) {
-                val code = codeEl.contentOrNull?.trim().orEmpty()
-                val okCodes = setOf("0", "200", "0000", "success", "SUCCESS", "ok", "OK")
-                if (code.isNotEmpty() && code !in okCodes) {
-                    val msg = (root["msg"] ?: root["message"])?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                    throw AppError.Business(msg.ifBlank { "$label 查询失败（$code）" })
+            throw AppError.Business(msg)
+        }
+        if (!hasRows && !ZfResponseChecks.totalIsZero(root)) {
+            val detail = when (root) {
+                is JsonObject -> "keys=[${root.keys.take(12).joinToString(",")}]"
+                is JsonPrimitive -> {
+                    val sample = root.content.replace(Regex("\\d{6,}"), "***").take(160)
+                    "primitive(isString=${root.isString},len=${root.content.length},sample=$sample)"
                 }
+                else -> "type=${root::class.simpleName.orEmpty()}"
             }
+            AppDiagnosticLog.warn("ZfClient", "$label 响应缺少数据行容器 $detail")
+            throw AppError.Parse("$label 接口响应缺少数据行容器")
         }
-        if (!containsRowsContainer(root)) throw AppError.Parse("$label 接口响应缺少数据行容器")
         return raw
-    }
-
-    private fun containsRowsContainer(node: JsonElement): Boolean = when (node) {
-        is JsonArray -> true
-        is JsonObject -> node.any { (key, value) ->
-            (key in ROW_CONTAINER_KEYS && value is JsonArray) ||
-                (value is JsonObject && containsRowsContainer(value))
-        }
-        else -> false
     }
 
     /** 直连正方 `N305005` 成绩明细接口（查询单科平时/期中/期末/实验占比明细）。 */
@@ -459,7 +455,7 @@ class ZfClient @Inject constructor(
     /**
      * 精准识别正方真实掉线（不再把 N105505 无预警时的 HTTP 200 空响应误判成掉线踢出！）。
      */
-    private fun isSessionReject(code: Int, body: String): Boolean {
+    internal fun isSessionReject(code: Int, body: String): Boolean {
         if (code == 901 || code == 401 || code == 403) return true
         val t = body.trimStart()
         if (t.isEmpty()) return code !in 200..299
@@ -473,6 +469,21 @@ class ZfClient @Inject constructor(
                 lower.contains("登录超时") ||
                 lower.contains("请重新登录") ||
                 lower.contains("<form")
+        }
+        if (t.startsWith("{") && t.length <= 600) {
+            val parsed = runCatching { AppJson.Lenient.parseToJsonElement(t) }.getOrNull()
+            if (parsed != null && !ZfResponseChecks.hasRecognizedDomainRow(parsed)) {
+                val lower = t.lowercase()
+                if (lower.contains("会话超时") ||
+                    lower.contains("登录超时") ||
+                    lower.contains("会话已失效") ||
+                    lower.contains("请重新登录") ||
+                    lower.contains("login_slogin") ||
+                    lower.contains("未登录")
+                ) {
+                    return true
+                }
+            }
         }
         return false
     }
@@ -518,9 +529,9 @@ class ZfClient @Inject constructor(
         if (!force && syncedZfVersion == currentVersion) return currentVersion
         val landedUrl = probeSessionUrl(probeUrl)
         if (!landedUrl.contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) {
-            authSession.markZfSessionAlive(currentVersion)
+            val transitioned = authSession.markZfSessionAlive(currentVersion)
             val verifiedVersion = authSession.zfSessionVersion.value
-            if (verifiedVersion == currentVersion || verifiedVersion == currentVersion + 1L) {
+            if (verifiedVersion == currentVersion || (transitioned && verifiedVersion == currentVersion + 1L)) {
                 syncedZfVersion = verifiedVersion
                 return verifiedVersion
             }
@@ -533,9 +544,16 @@ class ZfClient @Inject constructor(
             val afterReloginVersion = authSession.zfSessionVersion.value
             val retriedUrl = probeSessionUrl(probeUrl)
             if (!retriedUrl.contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) {
-                authSession.markZfSessionAlive(afterReloginVersion)
+                val transitioned = authSession.markZfSessionAlive(afterReloginVersion)
                 val verifiedVersion = authSession.zfSessionVersion.value
-                syncedZfVersion = verifiedVersion
+                syncedZfVersion = if (
+                    verifiedVersion == afterReloginVersion ||
+                    (transitioned && verifiedVersion == afterReloginVersion + 1L)
+                ) {
+                    verifiedVersion
+                } else {
+                    -1L
+                }
                 return verifiedVersion
             }
         }
@@ -566,6 +584,5 @@ class ZfClient @Inject constructor(
 
     companion object {
         private const val ZF_ORIGIN = "https://jwxt.japt.com.cn"
-        private val ROW_CONTAINER_KEYS = setOf("rows", "items", "list", "records", "data", "datas")
     }
 }

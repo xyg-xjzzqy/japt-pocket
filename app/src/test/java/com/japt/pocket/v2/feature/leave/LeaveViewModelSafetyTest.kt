@@ -5,6 +5,7 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.bpm.BpmApproverOption
 import com.japt.pocket.v2.data.bpm.BpmClient
+import com.japt.pocket.v2.data.bpm.LeaveRepository
 import com.japt.pocket.v2.data.bpm.BpmField
 import com.japt.pocket.v2.data.bpm.BpmFieldKind
 import com.japt.pocket.v2.data.bpm.BpmLeaveSubmitResult
@@ -141,7 +142,7 @@ class LeaveViewModelSafetyTest {
         }
     }
 
-    private fun newVm(): LeaveViewModel = LeaveViewModel(auth, bpm, affairs).also { vm = it }
+    private fun newVm(): LeaveViewModel = LeaveViewModel(auth, LeaveRepository(bpm), affairs).also { vm = it }
 
     // ---------- 1. 提交成功后的复位 ----------
 

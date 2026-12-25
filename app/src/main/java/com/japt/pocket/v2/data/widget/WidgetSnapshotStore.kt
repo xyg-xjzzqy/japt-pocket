@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.widget
 
+import com.japt.pocket.v2.core.json.AppJson
+
 import android.content.Context
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.domain.schedule.Course
@@ -116,7 +118,7 @@ class WidgetSnapshotStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson.LenientWithDefaults
 
     /** 跨进程持久化的账号代次；所有读写都在 [WidgetSessionState] 同一把锁下进行。 */
     fun currentGeneration(): Long = WidgetSessionState.withLock { currentGenerationLocked() }

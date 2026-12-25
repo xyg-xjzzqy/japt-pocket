@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.room
 
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandIn
@@ -30,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -48,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -70,21 +74,19 @@ import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
+import com.japt.pocket.v2.data.zf.FreeRoomRepository
 import com.japt.pocket.v2.data.zf.RoomEntry
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingContext
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingRequest
-import com.japt.pocket.v2.data.zf.ZfClient
 import com.japt.pocket.v2.data.zf.ZfGradeParser
 import com.japt.pocket.v2.data.zf.ZfRoomFilterOptions
 import com.japt.pocket.v2.data.zf.ZfRoomOption
 import com.japt.pocket.v2.data.zf.ZfRoomParser
-import com.japt.pocket.v2.data.zf.ZfRowsResult
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Semester
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,7 +98,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
 import javax.inject.Inject
@@ -167,7 +168,7 @@ data class RoomUiState(
 
 @HiltViewModel
 class RoomViewModel @Inject constructor(
-    private val zfClient: ZfClient,
+    private val freeRoomRepository: FreeRoomRepository,
     private val scheduleRepository: ScheduleRepository,
     private val authSession: AuthSessionController,
 ) : ViewModel() {
@@ -275,12 +276,12 @@ class RoomViewModel @Inject constructor(
         if (optionsLoaded || optionsJob?.isActive == true) return
         val epoch = authSession.zfAccountEpoch.value
         optionsJob = viewModelScope.launch {
-            runCatching { zfClient.fetchRoomFilterOptions() }.onSuccess { opts ->
+            runCatching { freeRoomRepository.fetchFilterOptions() }.onSuccess { opts ->
                 if (epoch != authSession.zfAccountEpoch.value) return@onSuccess
                 optionsLoaded = true
                 _state.update { it.copy(campuses = opts.campuses, buildings = opts.buildings) }
             }
-            runCatching { zfClient.fetchActiveTerm() }.onSuccess { term ->
+            runCatching { freeRoomRepository.fetchActiveTerm() }.onSuccess { term ->
                 if (term != null && epoch == authSession.zfAccountEpoch.value) liveTermCache = term
             }
         }
@@ -344,7 +345,7 @@ class RoomViewModel @Inject constructor(
             try {
                 if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 val sem = scheduleRepository.activeSemester.firstOrNull()
-                val live = liveTermCache ?: runCatching { zfClient.fetchActiveTerm() }.getOrNull()?.also {
+                val live = liveTermCache ?: runCatching { freeRoomRepository.fetchActiveTerm() }.getOrNull()?.also {
                     if (generation == queryGeneration && requestEpoch == authSession.zfAccountEpoch.value) liveTermCache = it
                 }
                 val liveXnm = live?.first?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
@@ -355,21 +356,15 @@ class RoomViewModel @Inject constructor(
                     ?: CampusTime.today().let { if (it.monthValue >= 9) it.year else it.year - 1 }.toString()
                 val xqm = liveXqm
                     ?: Semester.xqmBitFromTerm(sem?.term ?: 1).toString()
-                val raw = zfClient.fetchFreeRooms(
+                val parsed = freeRoomRepository.queryFreeRooms(
                     xnm = xnm,
                     xqm = xqm,
-                    zc = cur.week.toString(),
-                    xqj = cur.dayOfWeek.toString(),
-                    jcdm = cur.selectedSections.sorted().joinToString(","),
-                    jxl = cur.selectedBuildingCode,
-                    xqhId = cur.selectedCampusCode,
+                    week = cur.week,
+                    dayOfWeek = cur.dayOfWeek,
+                    sections = cur.selectedSections.sorted(),
+                    buildingCode = cur.selectedBuildingCode,
+                    campusCode = cur.selectedCampusCode,
                 )
-                val parsed = withContext(Dispatchers.Default) {
-                    when (val result = ZfRoomParser.parseChecked(raw)) {
-                        is ZfRowsResult.Data -> result.value
-                        is ZfRowsResult.Failure -> throw AppError.Parse(result.message)
-                    }
-                }
                 if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
                 _state.update { it.copy(loading = false, queried = true, rooms = parsed, error = null, requiresZfLogin = false) }
             } catch (e: CancellationException) {
@@ -437,7 +432,7 @@ class RoomViewModel @Inject constructor(
         }
         bookingOpenJob = viewModelScope.launch {
             try {
-                val context = zfClient.fetchClassroomBookingContext()
+                val context = freeRoomRepository.fetchBookingContext()
                 if (generation != bookingGeneration || openedEpoch != authSession.zfAccountEpoch.value ||
                     !authSession.isConnected(AuthKind.ZF)
                 ) return@launch
@@ -514,7 +509,7 @@ class RoomViewModel @Inject constructor(
         }
         bookingSubmitJob = viewModelScope.launch {
             try {
-                val message = zfClient.submitClassroomBooking(
+                val message = freeRoomRepository.submitBooking(
                     context = snapshot.context,
                     request = ZfClassroomBookingRequest(
                         roomId = snapshot.roomId,
@@ -593,6 +588,7 @@ fun RoomScreen(
     }
 
     Scaffold(
+        containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
                 title = { Text("空闲教室") },
@@ -647,7 +643,10 @@ fun RoomScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Button(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -658,6 +657,7 @@ fun RoomScreen(
                                     }
                                 },
                                 enabled = !state.loading,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (state.loading) {
@@ -665,11 +665,19 @@ fun RoomScreen(
                                 } else {
                                     MorphIcon(AppIcons.Search, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
-                                    Text(if (state.zfConnected) "查此刻空教室" else "连接账号查空教室")
+                                    Text(
+                                        if (state.zfConnected) "查此刻空教室" else "连接查空教室",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                             TextButton(onClick = { showAdvancedFilter = !showAdvancedFilter }) {
-                                Text(if (showAdvancedFilter) "收起条件" else "自选条件")
+                                Text(
+                                    if (showAdvancedFilter) "收起条件" else "自选条件",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                                 MorphIcon(
                                     icon = if (showAdvancedFilter) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                     contentDescription = null,
@@ -908,45 +916,58 @@ fun RoomScreen(
                             fadeOutSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
                         ),
                     ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(room.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    if (room.building.isNotBlank()) {
-                                        Text(
-                                            room.building,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                if (room.statusText.isNotBlank()) {
-                                    StatusPill(
-                                        text = room.statusText,
-                                        containerColor = when (free) {
-                                            true -> MaterialTheme.colorScheme.primaryContainer
-                                            false -> MaterialTheme.colorScheme.errorContainer
-                                            null -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                        },
-                                        contentColor = when (free) {
-                                            true -> MaterialTheme.colorScheme.onPrimaryContainer
-                                            false -> MaterialTheme.colorScheme.onErrorContainer
-                                            null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    room.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (room.building.isNotBlank()) {
+                                    Text(
+                                        room.building,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(
+                            if (room.statusText.isNotBlank()) {
+                                StatusPill(
+                                    text = room.statusText,
+                                    containerColor = when (free) {
+                                        true -> MaterialTheme.colorScheme.primaryContainer
+                                        false -> MaterialTheme.colorScheme.errorContainer
+                                        null -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    contentColor = when (free) {
+                                        true -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        false -> MaterialTheme.colorScheme.onErrorContainer
+                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                            if (room.id.isNotBlank()) {
+                                HyperInlineAction(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         viewModel.openBooking(room)
                                     },
-                                    enabled = room.id.isNotBlank(),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    textStyle = MaterialTheme.typography.labelMedium,
                                 ) {
-                                    MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 18.dp)
+                                    MorphIcon(AppIcons.CalendarMonth, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(4.dp))
-                                    Text("预约")
+                                    Text("预约", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
