@@ -155,7 +155,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
         val rawRedirectUrl = extractRedirectUrl(body)
         if (loginResult != "success" && hasError != "false") {
             if (rawRedirectUrl != null) {
-                val trustedRisk = TaobaoUrlPolicy.requireTrustedLoginUrl(rawRedirectUrl)
+                val trustedRisk = resolveTrustedLoginRedirect(LOGIN_URL, rawRedirectUrl)
                 if (isRiskChallengeUrl(trustedRisk)) {
                     return SmsLoginOutcome.RiskCheck(trustedRisk)
                 }
@@ -165,13 +165,26 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                 TB_LOGIN_REJECTED_MESSAGE,
             )
         }
+        // 业务拒绝提示（hasError=false/success=true 但 titleMsg 有内容：校验码已失效、频率上限等）
+        if (rawRedirectUrl == null && Regex("\"titleMsg\"\\s*:\\s*\"([^\"]+)\"").find(body) != null) {
+            throw PlatformError.ParseFailed(Platform.TAOBAO, TB_LOGIN_REJECTED_MESSAGE)
+        }
+
+        // 若 login.do 本身已通过 Set-Cookie 完整下发 cookie2 与 unb，且非多账号/风控挑战，直接收尾，
+        // 避免跟随 wap_tb 落地跳转（如 http://m.taobao.com 或 tbopen://）误触发跳转校验失败。
+        if (hasFullLoginCookies() &&
+            (rawRedirectUrl == null || (!rawRedirectUrl.contains("multiAccountSelect.htm") && !isRiskChallengeUrl(rawRedirectUrl)))
+        ) {
+            return SmsLoginOutcome.Done(cookies)
+        }
+
         // 异步收尾分支：
         // - 多账号：redirectUrl=multiAccountSelect.htm?contextToken=... → 解析候选账号，
         //   由 UI 弹原生选择弹窗，用户选中后 selectAccount(uniqId) 收尾
         // - 风控/验证页：直接命中 iv/verify_modes、aq/sec/punish → 立即转 WebView
         // - iv 校验：redirectUrl=login_check.htm?havana_iv_token=... → 逐跳跟随落地完整登录态
         if (rawRedirectUrl != null) {
-            val trustedRedirect = TaobaoUrlPolicy.requireTrustedLoginUrl(rawRedirectUrl)
+            val trustedRedirect = resolveTrustedLoginRedirect(LOGIN_URL, rawRedirectUrl)
             if (trustedRedirect.contains("multiAccountSelect.htm")) {
                 parseAccountSelectPage(trustedRedirect)
                 return SmsLoginOutcome.NeedSelectAccount(pendingAccounts)
@@ -188,7 +201,15 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                 cookies.store(r.setCookies)
                 val l = r.location
                 if (r.code in 300..399 && !l.isNullOrBlank()) {
-                    ivCur = TaobaoUrlPolicy.resolveTrustedLoginUrl(cur, l)
+                    // 中间跳（如 login_check.htm）已落全套 cookie2/unb，下一跳只是 H5 首页或端内协议时直接成功返回。
+                    if (hasFullLoginCookies() && !l.contains("multiAccountSelect.htm") && !isRiskChallengeUrl(l)) {
+                        return SmsLoginOutcome.Done(cookies)
+                    }
+                    ivCur = resolveTrustedLoginRedirect(cur, l)
+                    if (ivCur.contains("multiAccountSelect.htm")) {
+                        parseAccountSelectPage(ivCur)
+                        return SmsLoginOutcome.NeedSelectAccount(pendingAccounts)
+                    }
                     if (isRiskChallengeUrl(ivCur)) {
                         AppLog.d("TB", "smsLogin: risk check required (302)")
                         return SmsLoginOutcome.RiskCheck(ivCur)
@@ -200,11 +221,11 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                     return SmsLoginOutcome.RiskCheck(cur)
                 }
                 // 200 "Loading..." 落地页若尚未拿到完整登录 Cookie 且含 JS havana_iv_token 跳转，继续跟随
-                if (cookies["cookie2"].isNullOrBlank() || cookies["unb"].isNullOrBlank()) {
+                if (!hasFullLoginCookies()) {
                     val jsIvUrl = Regex("https://passport\\.taobao\\.com/iv/[^\"'\\s]+havana_iv_token=[A-Za-z0-9\\-_]+")
                         .find(r.body)?.value
                     if (jsIvUrl != null) {
-                        ivCur = TaobaoUrlPolicy.requireTrustedLoginUrl(jsIvUrl)
+                        ivCur = resolveTrustedLoginRedirect(cur, jsIvUrl)
                         continue
                     }
                 }
@@ -219,7 +240,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
 
         // 成功加固判定（文档 §3.3）：cookie2 与 unb 必须同时非空。
         // 错误仅保留稳定业务文案，Cookie/响应体绝不进入异常、UI 或日志。
-        if (cookies["cookie2"].isNullOrBlank() || cookies["unb"].isNullOrBlank()) {
+        if (!hasFullLoginCookies()) {
             throw PlatformError.ParseFailed(
                 Platform.TAOBAO,
                 TB_LOGIN_INCOMPLETE_MESSAGE,
@@ -265,7 +286,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
         val rawReturnUrl = Regex("\"returnUrl\"\\s*:\\s*\"([^\"]+)\"").find(page)
             ?.groupValues?.get(1)?.let(::unescapeJsonUrl)
             ?: throw PlatformError.ParseFailed(Platform.TAOBAO, TB_ACCOUNT_SELECT_PARSE_FAILED_MESSAGE)
-        selectReturnUrl = TaobaoUrlPolicy.requireTrustedLoginUrl(rawReturnUrl)
+        selectReturnUrl = resolveTrustedLoginRedirect(selectUrl, rawReturnUrl)
         pendingAccounts = accounts
         AppLog.d("TB", "multi-account: ${accounts.size} candidates")
     }
@@ -292,16 +313,21 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
             lastBody = resp.body
             val loc = resp.location
             if (resp.code in 300..399 && !loc.isNullOrBlank()) {
-                url = TaobaoUrlPolicy.resolveTrustedLoginUrl(url, loc)
+                if (hasFullLoginCookies() && !isRiskChallengeUrl(loc)) {
+                    pendingAccounts = emptyList()
+                    selectReturnUrl = ""
+                    return SelectOutcome.Done(cookies)
+                }
+                url = resolveTrustedLoginRedirect(url, loc)
                 // 302 直达风控页 → 不再跟随，交 WebView（注意：login_check.htm 是 iv 校验非风控，继续跟）
-                if (url.contains("iv/verify_modes")) {
+                if (isRiskChallengeUrl(url)) {
                     AppLog.d("TB", "selectAccount: risk check required (302)")
                     return SelectOutcome.RiskCheck(url)
                 }
                 return@repeat
             }
             // 200 落地页即风控页（页面自检/自动续登场景）→ 交 WebView
-            if (url.contains("iv/verify_modes") || lastBody.contains("/iv/verify_modes")) {
+            if (isRiskChallengePage(url, lastBody)) {
                 AppLog.d("TB", "selectAccount: risk check required (200)")
                 return SelectOutcome.RiskCheck(url)
             }
@@ -311,7 +337,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                 .find(lastBody)?.value
             if (ivUrl != null) {
                 AppLog.d("TB", "selectAccount: follow iv check")
-                var ivCur: String = TaobaoUrlPolicy.requireTrustedLoginUrl(ivUrl)
+                var ivCur: String = resolveTrustedLoginRedirect(url, ivUrl)
                 var ivSteps = 0
                 while (ivSteps < 5) {
                     ivSteps += 1
@@ -321,9 +347,14 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                     lastBody = r.body
                     val l = r.location
                     if (r.code in 300..399 && !l.isNullOrBlank()) {
-                        ivCur = TaobaoUrlPolicy.resolveTrustedLoginUrl(ivCur, l)
+                        if (hasFullLoginCookies() && !isRiskChallengeUrl(l)) {
+                            pendingAccounts = emptyList()
+                            selectReturnUrl = ""
+                            return SelectOutcome.Done(cookies)
+                        }
+                        ivCur = resolveTrustedLoginRedirect(ivCur, l)
                         // iv 链中途被要求风控 → 交 WebView
-                        if (ivCur.contains("iv/verify_modes")) {
+                        if (isRiskChallengeUrl(ivCur)) {
                             AppLog.d("TB", "selectAccount: risk check required (in iv chain)")
                             return SelectOutcome.RiskCheck(ivCur)
                         }
@@ -332,7 +363,7 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
                     // iv 200 落地页含 ivModel（身份验证选择页，需用户操作，2026-10-22 真机实测）
                     // → 交 WebView 人工过验证；放行后登录在 WebView 内完成，由
                     // mergeWebviewCookies 合并收尾（contextToken 已消费，重试会报校验码失效）
-                    if (lastBody.contains("window.ivModel") || lastBody.contains("list_strategy_tpl")) {
+                    if (isRiskChallengePage(ivCur, lastBody)) {
                         AppLog.d("TB", "selectAccount: iv verification page (200)")
                         return SelectOutcome.RiskCheck(ivCur)
                     }
@@ -357,11 +388,31 @@ internal class TaobaoLoginClient(private val http: OkHttpClient) {
         )
     }
 
-    /** 提取登录/风控跳转地址并解码常见 JSON 转义（\/、\u0026、\u003d、\u003f），避免误触发非法反斜杠拒绝。 */
+    private fun hasFullLoginCookies(): Boolean =
+        !cookies["cookie2"].isNullOrBlank() && !cookies["unb"].isNullOrBlank()
+
+    /**
+     * 按优先级提取登录/风控跳转地址（redirectUrl > iframeRedirectUrl > h5Url），
+     * 解码常见 JSON 转义（\/、\u0026、\u003d、\u003f），避免误触发非法反斜杠拒绝。
+     */
     private fun extractRedirectUrl(body: String): String? {
-        val raw = Regex("\"(?:redirectUrl|iframeRedirectUrl|h5Url)\"\\s*:\\s*\"([^\"]+)\"")
-            .find(body)?.groupValues?.get(1) ?: return null
-        return unescapeJsonUrl(raw).takeIf { it.isNotBlank() }
+        for (key in listOf("redirectUrl", "iframeRedirectUrl", "h5Url")) {
+            val raw = Regex("\"$key\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+            if (!raw.isNullOrBlank()) {
+                return unescapeJsonUrl(raw).trim().takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
+    /** 解析登录跳转地址：支持相对路径与 // 协议相对地址；对可信淘宝域的旧 http:// 自动升 HTTPS，绝不降级明文传输。 */
+    private fun resolveTrustedLoginRedirect(baseUrl: String, raw: String): String {
+        val candidate = raw.trim()
+        if (candidate.startsWith("http://", ignoreCase = true)) {
+            val upgraded = "https://" + candidate.substring("http://".length)
+            TaobaoUrlPolicy.normalizeTrustedLoginUrl(upgraded)?.let { return it }
+        }
+        return TaobaoUrlPolicy.resolveTrustedLoginUrl(baseUrl, candidate)
     }
 
     private fun unescapeJsonUrl(raw: String): String = raw

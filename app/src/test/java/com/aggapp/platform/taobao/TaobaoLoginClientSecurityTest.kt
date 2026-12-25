@@ -226,6 +226,41 @@ class TaobaoLoginClientSecurityTest {
         assertEquals("https://passport.taobao.com/iv/verify_modes.htm?a=1&b=2", risk.url)
     }
 
+    @Test
+    fun protocolRelativeOrHttpLandingRedirectWithFullCookies_succeedsWithoutUntrustedError() {
+        val backend = Backend()
+        backend.loginJson =
+            """{"hasError":false,"redirectUrl":"\/\/m.taobao.com\/index.htm?ext={\"from\":\"wap\"}"}"""
+        backend.loginSetCookie = "cookie2=C2; Path=/"
+        val clientWithBoth = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.encodedPath.endsWith("/login.htm") -> fakeResponse(
+                    req, 200, """<html><script>{"csrfId":"$CSRF"}</script></html>""",
+                    setCookies = listOf("SID=s1; Path=/"),
+                )
+                req.url.encodedPath.endsWith("/sendSms.do") -> fakeResponse(
+                    req, 200, """{"smsToken":"$SMS_TOKEN","hasError":false}""",
+                )
+                req.url.encodedPath.endsWith("/sms/login.do") -> fakeResponse(
+                    req, 200, """{"hasError":false,"redirectUrl":"http:\/\/m.taobao.com\/?from=wap_tb"}""",
+                    setCookies = listOf("cookie2=C2_OK; Path=/", "unb=UNB_OK; Path=/"),
+                )
+                else -> fakeResponse(req, 404)
+            }
+        }.build()
+        val login = TaobaoLoginClient(clientWithBoth)
+        runBlocking {
+            login.openLoginPage()
+            login.sendSms(PHONE)
+        }
+        val outcome = runBlocking { login.login(PHONE, "1234") }
+        assertTrue(outcome is SmsLoginOutcome.Done)
+        val done = outcome as SmsLoginOutcome.Done
+        assertEquals("C2_OK", done.cookies["cookie2"])
+        assertEquals("UNB_OK", done.cookies["unb"])
+    }
+
     private fun accountPage(returnUrl: String): String =
         """<script>window.viewData={"mutiAccountDOS":[{"uniqId":"U1","taobaoNick":"nick","imageUrl":"https://img.example/a.png","isMostFrequently":true,"lastActiveTime":"今天"}],"returnUrl":"$returnUrl"};</script>"""
 

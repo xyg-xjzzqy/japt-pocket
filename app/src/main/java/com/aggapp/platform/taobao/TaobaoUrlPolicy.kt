@@ -23,16 +23,27 @@ internal object TaobaoUrlPolicy {
     /** 淘宝与天猫只信任官方根域的精确匹配或点边界子域。 */
     private val TRUSTED_SUFFIX_ROOTS = listOf("taobao.com", "tmall.com")
 
-    /** 阿里侧只放行实际承担登录收尾的精确主机，不泛化到整个 alibaba.com。 */
+    /** 阿里侧只放行实际承担登录/风控验证收尾的精确主机，不泛化到整个 alibaba.com。 */
     private val TRUSTED_ALIBABA_LOGIN_HOSTS = setOf(
         "passport.alibaba.com",
         "login.alibaba.com",
+        "passport.m.alibaba.com",
+        "login.m.alibaba.com",
+        "iv.alibaba.com",
+        "aq.alibaba.com",
+        "sec.alibaba.com",
+        "havana.alibaba.com",
+        "accounts.alibaba.com",
+        "passport.cainiao.com",
+        "login.cainiao.com",
     )
 
     fun normalizeTrustedLoginUrl(raw: String): String? {
         if (raw.isEmpty() || raw.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return null
+        // 仅对 scheme/authority/path 段做严格 RFC URI 校验，允许 query 中含淘宝风控常见的 {}|[] 等字符交由 OkHttp 规范编码。
+        val basePart = raw.substringBefore('?').substringBefore('#')
         val uri = try {
-            URI(raw)
+            URI(basePart)
         } catch (_: Exception) {
             return null
         }
@@ -61,14 +72,18 @@ internal object TaobaoUrlPolicy {
     fun requireTrustedLoginUrl(raw: String): String =
         normalizeTrustedLoginUrl(raw) ?: throw untrustedRedirect()
 
-    /** 解析一个 3xx Location，并在它被用作下一请求及附加 Cookie 之前完成校验。 */
+    /** 解析一个 3xx Location 或相对/协议相对跳转，并在附加 Cookie 前完成可信域校验。 */
     fun resolveTrustedLoginUrl(current: String, location: String): String {
         val trustedCurrent = requireTrustedLoginUrl(current)
-        if (location.isEmpty() || location.any { it.isISOControl() || it == '\\' }) throw untrustedRedirect()
-        val resolved = try {
-            URI(trustedCurrent).resolve(location).toString()
-        } catch (_: Exception) {
+        if (location.isEmpty() || location.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) {
             throw untrustedRedirect()
+        }
+        val currentHttp = trustedCurrent.toHttpUrlOrNull() ?: throw untrustedRedirect()
+        // 显式绝对 URL 先走严格原始校验，避免 OkHttp resolve 宽容掉非法端口/userinfo 形态。
+        val resolved = if (location.contains("://")) {
+            location
+        } else {
+            currentHttp.resolve(location)?.toString() ?: throw untrustedRedirect()
         }
         return requireTrustedLoginUrl(resolved)
     }

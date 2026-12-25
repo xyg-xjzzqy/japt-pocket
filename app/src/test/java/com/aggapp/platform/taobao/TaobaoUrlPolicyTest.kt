@@ -69,6 +69,13 @@ class TaobaoUrlPolicyTest {
             "https://login.m.taobao.com/havanaone/login/login.htm",
             TaobaoUrlPolicy.resolveTrustedLoginUrl(current, "https://login.m.taobao.com/havanaone/login/login.htm"),
         )
+        assertEquals(
+            "https://passport.taobao.com/iv/login_check.htm?token=1",
+            TaobaoUrlPolicy.resolveTrustedLoginUrl(current, "//passport.taobao.com/iv/login_check.htm?token=1"),
+        )
+        TaobaoUrlPolicy.requireTrustedLoginUrl(
+            "https://passport.taobao.com/iv/verify_modes.htm?ext={\"scene\":\"login\"}|1",
+        )
         listOf(
             "",
             "   ",

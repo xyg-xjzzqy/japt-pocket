@@ -85,7 +85,19 @@ internal object ParcelWebPolicy {
     const val SF_CAPTCHA_URL = "https://appassets.androidplatform.net/assets/sf_geetest.html"
 
     private val TAOBAO_MAIN = setOf("taobao.com", "tmall.com")
-    private val TAOBAO_EXACT_ALIBABA_HOSTS = setOf("passport.alibaba.com", "login.alibaba.com")
+    private val TAOBAO_EXACT_ALIBABA_HOSTS = setOf(
+        "passport.alibaba.com",
+        "login.alibaba.com",
+        "passport.m.alibaba.com",
+        "login.m.alibaba.com",
+        "iv.alibaba.com",
+        "aq.alibaba.com",
+        "sec.alibaba.com",
+        "havana.alibaba.com",
+        "accounts.alibaba.com",
+        "passport.cainiao.com",
+        "login.cainiao.com",
+    )
     private val TAOBAO_RESOURCE = setOf(
         "taobao.com", "tmall.com", "alicdn.com", "alibaba.com",
         "aliyuncs.com", "tbcdn.cn", "taobaocdn.com", "mmstat.com", "cainiao.com",
@@ -155,10 +167,14 @@ internal object ParcelWebPolicy {
     }
 
     private fun parseHttpsUri(raw: String): URI? {
-        if (raw.isBlank() || raw.any { it.isISOControl() || it == '\\' }) return null
-        val u = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (raw.isBlank() || raw.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return null
+        val basePart = raw.substringBefore('?').substringBefore('#')
+        val u = runCatching { URI(basePart) }.getOrNull() ?: return null
         if (!u.isAbsolute || u.isOpaque) return null
         if (!u.scheme.equals("https", ignoreCase = true)) return null
+        val host = u.host?.lowercase() ?: return null
+        val authority = u.rawAuthority?.lowercase() ?: return null
+        if (authority != host && authority != "$host:443") return null
         if (u.userInfo != null) return null
         if (u.port != -1 && u.port != 443) return null
         return u
