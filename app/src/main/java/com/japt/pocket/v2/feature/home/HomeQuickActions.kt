@@ -105,6 +105,7 @@ enum class HomeQuickAction(
     ELECTRICITY("electricity", "宿舍电费", AppIcons.Bolt, AppDestination.Electricity),
     QZXY_WATER("qzxy_water", "趣智热水", AppIcons.Shower, AppDestination.QzxyWater),
     QIEKJ_LIFE("qiekj_life", "胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife),
+    CAMPUS_CODE("campus_code", "吉职码", AppIcons.QrCode, AppDestination.CampusCode),
     CAMPUS_CARD("campus_card", "校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard),
     LOGISTICS_REPAIR("logistics_repair", "后勤报修", AppIcons.Build, AppDestination.Logistics(0)),
     LOGISTICS_LOST("logistics_lost", "失物二手", AppIcons.Storefront, AppDestination.Logistics(2)),

@@ -1,9 +1,11 @@
 package com.japt.pocket.v2.core.crypto
 
 import java.net.URLDecoder
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -38,6 +40,24 @@ object WanxiaoCrypto {
         val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
         cipher.init(Cipher.DECRYPT_MODE, privateKey)
         return String(cipher.doFinal(bytes), Charsets.UTF_8)
+    }
+
+    /**
+     * 使用服务端下发的 PEM / X.509 Base64 公钥进行 RSA PKCS#1 v1.5 加密（与 ecardh5 前端 JSEncrypt 等价）。
+     */
+    fun rsaEncryptWithPublicKey(plain: String, publicKeyPemOrBase64: String): String {
+        val normalized = publicKeyPemOrBase64
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace("-----BEGIN RSA PUBLIC KEY-----", "")
+            .replace("-----END RSA PUBLIC KEY-----", "")
+            .replace(Regex("""\s+"""), "")
+        require(normalized.isNotEmpty()) { "RSA 公钥为空" }
+        val keyBytes = Base64.getDecoder().decode(normalized)
+        val pubKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes))
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, pubKey)
+        return Base64.getEncoder().encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
     }
 
     fun des3EncryptBase64(plain: String, key24: String, iv: String = DEFAULT_IV): String {

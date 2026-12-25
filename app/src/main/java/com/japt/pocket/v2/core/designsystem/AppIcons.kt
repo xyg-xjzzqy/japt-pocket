@@ -297,6 +297,18 @@ object AppIcons {
         rect(7f, 13f, 4f, 4f, rx = 0.8f),
         p("M14 14h3v3"),
     )
+    /** 吉职码 / 动态校园码图标（Lucide qr-code 24×24 线性网格，零重叠）。 */
+    val QrCode = glyph(
+        "QrCode",
+        rect(3f, 3f, 6f, 6f, rx = 1.2f, fillable = true),
+        rect(15f, 3f, 6f, 6f, rx = 1.2f, fillable = true),
+        rect(3f, 15f, 6f, 6f, rx = 1.2f, fillable = true),
+        dot(15f, 15f),
+        dot(21f, 15f),
+        dot(18f, 18f),
+        dot(15f, 21f),
+        dot(21f, 21f),
+    )
     val Bluetooth = glyph(
         "Bluetooth",
         p("M7 7l10 10-5 5V2l5 5L7 17"),
@@ -711,7 +723,7 @@ object AppIcons {
             Delete, DeleteSweep, Edit, Send, Call, LocationOn, Star, Lock,
             AccountCircle, Smartphone, ContentCopy, OpenInNew,
             Visibility, VisibilityOff, FlashOn, FlashOff,
-            QrCodeScanner, Bluetooth, PhotoLibrary, Shower, LocalLaundry, Key,
+            QrCodeScanner, QrCode, Bluetooth, PhotoLibrary, Shower, LocalLaundry, Key,
             Schedule, Timer, Shield, CloudDownload, SystemUpdate, Code,
             ColorLens, Shuffle, AttachFile,
             School, Grade, MeetingRoom, AccountBalanceWallet, CreditCard, AddCard,

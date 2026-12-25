@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_campus_code"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_campus_code"
+        android:shortcutShortLabel="@string/shortcut_campus_code_short"
+        android:shortcutLongLabel="@string/shortcut_campus_code_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.japt.pocket.v2"
+            android:targetClass="com.japt.pocket.v2.MainActivity">
+            <extra
+                android:name="com.japt.pocket.v2.extra.TARGET_ROUTE"
+                android:value="campus_code" />
+        </intent>
+    </shortcut>
+</shortcuts>

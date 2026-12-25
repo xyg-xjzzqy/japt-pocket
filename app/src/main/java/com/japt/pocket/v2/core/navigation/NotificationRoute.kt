@@ -15,6 +15,7 @@ object NotificationRoute {
     const val LOGISTICS = "logistics"
     const val NOTICE = "notice"
     const val ELECTRICITY = "electricity"
+    const val CAMPUS_CODE = "campus_code"
     const val CHAT = "chat"
     const val NOTIFICATION_SETTINGS = "notification_settings"
 
@@ -26,6 +27,7 @@ object NotificationRoute {
         LOGISTICS -> AppDestination.Logistics()
         NOTICE -> AppDestination.Notice()
         ELECTRICITY -> AppDestination.Electricity
+        CAMPUS_CODE -> AppDestination.CampusCode
         CHAT -> AppDestination.Chat
         NOTIFICATION_SETTINGS -> AppDestination.NotificationSettings
         else -> null

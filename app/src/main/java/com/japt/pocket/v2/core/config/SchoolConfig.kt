@@ -108,11 +108,15 @@ object SchoolConfig {
     const val LIBRARY_URL = LIBRARY_BASE + LIBRARY_SPACE_PATH
     const val LIBRARY_SSO_URL = LIBRARY_BASE + LIBRARY_SSO_PATH
 
-    // ── 5. 完美校园 / 新开普（实测确认：吉安职业技术学院智能水电编码 3109） ───
+    // ── 5. 完美校园 / 新开普（实测确认：吉安职业技术学院智能水电编码 3109，吉职码 HB_2DCode） ───
     const val WANXIAO_ELEC_URL =
         "https://xqh5.17wanxiao.com/smartWaterAndElectricityService/SWAEServlet"
     const val WANXIAO_SCHOOL_CODE = "3109"
     const val WANXIAO_SCHOOL_NAME = "吉安职业技术学院"
+    const val WANXIAO_ECARD_HUB_LIGHT_URL = "https://hub.17wanxiao.com/bsacs/light.action"
+    const val WANXIAO_ECARD_HUB_REDIRECT_URL = "https://hub.17wanxiao.com/bsacs/redirect.action"
+    const val WANXIAO_ECARD_BOOTCALLBACK_URL = "https://ecardh5.17wanxiao.com/ecardh5/bootcallback"
+    const val WANXIAO_VCARD_PAY_RESULT_WS_URL = "wss://vcmessage.17wanxiao.com/websocket/payresult"
 
     // ── 6. 官网通知公告与校园直达服务（实测公网可达） ─────────────────────────
     const val NOTICE_SITE = "https://www.japt.com.cn"

@@ -142,6 +142,31 @@ class WanxiaoCardRepository @Inject constructor(
         return _connected.value
     }
 
+    /** 当前已绑定的完美校园账号隔离标识（手机号哈希），未绑定时返回 null。 */
+    fun currentAccountTag(): String? {
+        syncCasEpoch()
+        return activeCacheTag.value ?: synchronized(stateLock) { newLeaseLocked()?.cacheTag() }
+    }
+
+    /**
+     * 获取当前有效的完美校园会话 token（供吉职码等虚拟卡业务复用同一完美校园登录态）。
+     * 若 [forceRenew] 为 true 或本地 token 为空，且已开启密码自动续期，则静默重登一次。
+     */
+    suspend fun acquireActiveToken(forceRenew: Boolean = false): String = withContext(Dispatchers.IO) {
+        reconcileCasEpoch()
+        val lease = synchronized(stateLock) { newLeaseLocked() }
+            ?: throw AppError.ReLoginRequired("请先绑定完美校园账号后使用吉职码")
+        if (!lease.isValid()) throw StaleSessionException()
+        if (!forceRenew) {
+            val existing = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim().orEmpty()
+            if (existing.isNotBlank()) return@withContext existing
+        }
+        trySilentReLogin(lease) ?: run {
+            if (!lease.isValid()) throw StaleSessionException()
+            throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
+        }
+    }
+
     fun savedPhoneHint(): String = tokenStore.getSecret(SEC_WANXIAO_PHONE).orEmpty()
 
     fun hasSavedPassword(): Boolean = !tokenStore.getSecret(SEC_WANXIAO_PASSWORD).isNullOrBlank()

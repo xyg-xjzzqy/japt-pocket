@@ -472,6 +472,7 @@ private enum class SpendCategory(val label: String, val color: Color) {
 fun CardScreen(
     onBack: () -> Unit,
     onOpenLogin: (AuthKind) -> Unit,
+    onOpenCampusCode: () -> Unit = {},
     viewModel: CardViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -511,6 +512,13 @@ fun CardScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenCampusCode) {
+                        MorphIcon(
+                            icon = AppIcons.QrCode,
+                            contentDescription = "吉职码",
+                            size = 20.dp,
+                        )
+                    }
                     TextButton(onClick = { showWanxiaoSheet = true }) {
                         Text(if (state.wanxiaoConnected) "完美校园账号" else "绑定完美校园")
                     }
