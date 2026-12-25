@@ -39,6 +39,8 @@ data class AuthAccountInfo(
     val zfLoginAt: Long = 0L,
     val autoReloginEnabled: Boolean = true,
     val hasSavedCredentials: Boolean = false,
+    val lastSessionAlert: String? = null,
+    val lastSessionAlertAt: Long = 0L,
 ) {
     val connectedKinds: Set<AuthKind>
         get() = buildSet {
@@ -807,6 +809,8 @@ class AuthSessionController @Inject constructor(
             zfCookieJar.clear()
             if (tokenStore.zfLoggedIn) {
                 tokenStore.zfLoggedIn = false
+                tokenStore.lastSessionAlert = "教务系统会话已失效（可能在其他设备登录或超时）"
+                tokenStore.lastSessionAlertAt = System.currentTimeMillis()
                 _zfSessionVersion.update { it + 1L }
                 true
             } else {
@@ -880,6 +884,35 @@ class AuthSessionController @Inject constructor(
         }
     }
 
+    fun clearSavedCredentialsOnly() {
+        synchronized(casStateLock) {
+            synchronized(zfStateLock) {
+                casAutoReloginEpoch += 1L
+                zfAutoReloginEpoch += 1L
+                tokenStore.clearSavedCredentials()
+            }
+        }
+        publish()
+    }
+
+    fun recordSessionAlert(message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        synchronized(casStateLock) {
+            tokenStore.lastSessionAlert = clean
+            tokenStore.lastSessionAlertAt = System.currentTimeMillis()
+        }
+        publish()
+    }
+
+    fun clearSessionAlert() {
+        synchronized(casStateLock) {
+            tokenStore.lastSessionAlert = null
+            tokenStore.lastSessionAlertAt = 0L
+        }
+        publish()
+    }
+
     suspend fun clearAllEncryptedCache() = withContext(NonCancellable) {
         // 与 CAS 缓存发布共用会话提交锁：手动清缓存要么先于发布完成（随后被本次发布补回），
         // 要么等发布完成后再清，不会在“清空完成”与“旧请求落盘”之间留下竞态。
@@ -898,6 +931,8 @@ class AuthSessionController @Inject constructor(
         zfLoginAt = tokenStore.zfLoginAt,
         autoReloginEnabled = tokenStore.autoReloginEnabled,
         hasSavedCredentials = tokenStore.hasSavedCredentials(),
+        lastSessionAlert = tokenStore.lastSessionAlert,
+        lastSessionAlertAt = tokenStore.lastSessionAlertAt,
     )
 
     private fun publish() {

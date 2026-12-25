@@ -14,6 +14,7 @@ import com.japt.pocket.v2.core.designsystem.DarkMode
 import com.japt.pocket.v2.data.prefs.AppCacheRepository
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
+import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
 import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.core.designsystem.VisualStyle
@@ -167,6 +168,14 @@ class SettingsViewModel @Inject constructor(
 
     fun setAccentEnabled(enabled: Boolean) {
         viewModelScope.launch { uiPrefsStore.setAccentEnabled(enabled) }
+    }
+
+    fun setSyncRefreshStrategy(strategy: SyncRefreshStrategy) {
+        viewModelScope.launch { uiPrefsStore.setSyncRefreshStrategy(strategy) }
+    }
+
+    fun setBackgroundSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { uiPrefsStore.setBackgroundSyncEnabled(enabled) }
     }
 
     /** 申请、审批、黑名单和设备绑定是否可进入均由服务端判定；客户端只展示结果。 */

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.home
 
+import com.japt.pocket.v2.core.error.SyncFailureCategory
+import com.japt.pocket.v2.core.error.SyncFailureInfo
 import com.japt.pocket.v2.data.portal.PortalOverviewSnapshot
 import com.japt.pocket.v2.data.portal.PortalRefreshReport
 
@@ -24,6 +26,9 @@ internal data class HomeRefreshStatus(
     val overviewStale: Boolean = false,
     val overviewPartial: Boolean = false,
     val overviewFailures: List<String> = emptyList(),
+    val failureCategory: SyncFailureCategory? = null,
+    val isOffline: Boolean = false,
+    val zfDegradedInfo: SyncFailureInfo? = null,
 )
 
 internal data class HomeRefreshOutcome(
@@ -33,6 +38,7 @@ internal data class HomeRefreshOutcome(
     val partial: Boolean,
     val failedSources: List<String>,
     val canHeal: Boolean,
+    val failureCategory: SyncFailureCategory? = null,
 )
 
 internal object HomeRefreshPolicy {
@@ -67,12 +73,26 @@ internal object HomeRefreshPolicy {
             CasSessionChange.SessionRotated, CasSessionChange.None -> hasCachedOverview
         }
 
+    fun classifyReportFailures(report: PortalRefreshReport): SyncFailureCategory? {
+        if (report.requiresLogin) return SyncFailureCategory.SESSION_EXPIRED
+        if (report.failures.isEmpty()) return null
+        val joined = report.failures.joinToString(" ")
+        val lower = joined.lowercase()
+        return when {
+            "登录" in joined || "过期" in joined || "失效" in joined -> SyncFailureCategory.SESSION_EXPIRED
+            "解析" in joined || "格式" in joined || "服务返回" in joined || "html" in lower -> SyncFailureCategory.API_CHANGED
+            "网络" in joined || "超时" in joined || "不可达" in joined || "连接" in joined -> SyncFailureCategory.NETWORK
+            else -> SyncFailureCategory.NETWORK
+        }
+    }
+
     fun outcomeForReport(
         report: PortalRefreshReport,
         hasAnyVisibleData: Boolean,
         silent: Boolean,
     ): HomeRefreshOutcome {
         val hasVisible = report.snapshot.hasAnyData || hasAnyVisibleData
+        val category = classifyReportFailures(report)
         return HomeRefreshOutcome(
             requiresCasLogin = report.requiresLogin,
             globalError = if (report.succeededCount == 0 && !hasVisible && !report.requiresLogin && !silent) {
@@ -84,6 +104,7 @@ internal object HomeRefreshPolicy {
             partial = report.partialFailure,
             failedSources = report.failures,
             canHeal = !silent && report.failures.isNotEmpty() && !report.requiresLogin,
+            failureCategory = category,
         )
     }
 
@@ -100,6 +121,8 @@ internal object HomeRefreshPolicy {
         overviewStale = outcome.stale,
         overviewPartial = outcome.partial,
         overviewFailures = outcome.failedSources,
+        failureCategory = outcome.failureCategory,
+        isOffline = false,
     )
 
     fun outcomeForThrowable(
@@ -107,6 +130,7 @@ internal object HomeRefreshPolicy {
         hasAnyVisibleData: Boolean,
         silent: Boolean,
         requiresLogin: Boolean = false,
+        failureCategory: SyncFailureCategory? = null,
     ): HomeRefreshOutcome = HomeRefreshOutcome(
         requiresCasLogin = requiresLogin,
         globalError = if (!hasAnyVisibleData && !silent) message else null,
@@ -114,6 +138,11 @@ internal object HomeRefreshPolicy {
         partial = false,
         failedSources = listOf(message),
         canHeal = false,
+        failureCategory = failureCategory ?: if (requiresLogin) {
+            SyncFailureCategory.SESSION_EXPIRED
+        } else {
+            SyncFailureCategory.UNKNOWN
+        },
     )
 
     fun statusAfterThrowable(
@@ -122,8 +151,15 @@ internal object HomeRefreshPolicy {
         hasAnyVisibleData: Boolean,
         silent: Boolean,
         requiresLogin: Boolean = false,
+        failureCategory: SyncFailureCategory? = null,
     ): HomeRefreshStatus {
-        val outcome = outcomeForThrowable(message, hasAnyVisibleData, silent, requiresLogin)
+        val outcome = outcomeForThrowable(
+            message = message,
+            hasAnyVisibleData = hasAnyVisibleData,
+            silent = silent,
+            requiresLogin = requiresLogin,
+            failureCategory = failureCategory,
+        )
         return current.copy(
             refreshing = false,
             requiresCasLogin = outcome.requiresCasLogin,
@@ -131,6 +167,7 @@ internal object HomeRefreshPolicy {
             overviewStale = outcome.stale,
             overviewPartial = outcome.partial,
             overviewFailures = outcome.failedSources,
+            failureCategory = outcome.failureCategory,
         )
     }
 }

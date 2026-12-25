@@ -16,6 +16,7 @@ class JaptSystemEventReceiver : BroadcastReceiver() {
         WidgetSessionState.withLock {
             val snapshot = WidgetSnapshotStore.from(context).readSchedule()
             ClassReminderScheduler(context).reschedule(snapshot)
+            ExamReminderScheduler(context).reschedulePersisted()
             ScheduleWidgetProvider.updateAll(context)
             ParcelWidgetProvider.updateAll(context)
         }

@@ -10,6 +10,7 @@ import com.japt.pocket.v2.domain.schedule.Semester
 import com.japt.pocket.v2.domain.schedule.TimeTable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -108,5 +109,63 @@ class ScheduleRepository @Inject constructor(
         }
         dao.replaceBySource(targetSemesterId, source, entities)
         return entities.size
+    }
+
+    data class ScheduleBackupData(
+        val semesters: List<Semester>,
+        val timeTables: List<TimeTable>,
+        val courses: List<Course>,
+    )
+
+    suspend fun exportBackupData(): ScheduleBackupData {
+        val allSemesters = semesters.first()
+        val allTables = timeTables.first()
+        val allCourses = allSemesters.flatMap { sem -> observeCourses(sem.id).first() }
+        return ScheduleBackupData(
+            semesters = allSemesters,
+            timeTables = allTables,
+            courses = allCourses,
+        )
+    }
+
+    /**
+     * 从离线备份恢复课表：将原 source="zf" 课程标记为 "backup"，确保换机或未登教务时即可直接离线查看。
+     */
+    suspend fun restoreBackupData(
+        semesters: List<Semester>,
+        timeTables: List<TimeTable>,
+        courses: List<Course>,
+    ): Int = semesterMutex.withLock {
+        if (timeTables.isNotEmpty()) {
+            timeTables.forEach { table -> dao.upsertTimeTable(table.toEntity()) }
+        }
+        val semesterIdMap = LinkedHashMap<Long, Long>()
+        var activeNewId: Long? = null
+        for (sem in semesters) {
+            val newId = dao.upsertSemester(sem.copy(id = 0L, isActive = false).toEntity())
+            semesterIdMap[sem.id] = newId
+            if (sem.isActive && activeNewId == null) activeNewId = newId
+        }
+        val fallbackSemesterId = activeNewId ?: semesterIdMap.values.firstOrNull() ?: run {
+            val existing = dao.activeSemester()?.id
+            existing ?: dao.upsertSemester(ScheduleDefaults.defaultSemester(CampusTime.today()).toEntity())
+        }
+        activeNewId?.let { dao.setActiveSemester(it) }
+        val now = System.currentTimeMillis()
+        var restored = 0
+        for (course in courses) {
+            val mappedSem = semesterIdMap[course.semesterId] ?: fallbackSemesterId
+            val safeSource = if (course.source == "zf" || course.source.isBlank()) "backup" else course.source
+            dao.upsertCourse(
+                course.copy(
+                    id = 0L,
+                    semesterId = mappedSem,
+                    source = safeSource,
+                    updatedAt = now,
+                ).toEntity(),
+            )
+            restored++
+        }
+        restored
     }
 }

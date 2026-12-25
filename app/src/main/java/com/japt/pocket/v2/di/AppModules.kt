@@ -27,8 +27,12 @@ import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.AppDatabase
 import com.japt.pocket.v2.data.db.EncryptedCacheDao
 import com.japt.pocket.v2.data.db.ScheduleDao
+import com.japt.pocket.v2.data.notification.BackgroundPollPort
+import com.japt.pocket.v2.data.notification.ExamReminderSyncPort
 import com.japt.pocket.v2.data.widget.WidgetAccountGuard
 import com.japt.pocket.v2.domain.auth.AccountChangeGuard
+import com.japt.pocket.v2.widgets.AndroidBackgroundPollCoordinator
+import com.japt.pocket.v2.widgets.AndroidExamReminderSync
 import com.japt.pocket.v2.widgets.AndroidWidgetAccountGuard
 import com.japt.pocket.v2.data.widget.ParcelWidgetPublisher
 import com.japt.pocket.v2.widgets.ParcelWidgetSync
@@ -158,4 +162,12 @@ abstract class CoreBindsModule {
     @Binds
     @Singleton
     abstract fun bindAccountChangeGuard(impl: AndroidWidgetAccountGuard): AccountChangeGuard
+
+    @Binds
+    @Singleton
+    abstract fun bindExamReminderSyncPort(impl: AndroidExamReminderSync): ExamReminderSyncPort
+
+    @Binds
+    @Singleton
+    abstract fun bindBackgroundPollPort(impl: AndroidBackgroundPollCoordinator): BackgroundPollPort
 }

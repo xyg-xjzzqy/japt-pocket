@@ -83,6 +83,7 @@ import com.japt.pocket.v2.core.designsystem.DarkMode
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
+import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
 import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.core.designsystem.VisualStyle
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
@@ -102,6 +103,8 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenScheduleSettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit = {},
+    onOpenPrivacySecurity: () -> Unit = {},
     onOpenAbout: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenChatProfile: () -> Unit,
@@ -448,6 +451,125 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 size = 20.dp,
                             )
+                        }
+                    }
+                }
+            }
+
+            // ── 2.5 通知提醒、安全隐私与同步策略 ──────────────────────────────────
+            item(key = "sec_notif_privacy") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("提醒与安全")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenNotificationSettings),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MorphIcon(
+                                    AppIcons.Notifications,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 22.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("通知与提醒", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "分类开关、免打扰时段、权限与厂商保活",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                MorphIcon(
+                                    AppIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    size = 20.dp,
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenPrivacySecurity),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MorphIcon(
+                                    AppIcons.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 22.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("账号安全与隐私", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "设备会话、防截屏保护、敏感模块开关、数据备份与隐私说明",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                MorphIcon(
+                                    AppIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    size = 20.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "sec_sync_strategy") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("数据同步策略")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("刷新策略", style = MaterialTheme.typography.titleSmall)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SyncRefreshStrategy.entries.forEach { strategy ->
+                                    FilterChip(
+                                        selected = prefs.syncRefreshStrategy == strategy,
+                                        onClick = { viewModel.setSyncRefreshStrategy(strategy) },
+                                        label = { Text(strategy.labelZh) },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = prefs.syncRefreshStrategy.summaryZh,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("切回前台自动静默刷新", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "关闭后仅由手动下拉刷新发起联网请求",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.backgroundSyncEnabled,
+                                    onCheckedChange = viewModel::setBackgroundSyncEnabled,
+                                )
+                            }
                         }
                     }
                 }
@@ -1312,7 +1434,7 @@ internal fun InstallPermissionDialog(
 }
 
 @Composable
-private fun SettingsSectionLabel(text: String) {
+internal fun SettingsSectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,

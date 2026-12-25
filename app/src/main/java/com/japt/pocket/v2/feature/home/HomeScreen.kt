@@ -95,6 +95,7 @@ import com.japt.pocket.v2.data.portal.PortalWeather
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.CourseSession
 import com.japt.pocket.v2.domain.schedule.NextCourseResolver
+import com.japt.pocket.v2.core.error.SyncFailureCategory
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import com.japt.pocket.v2.core.time.CampusTime
@@ -338,13 +339,19 @@ fun HomeScreen(
                         HomeSection.METRICS_STRIP -> item(key = section.key) {
                             Box(modifier = Modifier.animateItem()) {
                                 CampusMetricsStrip(
-                                    balance = state.effectiveCardBalance,
-                                    isWanxiaoBalance = state.wanxiaoCard != null,
+                                    balance = if (state.campusCardModuleEnabled) state.effectiveCardBalance else null,
+                                    isWanxiaoBalance = state.campusCardModuleEnabled && state.wanxiaoCard != null,
                                     borrowed = state.overview.borrowedBooks,
                                     todayClassCount = state.courseFocus.totalTodayCount,
                                     remainingClassCount = state.courseFocus.remainingCount,
                                     updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
-                                    onOpenCard = { onOpenDestination(AppDestination.CampusCard) },
+                                    onOpenCard = {
+                                        if (state.campusCardModuleEnabled) {
+                                            onOpenDestination(AppDestination.CampusCard)
+                                        } else {
+                                            onOpenDestination(AppDestination.PrivacySecurity)
+                                        }
+                                    },
                                     onOpenLibrary = { onOpenDestination(AppDestination.Library) },
                                     onOpenSchedule = onOpenSchedule,
                                 )
@@ -352,11 +359,20 @@ fun HomeScreen(
                         }
 
                         HomeSection.OVERVIEW_STALE_BANNER -> if (
-                            state.overviewStale &&
-                            !state.requiresCasLogin &&
-                            (state.overview.hasAnyData || state.overviewFailures.isNotEmpty())
+                            state.isOffline ||
+                            state.zfDegradedInfo != null ||
+                            (state.overviewStale && !state.requiresCasLogin && (state.overview.hasAnyData || state.overviewFailures.isNotEmpty()))
                         ) {
                             item(key = section.key) {
+                                val lastUpdated = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt)
+                                val zfDegraded = state.zfDegradedInfo
+                                val syncCat = state.syncFailureCategory
+                                val category = when {
+                                    state.isOffline -> SyncFailureCategory.NETWORK
+                                    syncCat != null -> syncCat
+                                    zfDegraded != null -> zfDegraded.category
+                                    else -> SyncFailureCategory.UNKNOWN
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(AppRadii.Container),
                                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -368,16 +384,62 @@ fun HomeScreen(
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            StatusPill(
+                                                text = if (state.isOffline) "离线数据" else category.labelZh,
+                                                containerColor = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.14f),
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            )
+                                            if (lastUpdated > 0L) {
+                                                Text(
+                                                    text = "上次更新：${RelativeTime.formatAge(lastUpdated)}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            } else {
+                                                Spacer(Modifier.weight(1f))
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(AppRadii.Fine))
+                                                    .clickable {
+                                                        if (category == SyncFailureCategory.SESSION_EXPIRED) {
+                                                            onOpenLogin(AuthKind.CAS)
+                                                        } else {
+                                                            viewModel.refreshOverview()
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (category == SyncFailureCategory.SESSION_EXPIRED) "去重登" else "刷新",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                )
+                                            }
+                                        }
+                                        val headline = when {
+                                            state.isOffline -> "当前处于离线状态，正在展示上次缓存快照"
+                                            zfDegraded != null -> "教务接口暂不可用（${zfDegraded.labelZh}），本地课表与已缓存成绩仍可离线查看"
+                                            !state.overview.hasAnyData -> "${category.labelZh}：${category.actionHint}"
+                                            state.overviewPartial -> "部分数据未更新（${category.labelZh}），已保留上次内容"
+                                            else -> "当前展示上次离线快照（${category.labelZh}）"
+                                        }
                                         Text(
-                                            text = when {
-                                                !state.overview.hasAnyData -> "校园数据暂未更新，下拉重试"
-                                                state.overviewPartial -> "部分数据未更新，已保留上次内容"
-                                                else -> "数据暂未更新，当前为上次内容"
-                                            },
+                                            text = headline,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 16.sp,
                                         )
                                         if (state.overviewFailures.isNotEmpty()) {
                                             Text(
@@ -392,13 +454,15 @@ fun HomeScreen(
                             }
                         }
 
-                        HomeSection.ELECTRICITY_STRIP -> state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
-                            item(key = section.key) {
-                                Box(modifier = Modifier.animateItem()) {
-                                    DormElectricityHomeStrip(
-                                        snapshot = elecSnap,
-                                        onClick = { onOpenDestination(AppDestination.Electricity) },
-                                    )
+                        HomeSection.ELECTRICITY_STRIP -> if (state.campusCardModuleEnabled) {
+                            state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
+                                item(key = section.key) {
+                                    Box(modifier = Modifier.animateItem()) {
+                                        DormElectricityHomeStrip(
+                                            snapshot = elecSnap,
+                                            onClick = { onOpenDestination(AppDestination.Electricity) },
+                                        )
+                                    }
                                 }
                             }
                         }

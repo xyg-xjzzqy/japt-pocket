@@ -61,6 +61,12 @@ enum class NavBarStyle(override val labelZh: String) : LabeledEnum {
     FLOATING("悬浮"),
 }
 
+enum class SyncRefreshStrategy(override val labelZh: String, val summaryZh: String) : LabeledEnum {
+    AUTO_SMART("智能自动", "5 分钟缓存有效，打开页面自动同步"),
+    WIFI_ONLY_AUTO("仅 Wi-Fi 自动", "移动网络下展示离线快照，下拉随时刷新"),
+    MANUAL_ONLY("仅手动刷新", "不自动联网，由下拉刷新触发同步"),
+}
+
 /**
  * 只提供经典与悬浮两种样式。
  * 旧版本曾保存的 LIQUID_GLASS 迁移为普通悬浮导航，不再恢复玻璃外观；
@@ -114,6 +120,15 @@ data class UiPrefs(
     val accentEnabled: Boolean = false,
     /** 校园聊天默认关闭；只有在设置中用聊天密码开启后才在工具页显示入口。 */
     val chatEnabled: Boolean = false,
+    /** 防截屏、防录屏与最近任务后台预览隐藏（FLAG_SECURE）。 */
+    val screenPrivacyEnabled: Boolean = false,
+    /** 敏感模块独立可见开关：快递取件与校园卡/水电模块可按需隐藏。 */
+    val parcelModuleEnabled: Boolean = true,
+    val campusCardModuleEnabled: Boolean = true,
+    /** 首页与校园数据自动刷新策略。 */
+    val syncRefreshStrategy: SyncRefreshStrategy = SyncRefreshStrategy.AUTO_SMART,
+    /** 切回前台时是否允许后台自动静默刷新。 */
+    val backgroundSyncEnabled: Boolean = true,
 ) {
     val dayCount: Int get() = if (showWeekend) 7 else 5
 
@@ -192,6 +207,11 @@ class UiPrefsStore @Inject constructor(
             visualStyle = visualStyleOrDefault(p[KEY_VISUAL_STYLE]),
             accentEnabled = p[KEY_ACCENT_ENABLED] ?: false,
             chatEnabled = p[KEY_CHAT_ENABLED] ?: false,
+            screenPrivacyEnabled = p[KEY_SCREEN_PRIVACY] ?: false,
+            parcelModuleEnabled = p[KEY_PARCEL_MODULE] ?: true,
+            campusCardModuleEnabled = p[KEY_CAMPUS_CARD_MODULE] ?: true,
+            syncRefreshStrategy = enumOrDefault(p[KEY_SYNC_STRATEGY], SyncRefreshStrategy.AUTO_SMART),
+            backgroundSyncEnabled = p[KEY_BACKGROUND_SYNC] ?: true,
         )
     }
 
@@ -211,6 +231,11 @@ class UiPrefsStore @Inject constructor(
     }
     suspend fun setAccentEnabled(v: Boolean) = store.edit { it[KEY_ACCENT_ENABLED] = v }
     suspend fun setChatEnabled(v: Boolean) = store.edit { it[KEY_CHAT_ENABLED] = v }
+    suspend fun setScreenPrivacyEnabled(v: Boolean) = store.edit { it[KEY_SCREEN_PRIVACY] = v }
+    suspend fun setParcelModuleEnabled(v: Boolean) = store.edit { it[KEY_PARCEL_MODULE] = v }
+    suspend fun setCampusCardModuleEnabled(v: Boolean) = store.edit { it[KEY_CAMPUS_CARD_MODULE] = v }
+    suspend fun setSyncRefreshStrategy(v: SyncRefreshStrategy) = store.edit { it[KEY_SYNC_STRATEGY] = v.name }
+    suspend fun setBackgroundSyncEnabled(v: Boolean) = store.edit { it[KEY_BACKGROUND_SYNC] = v }
     suspend fun setShowWeekend(v: Boolean) = store.edit { it[KEY_SHOW_WEEKEND] = v }
     suspend fun setBlockBorder(v: BlockBorder) = store.edit { it[KEY_BLOCK_BORDER] = v.name }
     suspend fun setCourseTextMode(v: CourseTextMode) = store.edit { it[KEY_TEXT_MODE] = v.name }
@@ -266,6 +291,11 @@ class UiPrefsStore @Inject constructor(
         val KEY_VISUAL_STYLE = stringPreferencesKey("visual_style")
         val KEY_ACCENT_ENABLED = booleanPreferencesKey("accent_enabled")
         val KEY_CHAT_ENABLED = booleanPreferencesKey("chat_enabled")
+        val KEY_SCREEN_PRIVACY = booleanPreferencesKey("screen_privacy_enabled")
+        val KEY_PARCEL_MODULE = booleanPreferencesKey("parcel_module_enabled")
+        val KEY_CAMPUS_CARD_MODULE = booleanPreferencesKey("campus_card_module_enabled")
+        val KEY_SYNC_STRATEGY = stringPreferencesKey("sync_refresh_strategy")
+        val KEY_BACKGROUND_SYNC = booleanPreferencesKey("background_sync_enabled")
         val KEY_SHOW_WEEKEND = booleanPreferencesKey("show_weekend")
         val KEY_BLOCK_BORDER = stringPreferencesKey("block_border")
         val KEY_TEXT_MODE = stringPreferencesKey("course_text_mode")

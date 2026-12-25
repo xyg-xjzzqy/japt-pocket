@@ -3,6 +3,8 @@ package com.japt.pocket.v2.widgets
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.japt.pocket.v2.core.time.CampusTime
+import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 
 class ClassReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -17,6 +19,10 @@ class ClassReminderReceiver : BroadcastReceiver() {
         val courseId = intent.getLongExtra("course_id", 0L)
         // 必须先消费有效票据再通知：换号清除后遗留的广播或重复投递不能弹出旧账号课程。
         if (!ClassReminderScheduler(context).consumeIfActive(requestCode, generation, courseId, startMs)) {
+            return
+        }
+        // 尊重用户在「通知与提醒」里关闭上课提醒或开启免打扰时段的选择。
+        if (!NotificationPolicyMirror.shouldDeliverClassReminder(context, CampusTime.now().toLocalTime())) {
             return
         }
         ClassReminderNotifier.show(

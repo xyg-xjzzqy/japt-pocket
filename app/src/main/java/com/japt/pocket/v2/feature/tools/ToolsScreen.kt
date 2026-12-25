@@ -76,6 +76,8 @@ data class ToolsUiState(
     val zfConnected: Boolean = false,
     val upcomingCountdownCount: Int = 0,
     val chatEnabled: Boolean = false,
+    val parcelModuleEnabled: Boolean = true,
+    val campusCardModuleEnabled: Boolean = true,
 )
 
 @HiltViewModel
@@ -108,6 +110,8 @@ class ToolsViewModel @Inject constructor(
             zfConnected = AuthKind.ZF in kinds,
             upcomingCountdownCount = countdowns.count { !it.isPast },
             chatEnabled = prefs.chatEnabled,
+            parcelModuleEnabled = prefs.parcelModuleEnabled,
+            campusCardModuleEnabled = prefs.campusCardModuleEnabled,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -153,7 +157,12 @@ fun ToolsScreen(
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
     }
 
-    val sections = remember(state.upcomingCountdownCount, state.chatEnabled) {
+    val sections = remember(
+        state.upcomingCountdownCount,
+        state.chatEnabled,
+        state.parcelModuleEnabled,
+        state.campusCardModuleEnabled,
+    ) {
         buildList {
             addAll(
                 listOf(
@@ -173,18 +182,24 @@ fun ToolsScreen(
             ),
             ToolSection(
                 title = "生活",
-                entries = listOf(
-                    ToolEntry("取快递", AppIcons.Parcel, AppDestination.Parcel),
-                    ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity),
-                    ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging),
-                    ToolEntry("趣智热水", AppIcons.Shower, AppDestination.QzxyWater),
-                    ToolEntry("胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife),
-                    ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard),
-                    ToolEntry("后勤报修", AppIcons.Build, AppDestination.Logistics(0)),
-                    ToolEntry("失物二手", AppIcons.Storefront, AppDestination.Logistics(2)),
-                    ToolEntry("图书馆", AppIcons.MenuBook, AppDestination.Library),
-                    ToolEntry("校园指南", AppIcons.Explore, AppDestination.CampusGuide),
-                ),
+                entries = buildList {
+                    if (state.parcelModuleEnabled) {
+                        add(ToolEntry("取快递", AppIcons.Parcel, AppDestination.Parcel))
+                    }
+                    if (state.campusCardModuleEnabled) {
+                        add(ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity))
+                    }
+                    add(ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging))
+                    add(ToolEntry("趣智热水", AppIcons.Shower, AppDestination.QzxyWater))
+                    add(ToolEntry("胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife))
+                    if (state.campusCardModuleEnabled) {
+                        add(ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard))
+                    }
+                    add(ToolEntry("后勤报修", AppIcons.Build, AppDestination.Logistics(0)))
+                    add(ToolEntry("失物二手", AppIcons.Storefront, AppDestination.Logistics(2)))
+                    add(ToolEntry("图书馆", AppIcons.MenuBook, AppDestination.Library))
+                    add(ToolEntry("校园指南", AppIcons.Explore, AppDestination.CampusGuide))
+                },
             ),
             ToolSection(
                 title = "交通",

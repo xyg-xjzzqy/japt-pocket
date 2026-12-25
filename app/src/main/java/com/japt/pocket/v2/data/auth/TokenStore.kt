@@ -120,6 +120,15 @@ class TokenStore private constructor(
         get() = prefs.getString(KEY_BPM_COOKIES, null)
         set(value) = putOrRemove(KEY_BPM_COOKIES, value)
 
+    /** 最近一次会话异常/被踢下线/失效提示，用于「账号安全与隐私」页面向用户透明提示。 */
+    var lastSessionAlert: String?
+        get() = prefs.getString(KEY_LAST_SESSION_ALERT, null)
+        set(value) = putOrRemove(KEY_LAST_SESSION_ALERT, value)
+
+    var lastSessionAlertAt: Long
+        get() = prefs.getLong(KEY_LAST_SESSION_ALERT_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_SESSION_ALERT_AT, value).apply()
+
     /** 供宿舍电费、趣智热水、胖乖生活等模块复用的硬件加密键值读写（绝不落明文）。 */
     fun getSecret(key: String): String? = synchronized(secretLock) {
         prefs.getString("ext_$key", null)
@@ -220,6 +229,8 @@ class TokenStore private constructor(
         private const val KEY_CHAT_USER_ID = "chat_user_id"
         private const val KEY_CHAT_NICKNAME = "chat_nickname"
         private const val KEY_CHAT_STUDENT_ID = "chat_student_id"
+        private const val KEY_LAST_SESSION_ALERT = "last_session_alert"
+        private const val KEY_LAST_SESSION_ALERT_AT = "last_session_alert_at"
 
         private fun createEncryptedPrefs(context: Context): SharedPreferences {
             fun open(): SharedPreferences {

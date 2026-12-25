@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.data.countdown
 
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.notification.ExamReminderSyncPort
+import com.japt.pocket.v2.data.notification.ExamReminderTarget
 import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -80,6 +82,7 @@ data class CountdownPreset(
 @Singleton
 class CountdownRepository @Inject constructor(
     private val cacheStore: EncryptedCacheStore,
+    private val examReminderSyncPort: ExamReminderSyncPort = ExamReminderSyncPort.NoOp,
 ) {
     // upsert/delete/togglePin 都是“读取整份快照 → 修改 → 写回”。没有串行化时，
     // 快速连续点击会让两个协程基于同一旧快照提交，后写者静默覆盖先写者。
@@ -94,6 +97,22 @@ class CountdownRepository @Inject constructor(
     fun observeAll(): Flow<List<CampusCountdown>> =
         observeSnapshot().map { it.items }
 
+    suspend fun currentSnapshot(): CountdownSnapshot {
+        val raw = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        return raw.copy(items = sortItems(raw.items))
+    }
+
+    suspend fun replaceSnapshot(snapshot: CountdownSnapshot) = writeMutex.withLock {
+        val sorted = snapshot.copy(items = sortItems(snapshot.items))
+        cacheStore.put(
+            CACHE_KEY,
+            owner = null,
+            value = sorted,
+            serializer = CountdownSnapshot.serializer(),
+        )
+        syncExamReminders(sorted.items)
+    }
+
     suspend fun upsert(item: CampusCountdown) = writeMutex.withLock {
         val snap = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
         val existing = snap.items.firstOrNull { it.id == item.id }
@@ -102,19 +121,20 @@ class CountdownRepository @Inject constructor(
         } else {
             item
         }
-        val next = snap.items.filterNot { it.id == savedItem.id } + savedItem
+        val next = sortItems(snap.items.filterNot { it.id == savedItem.id } + savedItem)
         cacheStore.put(
             CACHE_KEY,
             owner = null,
-            value = snap.copy(items = sortItems(next)),
+            value = snap.copy(items = next),
             serializer = CountdownSnapshot.serializer(),
         )
+        syncExamReminders(next)
     }
 
     suspend fun delete(id: String) = writeMutex.withLock {
         val snap = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
         val removed = snap.items.firstOrNull { it.id == id }
-        val nextItems = snap.items.filterNot { it.id == id }
+        val nextItems = sortItems(snap.items.filterNot { it.id == id })
         val nextDismissed = if (removed != null && removed.isFromServer) {
             snap.dismissedSourceKeys + removed.sourceKey
         } else {
@@ -123,9 +143,10 @@ class CountdownRepository @Inject constructor(
         cacheStore.put(
             CACHE_KEY,
             owner = null,
-            value = snap.copy(items = sortItems(nextItems), dismissedSourceKeys = nextDismissed),
+            value = snap.copy(items = nextItems, dismissedSourceKeys = nextDismissed),
             serializer = CountdownSnapshot.serializer(),
         )
+        syncExamReminders(nextItems)
     }
 
     suspend fun togglePin(id: String) = writeMutex.withLock {
@@ -157,7 +178,15 @@ class CountdownRepository @Inject constructor(
             value = merged,
             serializer = CountdownSnapshot.serializer(),
         )
+        syncExamReminders(merged.items)
         merged
+    }
+
+    private fun syncExamReminders(items: List<CampusCountdown>) {
+        val targets = items
+            .filter { it.category == CountdownCategory.EXAM || it.category == CountdownCategory.CERT }
+            .map { ExamReminderTarget(it.id, it.title, it.date, it.time, it.location) }
+        runCatching { examReminderSyncPort.reschedule(targets) }
     }
 
     companion object {

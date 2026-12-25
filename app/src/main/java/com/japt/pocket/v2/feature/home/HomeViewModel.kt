@@ -3,6 +3,9 @@ package com.japt.pocket.v2.feature.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.error.SyncFailureCategory
+import com.japt.pocket.v2.core.error.SyncFailureInfo
+import com.japt.pocket.v2.core.error.classifySyncFailure
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -13,6 +16,9 @@ import com.japt.pocket.v2.data.electricity.ElectricitySnapshot
 import com.japt.pocket.v2.data.portal.PortalOverviewSnapshot
 import com.japt.pocket.v2.data.portal.PortalRepository
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
+import com.japt.pocket.v2.data.prefs.NetworkStatusChecker
+import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
+import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
@@ -69,6 +75,12 @@ data class HomeUiState(
     val overviewPartial: Boolean = false,
     /** 最近一次刷新失败的来源名称；与全局错误分离，便于持续提示而非一次性 toast。 */
     val overviewFailures: List<String> = emptyList(),
+    val syncFailureCategory: SyncFailureCategory? = null,
+    val isOffline: Boolean = false,
+    val zfDegradedInfo: SyncFailureInfo? = null,
+    val syncRefreshStrategy: SyncRefreshStrategy = SyncRefreshStrategy.AUTO_SMART,
+    val backgroundSyncEnabled: Boolean = true,
+    val campusCardModuleEnabled: Boolean = true,
     val zfProfile: ZfStudentProfile? = null,
     val zfCalendar: ZfCalendarInfo? = null,
     val courseFocus: HomeCourseFocus = HomeCourseFocus(),
@@ -123,6 +135,9 @@ private data class HomeLayoutUiData(
     val layout: HomeLayout,
     val editing: Boolean,
     val quickActionsExpanded: Boolean,
+    val syncRefreshStrategy: SyncRefreshStrategy,
+    val backgroundSyncEnabled: Boolean,
+    val campusCardModuleEnabled: Boolean,
 )
 
 private data class HomePresentationUiData(
@@ -141,6 +156,7 @@ class HomeViewModel @Inject constructor(
     private val electricityRepository: ElectricityRepository,
     private val uiPrefsStore: UiPrefsStore,
     private val homeLayoutEditCoordinator: HomeLayoutEditCoordinator,
+    private val networkStatusChecker: NetworkStatusChecker,
     private val clock: Clock = Clock.system(CampusTime.ZONE),
 ) : ViewModel() {
 
@@ -251,6 +267,9 @@ class HomeViewModel @Inject constructor(
             layout = layoutOverride ?: HomeLayout.decode(prefs.homeLayoutOrder, prefs.homeLayoutHidden),
             editing = editing,
             quickActionsExpanded = expandedOverride ?: prefs.homeQuickActionsExpanded,
+            syncRefreshStrategy = prefs.syncRefreshStrategy,
+            backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+            campusCardModuleEnabled = prefs.campusCardModuleEnabled,
         )
     }
 
@@ -280,6 +299,12 @@ class HomeViewModel @Inject constructor(
             overviewStale = status.overviewStale,
             overviewPartial = status.overviewPartial,
             overviewFailures = status.overviewFailures,
+            syncFailureCategory = status.failureCategory,
+            isOffline = status.isOffline,
+            zfDegradedInfo = status.zfDegradedInfo,
+            syncRefreshStrategy = layoutUi.syncRefreshStrategy,
+            backgroundSyncEnabled = layoutUi.backgroundSyncEnabled,
+            campusCardModuleEnabled = layoutUi.campusCardModuleEnabled,
             zfProfile = extra.zfProfile,
             zfCalendar = extra.zfCalendar,
             courseFocus = courseUi.focus,
@@ -364,7 +389,16 @@ class HomeViewModel @Inject constructor(
                     val shouldRun = zfConnected && ver != lastZfVersion
                     lastZfVersion = ver
                     if (shouldRun) {
-                        launch { zfSyncCoordinator.autoSyncIfEmpty() }
+                        launch {
+                            runCatching { zfSyncCoordinator.autoSyncIfEmpty() }
+                                .onSuccess {
+                                    refreshStatus.update { it.copy(zfDegradedInfo = null) }
+                                }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    refreshStatus.update { it.copy(zfDegradedInfo = err.classifySyncFailure()) }
+                                }
+                        }
                     }
                 }
         }
@@ -485,6 +519,22 @@ class HomeViewModel @Inject constructor(
         val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
         val elecConfigured = current.electricity?.config?.isConfigured == true
         if (!casOk && !wanxiaoOk && !elecConfigured) return
+        if (!networkStatusChecker.isOnline()) {
+            refreshStatus.update {
+                it.copy(
+                    isOffline = true,
+                    overviewStale = true,
+                    failureCategory = SyncFailureCategory.NETWORK,
+                )
+            }
+            return
+        }
+        if (current.isOffline) {
+            refreshStatus.update { it.copy(isOffline = false) }
+        }
+        if (!networkStatusChecker.shouldAllowAutoRefresh(current.syncRefreshStrategy, current.backgroundSyncEnabled)) {
+            return
+        }
         val now = clock.millis()
         if (refreshJob?.isActive == true) return
         val overviewAge = if (casOk) now - current.overviewUpdatedAt else 0L
@@ -587,6 +637,10 @@ class HomeViewModel @Inject constructor(
             } catch (e: Throwable) {
                 if (!isCurrent()) return@launch
                 val hasData = state.value.overview.hasAnyData || state.value.wanxiaoCard != null
+                val classified = e.classifySyncFailure()
+                if (e is AppError.ReLoginRequired) {
+                    authSession.recordSessionAlert("统一身份认证会话已失效，请重新登录")
+                }
                 refreshStatus.update { current ->
                     HomeRefreshPolicy.statusAfterThrowable(
                         current = current,
@@ -594,7 +648,8 @@ class HomeViewModel @Inject constructor(
                         hasAnyVisibleData = hasData,
                         silent = silent,
                         requiresLogin = e is AppError.ReLoginRequired,
-                    )
+                        failureCategory = classified.category,
+                    ).copy(isOffline = !networkStatusChecker.isOnline())
                 }
             }
         }

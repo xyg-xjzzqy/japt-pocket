@@ -79,6 +79,7 @@ import com.japt.pocket.v2.core.designsystem.rememberLiquidBackdropState
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
+import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -113,6 +114,8 @@ import com.japt.pocket.v2.feature.room.RoomScreen
 import com.japt.pocket.v2.feature.schedule.ScheduleScreen
 import com.japt.pocket.v2.feature.schedule.ScheduleSettingsScreen
 import com.japt.pocket.v2.feature.settings.AboutScreen
+import com.japt.pocket.v2.feature.settings.NotificationSettingsScreen
+import com.japt.pocket.v2.feature.settings.PrivacySecurityScreen
 import com.japt.pocket.v2.feature.sponsor.SponsorScreen
 import com.japt.pocket.v2.feature.settings.SettingsScreen
 import com.japt.pocket.v2.feature.settings.StartupUpdateHost
@@ -194,6 +197,8 @@ private inline fun <reified T : Any> NavGraphBuilder.secondaryScreen(
 fun AppNavHost(
     startTab: StartTabPref = StartTabPref.HOME,
     navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
+    pendingNotificationRoute: String? = null,
+    onConsumeNotificationRoute: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val reduceMotion = rememberReduceMotion()
@@ -245,6 +250,20 @@ fun AppNavHost(
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(pendingNotificationRoute) {
+        val raw = pendingNotificationRoute ?: return@LaunchedEffect
+        val target = NotificationRoute.resolve(raw)
+        onConsumeNotificationRoute()
+        if (target != null) {
+            val matchingTab = TopLevelTab.entries.firstOrNull { it.destination == target }
+            if (matchingTab != null) {
+                switchTab(matchingTab, alreadySelected = false, withHaptic = false)
+            } else {
+                navController.navigate(target) { launchSingleTop = true }
+            }
         }
     }
 
@@ -487,12 +506,23 @@ fun AppNavHost(
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
                     onOpenScheduleSettings = { navController.navigate(AppDestination.ScheduleSettings) },
+                    onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
+                    onOpenPrivacySecurity = { navController.navigate(AppDestination.PrivacySecurity) },
                     onOpenAbout = { navController.navigate(AppDestination.About) },
                     onOpenChat = { navController.navigate(AppDestination.Chat) },
                     onOpenChatProfile = { navController.navigate(AppDestination.ChatProfileSettings) },
                     onEditHomeLayout = {
                         switchTab(TopLevelTab.HOME, alreadySelected = false, withHaptic = false)
                     },
+                )
+            }
+            secondaryScreen<AppDestination.NotificationSettings> {
+                NotificationSettingsScreen(onBack = { navController.popBackStack() })
+            }
+            secondaryScreen<AppDestination.PrivacySecurity> {
+                PrivacySecurityScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenLogin = ::openLogin,
                 )
             }
             secondaryScreen<AppDestination.About> {
@@ -623,6 +653,8 @@ fun AppNavHost(
                             AppDestination.Leave(initialTab = 0, processId = pid, title = title),
                         )
                     },
+                    onOpenDestination = { dest -> navController.navigate(dest) },
+                    onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
                 )
             }
             secondaryScreen<AppDestination.Logistics> { entry ->

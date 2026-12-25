@@ -127,6 +127,12 @@ sealed interface AppDestination {
     data object Settings : AppDestination
 
     @Serializable
+    data object NotificationSettings : AppDestination
+
+    @Serializable
+    data object PrivacySecurity : AppDestination
+
+    @Serializable
     data object About : AppDestination
 
     /** 赞助支持：微信 / 支付宝双面收款码卡片。 */

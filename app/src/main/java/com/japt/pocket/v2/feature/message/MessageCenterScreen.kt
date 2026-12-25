@@ -83,6 +83,7 @@ import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.message.AffairCounts
 import com.japt.pocket.v2.data.message.MessageCenterErrorPolicy
@@ -499,6 +500,8 @@ fun MessageCenterScreen(
     onBack: () -> Unit,
     onOpenLogin: (AuthKind) -> Unit,
     onOpenBpmForm: (processId: String, title: String) -> Unit,
+    onOpenDestination: (AppDestination) -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     viewModel: MessageCenterViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -518,22 +521,36 @@ fun MessageCenterScreen(
         if (unreadOnly) state.snapshot.messages.filter { !it.isRead } else state.snapshot.messages
     }
 
+    val handleTodoClick: (UnifiedTodoItem) -> Unit = { todo ->
+        viewModel.markTodoRead(todo)
+        if (todo.processId.isNotBlank()) {
+            onOpenBpmForm(todo.processId, todo.title)
+        } else if (todo.url.startsWith("http://") || todo.url.startsWith("https://")) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url)))
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("消息与待办中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("全局消息中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
-                    if (state.casConnected && selectedTab == 0 && state.snapshot.unreadCount > 0) {
+                    if (state.casConnected && selectedTab == 1 && state.snapshot.unreadCount > 0) {
                         TextButton(onClick = viewModel::markAllRead) {
                             MorphIcon(AppIcons.DoneAll, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(4.dp))
                             Text("全部已读")
                         }
+                    }
+                    IconButton(onClick = onOpenNotificationSettings) {
+                        MorphIcon(AppIcons.Settings, contentDescription = "提醒设置")
                     }
                 },
             )
@@ -547,22 +564,27 @@ fun MessageCenterScreen(
                 .padding(padding),
         ) {
             PrimaryTabRow(selectedTabIndex = selectedTab) {
-                val unreadSuffix = state.snapshot.unreadCount.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
+                    text = { Text("全部聚合") },
+                )
+                val unreadSuffix = state.snapshot.unreadCount.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
                     text = { Text("校内消息$unreadSuffix") },
                 )
                 val todoTotal = state.snapshot.todos.size + state.affairs.size
                 val todoSuffix = todoTotal.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
                 Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     text = { Text("待办与审批$todoSuffix") },
                 )
             }
 
-            if (!state.casConnected || state.requiresLogin) {
+            if (selectedTab != 0 && (!state.casConnected || state.requiresLogin)) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -572,7 +594,7 @@ fun MessageCenterScreen(
                     EmptyStateCard(
                         icon = AppIcons.MarkEmailUnread,
                         title = "请先登录校园账号",
-                        message = "登录后查看校内消息与待办审批",
+                        message = "登录后查看校内消息与待办审批；「全部聚合」仍可离线查看考试、快递与水电提醒",
                         actionLabel = "去登录",
                         onAction = { onOpenLogin(AuthKind.CAS) },
                     )
@@ -581,6 +603,7 @@ fun MessageCenterScreen(
                 HyperPullToRefreshBox(
                     loading = state.loading,
                     onRefresh = { viewModel.refresh(silent = false) },
+                    enabled = state.casConnected,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     AnimatedContent(
@@ -598,8 +621,15 @@ fun MessageCenterScreen(
                         },
                         label = "message_center_tab",
                     ) { tab ->
-                        if (tab == 0) {
-                            MessagesListPane(
+                        when (tab) {
+                            0 -> UnifiedInboxPane(
+                                centerState = state,
+                                onOpenDestination = onOpenDestination,
+                                onOpenNotificationSettings = onOpenNotificationSettings,
+                                onOpenPortalMessage = viewModel::openMessage,
+                                onOpenTodo = handleTodoClick,
+                            )
+                            1 -> MessagesListPane(
                                 messages = filteredMessages,
                                 unreadOnly = unreadOnly,
                                 unreadCount = state.snapshot.unreadCount,
@@ -609,8 +639,7 @@ fun MessageCenterScreen(
                                 onToggleUnreadOnly = { unreadOnly = it },
                                 onOpenMessage = viewModel::openMessage,
                             )
-                        } else {
-                            TodosAndAffairsPane(
+                            else -> TodosAndAffairsPane(
                                 todos = state.snapshot.todos,
                                 affairCounts = state.snapshot.affairCounts,
                                 affairTab = state.affairTab,
@@ -622,16 +651,7 @@ fun MessageCenterScreen(
                                 affairsError = state.affairsError,
                                 affairLoading = state.affairLoading,
                                 onSelectAffairTab = viewModel::selectAffairTab,
-                                onTodoClick = { todo ->
-                                    viewModel.markTodoRead(todo)
-                                    if (todo.processId.isNotBlank()) {
-                                        onOpenBpmForm(todo.processId, todo.title)
-                                    } else if (todo.url.startsWith("http://") || todo.url.startsWith("https://")) {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url)))
-                                        }
-                                    }
-                                },
+                                onTodoClick = handleTodoClick,
                                 onExpandAffair = viewModel::loadAffairFlow,
                             )
                         }

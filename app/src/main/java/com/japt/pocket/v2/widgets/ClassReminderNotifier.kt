@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import com.japt.pocket.v2.R
+import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.core.time.CampusTime
+import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
@@ -22,17 +24,7 @@ object ClassReminderNotifier {
     fun titleFor(courseName: String): String = "$REMINDER_TITLE · $courseName"
 
     fun ensureChannel(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "上课提醒",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "课前十分钟提醒下一节课的时间、教室，并提醒带好课本"
-            enableVibration(true)
-        }
-        manager.createNotificationChannel(channel)
+        CampusNotificationDispatcher.ensureAllChannels(context)
     }
 
     @Suppress("MissingPermission")
@@ -57,7 +49,7 @@ object ClassReminderNotifier {
         val location = room.ifBlank { "上课地点待定" }
         val timeText = "${start.format(timeFormat)}–${end.format(timeFormat)}"
         val body = "$timeText · $location · $sectionLabel。记得带好课本和文具，别迟到啦！"
-        val openIntent = launchAppIntent(context)
+        val openIntent = launchAppIntent(context, targetRoute = NotificationRoute.SCHEDULE)
         val contentIntent = PendingIntent.getActivity(
             context,
             notificationId,

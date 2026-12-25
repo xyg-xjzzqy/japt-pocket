@@ -12,6 +12,7 @@ import com.japt.pocket.v2.data.electricity.WanxiaoConfig
 import com.japt.pocket.v2.data.portal.PortalOverviewSnapshot
 import com.japt.pocket.v2.data.portal.PortalRepository
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
+import com.japt.pocket.v2.data.prefs.NetworkStatusChecker
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
@@ -185,6 +186,11 @@ class HomeViewModelElectricityFreshnessTest {
         val uiPrefsStore = mockk<UiPrefsStore>(relaxed = true).also { prefs ->
             every { prefs.flow } returns MutableStateFlow(UiPrefs())
         }
+        val networkStatusChecker = mockk<NetworkStatusChecker>(relaxed = true).also { net ->
+            every { net.isOnline() } returns true
+            every { net.isWifiConnected() } returns true
+            every { net.shouldAllowAutoRefresh(any(), any()) } returns true
+        }
 
         val vm = HomeViewModel(
             authSession = authSession,
@@ -196,6 +202,7 @@ class HomeViewModelElectricityFreshnessTest {
             electricityRepository = electricityRepository,
             uiPrefsStore = uiPrefsStore,
             homeLayoutEditCoordinator = HomeLayoutEditCoordinator(),
+            networkStatusChecker = networkStatusChecker,
         )
         viewModel = vm
         backgroundScope.launch { vm.state.collect {} }
