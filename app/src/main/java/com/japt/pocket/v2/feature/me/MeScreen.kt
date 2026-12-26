@@ -77,8 +77,10 @@ import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
+import com.japt.pocket.v2.core.designsystem.IconMicroBadge
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
@@ -368,11 +370,8 @@ private fun ProfileOverviewCard(
     calendar: ZfCalendarInfo?,
     signature: String,
 ) {
-    Surface(
+    PrecisionSurface(
         shape = ProfileCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -397,6 +396,7 @@ private fun ProfileOverviewCard(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             size = 15.dp,
+                            active = true,
                         )
                     }
                 }
@@ -418,7 +418,7 @@ private fun ProfileOverviewCard(
             )
 
             Spacer(Modifier.height(14.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(14.dp))
 
             if (profile != null) {
@@ -590,6 +590,7 @@ private fun SemesterProgressPanel(calendar: ZfCalendarInfo) {
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     size = 17.dp,
+                    active = true,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -664,6 +665,7 @@ private fun CampusServicesSection(
                 subtitle = campusCardTileSubtitle(wanxiaoCard),
                 iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 iconTint = MaterialTheme.colorScheme.tertiary,
+                showConnectedDot = wanxiaoCard.connected,
                 onClick = onOpenCampusCard,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
@@ -684,18 +686,16 @@ private fun ServiceTile(
     subtitle: String,
     iconContainerColor: Color,
     iconTint: Color,
+    showConnectedDot: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tileInteraction = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
         onClick = onClick,
         shape = ServiceTileShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = AppElevation.Card,
         interactionSource = tileInteraction,
-        modifier = modifier.hyperSpringPress(tileInteraction),
+        modifier = modifier,
     ) {
         Column(
             modifier = Modifier
@@ -707,19 +707,26 @@ private fun ServiceTile(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(AppRadii.Nested),
-                    color = iconContainerColor,
-                    contentColor = iconTint,
-                    modifier = Modifier.size(42.dp),
+                IconMicroBadge(
+                    showDot = showConnectedDot,
+                    dotColor = MaterialTheme.colorScheme.tertiary,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        MorphIcon(
-                            icon = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            size = 22.dp,
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(AppRadii.Nested),
+                        color = iconContainerColor,
+                        contentColor = iconTint,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            MorphIcon(
+                                icon = icon,
+                                contentDescription = null,
+                                tint = iconTint,
+                                size = 22.dp,
+                                active = true,
+                                interactionSource = tileInteraction,
+                            )
+                        }
                     }
                 }
                 MorphIcon(
@@ -754,11 +761,11 @@ private fun ServiceTile(
 
 @Composable
 private fun LoginPromptCard(onLogin: () -> Unit) {
-    Surface(
+    PrecisionSurface(
         shape = ProfileCardShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        shadowElevation = AppElevation.Card,
+        hairlineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -838,11 +845,8 @@ private fun AccountsSection(
             title = "账号与身份",
             trailingText = "已连接 $connectedCount/3",
         )
-        Surface(
+        PrecisionSurface(
             shape = ProfileCardShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = AppElevation.Card,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -901,7 +905,8 @@ private fun AccountsSection(
 private fun AccountCardDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(vertical = 12.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
 
@@ -912,20 +917,25 @@ private fun AccountIconBadge(
     containerColor: Color,
     contentColor: Color,
 ) {
-    Surface(
-        shape = RoundedCornerShape(AppRadii.Nested),
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = Modifier.size(42.dp),
+    IconMicroBadge(
+        showDot = connected,
+        dotColor = MaterialTheme.colorScheme.tertiary,
     ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            MorphIcon(
-                icon = icon,
-                contentDescription = null,
-                tint = contentColor,
-                size = 21.dp,
-                active = connected,
-            )
+        Surface(
+            shape = RoundedCornerShape(AppRadii.Nested),
+            color = containerColor,
+            contentColor = contentColor,
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                MorphIcon(
+                    icon = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    size = 21.dp,
+                    active = connected,
+                )
+            }
         }
     }
 }

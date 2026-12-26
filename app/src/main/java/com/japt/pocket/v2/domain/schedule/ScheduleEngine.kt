@@ -522,20 +522,20 @@ object WeeksSpec {
 }
 
 object CoursePalette {
-    // 12 种色环均匀分布的高区分度明快色，避免相邻课程撞色发灰
+    // 12 种低饱和高辨识度矿石与自然色系，在微暖灰与深炭夜模式下均清晰耐看
     val PRESETS: List<Int> = listOf(
-        0xFF2563EB.toInt(), // 钴蓝
-        0xFFEA580C.toInt(), // 珊瑚橙
-        0xFF059669.toInt(), // 翡翠绿
-        0xFF7C3AED.toInt(), // 紫罗兰
-        0xFFE11D48.toInt(), // 玫红
-        0xFF0891B2.toInt(), // 湖青
-        0xFFD97706.toInt(), // 琥珀金
-        0xFF4F46E5.toInt(), // 靛蓝
-        0xFFC026D3.toInt(), // 品红
-        0xFF16A34A.toInt(), // 碧绿
-        0xFF0284C7.toInt(), // 天蓝
-        0xFFB45309.toInt(), // 陶土棕
+        0xFF0F766E.toInt(), // 松石青
+        0xFFC25E32.toInt(), // 陶土橙
+        0xFF2B5F8C.toInt(), // 霁蓝
+        0xFF3F7A52.toInt(), // 苍松绿
+        0xFF6B539A.toInt(), // 黛紫
+        0xFFB5485D.toInt(), // 胭脂红
+        0xFF1D7A8A.toInt(), // 湖青
+        0xFFAE7B24.toInt(), // 琥珀ochre
+        0xFF475896.toInt(), // 靛青
+        0xFF964B78.toInt(), // 梅紫
+        0xFF5A7D36.toInt(), // 苔绿
+        0xFF8C5A3C.toInt(), // 赭棕
     )
 
     fun colorArgbFor(course: Course): Int {

@@ -79,10 +79,13 @@ import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
+import com.japt.pocket.v2.core.designsystem.IconMicroBadge
 import com.japt.pocket.v2.core.designsystem.LivePulseDot
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
@@ -234,10 +237,8 @@ fun HomeScreen(
                 val visibleSections = state.homeLayout.visibleOrder()
                 if (visibleSections.isEmpty()) {
                     item(key = "layout_empty") {
-                        Surface(
+                        PrecisionSurface(
                             shape = RoundedCornerShape(AppRadii.Hero),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shadowElevation = AppElevation.Card,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -286,6 +287,34 @@ fun HomeScreen(
                         }
 
                         HomeSection.QUICK_ROW -> item(key = section.key) {
+                            val quickBadges = remember(
+                                state.upcomingCountdownsCount,
+                                state.overview.todo?.total,
+                                state.overview.mail?.unread,
+                            ) {
+                                buildMap {
+                                    if (state.upcomingCountdownsCount > 0) {
+                                        put(
+                                            HomeQuickAction.COUNTDOWN,
+                                            if (state.upcomingCountdownsCount > 9) "9+" else state.upcomingCountdownsCount.toString(),
+                                        )
+                                    }
+                                    val msgCount = (state.overview.todo?.total ?: 0) + (state.overview.mail?.unread ?: 0)
+                                    if (msgCount > 0) {
+                                        put(
+                                            HomeQuickAction.MESSAGE_CENTER,
+                                            if (msgCount > 9) "9+" else msgCount.toString(),
+                                        )
+                                    }
+                                }
+                            }
+                            val quickAlertDots = remember(state.electricity?.isLowBalance) {
+                                buildSet {
+                                    if (state.electricity?.isLowBalance == true) {
+                                        add(HomeQuickAction.ELECTRICITY)
+                                    }
+                                }
+                            }
                             Box(modifier = Modifier.animateItem()) {
                                 MinimalQuickRow(
                                     items = state.quickActions,
@@ -296,6 +325,8 @@ fun HomeScreen(
                                         onOpenDestination(dest)
                                     },
                                     onReplace = viewModel::replaceQuickAction,
+                                    badges = quickBadges,
+                                    alertDots = quickAlertDots,
                                 )
                             }
                         }
@@ -391,11 +422,11 @@ fun HomeScreen(
                                     state.overviewFailures.isNotEmpty() &&
                                     category != SyncFailureCategory.SESSION_EXPIRED &&
                                     !state.isOffline
-                                Surface(
+                                PrecisionSurface(
                                     shape = RoundedCornerShape(AppRadii.Container),
-                                    color = bannerContainer,
+                                    containerColor = bannerContainer,
                                     contentColor = bannerContent,
-                                    shadowElevation = AppElevation.Card,
+                                    hairlineColor = bannerContent.copy(alpha = 0.22f),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .animateItem(),
@@ -578,31 +609,37 @@ private fun MinimalTodayHeader(
     val today = remember(state.clockTickMillis / 60_000L) {
         CampusTime.todayAt(state.clockTickMillis)
     }
-    val dateText = remember(today) {
-        today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE))
+    val weekNum = state.zfCalendar?.currentWeek()?.takeIf { it > 0 }
+        ?: state.overview.academicCalendar?.week?.takeIf { it > 0 }
+        ?: state.courseFocus.localWeek.takeIf { it > 0 }
+    val dateLine = remember(today, weekNum) {
+        val dateText = today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE))
+        if (weekNum != null) "第 $weekNum 周 · $dateText" else dateText
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
+            .padding(top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = greetingOf(state.clockTickMillis),
-                fontSize = 27.sp,
-                lineHeight = 33.sp,
-                letterSpacing = (-0.4).sp,
-                fontWeight = FontWeight.Bold,
+                text = dateLine,
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = dateText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = greetingOf(state.clockTickMillis),
+                fontSize = 27.sp,
+                lineHeight = 33.sp,
+                letterSpacing = (-0.5).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -615,12 +652,11 @@ private fun MinimalTodayHeader(
             }
             val pendingCount = (state.overview.todo?.total ?: 0) + (state.overview.mail?.unread ?: 0)
             val bellInteraction = remember { MutableInteractionSource() }
-            Surface(
+            PrecisionSurface(
                 onClick = onOpenMessages,
                 shape = RoundedCornerShape(AppRadii.Pill),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 interactionSource = bellInteraction,
-                modifier = Modifier.hyperSpringPress(bellInteraction, pressedScale = 0.94f),
             ) {
                 Row(
                     modifier = Modifier
@@ -629,14 +665,21 @@ private fun MinimalTodayHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    MorphIcon(
-                        icon = AppIcons.Notifications,
-                        contentDescription = "消息与待办",
-                        tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 17.dp,
-                        active = pendingCount > 0,
-                        interactionSource = bellInteraction,
-                    )
+                    IconMicroBadge(
+                        showDot = pendingCount > 0,
+                        dotColor = MaterialTheme.colorScheme.error,
+                        cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        MorphIcon(
+                            icon = AppIcons.Notifications,
+                            contentDescription = "消息与待办",
+                            tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            size = 17.dp,
+                            active = pendingCount > 0,
+                            duotoneFillAlpha = 0.16f,
+                            interactionSource = bellInteraction,
+                        )
+                    }
                     if (pendingCount > 0) {
                         Text(
                             text = if (pendingCount > 99) "99+" else pendingCount.toString(),
@@ -658,12 +701,11 @@ private fun WeatherMiniPill(
 ) {
     val temp = weather.temperature?.let { "${it.toInt()}°" } ?: weather.condition.take(2)
     val weatherInteraction = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadii.Pill),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         interactionSource = weatherInteraction,
-        modifier = Modifier.hyperSpringPress(weatherInteraction, pressedScale = 0.94f),
     ) {
         Row(
             modifier = Modifier
@@ -678,6 +720,7 @@ private fun WeatherMiniPill(
                 tint = MaterialTheme.colorScheme.primary,
                 size = 16.dp,
                 active = true,
+                duotoneFillAlpha = 0.16f,
             )
             Text(
                 text = temp,
@@ -782,7 +825,7 @@ internal fun CampusHeroStatusCard(
             color = Color.Transparent,
             contentColor = contentColor,
             tonalElevation = 0.dp,
-            shadowElevation = AppElevation.Card,
+            shadowElevation = 0.dp,
             interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
@@ -1018,16 +1061,13 @@ private fun LiveClassHeroCard(
         }
 
         val heroInteraction = remember { MutableInteractionSource() }
-        Surface(
+        PrecisionSurface(
+            onClick = onOpenSchedule,
             shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 0.dp,
-            shadowElevation = AppElevation.Card,
-            modifier = Modifier
-                .fillMaxWidth()
-                .hyperSpringPress(heroInteraction)
-                .clickable(interactionSource = heroInteraction, indication = null, onClick = onOpenSchedule),
+            interactionSource = heroInteraction,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
@@ -1186,10 +1226,8 @@ private fun DismissibleEmptyCourseCard(
             },
         )
 
-    Surface(
+    PrecisionSurface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
@@ -1260,14 +1298,12 @@ private fun CountdownHighlightStrip(
     val days = countdown.daysRemaining() ?: 0L
     val urgent = days in 0L..7L
     val cdInteraction = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
+        onClick = onClick,
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
-        modifier = Modifier
-            .fillMaxWidth()
-            .hyperSpringPress(cdInteraction)
-            .clickable(interactionSource = cdInteraction, indication = null, onClick = onClick),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        interactionSource = cdInteraction,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -1280,7 +1316,9 @@ private fun CountdownHighlightStrip(
                 AppIcons.Timer,
                 contentDescription = null,
                 tint = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                size = 18.dp,
+                size = 19.dp,
+                active = true,
+                duotoneFillAlpha = 0.16f,
                 interactionSource = cdInteraction,
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -1337,34 +1375,23 @@ private fun CampusMetricsStrip(
     onOpenLibrary: () -> Unit,
     onOpenSchedule: () -> Unit,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap),
     ) {
-        Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
+        ExpressiveSectionHeader(
+            title = "今日概览",
+            trailingText = if (updatedAtMillis > 0L) RelativeTime.formatAge(updatedAtMillis) else null,
+        )
+        PrecisionSurface(
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "校园概览",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (updatedAtMillis > 0L) {
-                    Text(
-                        text = RelativeTime.formatAge(updatedAtMillis),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MetricColumn(
@@ -1377,9 +1404,9 @@ private fun CampusMetricsStrip(
                 )
                 Box(
                     modifier = Modifier
-                        .width(0.75.dp)
-                        .height(34.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        .width(0.5.dp)
+                        .height(32.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
                 )
                 MetricColumn(
                     icon = AppIcons.MenuBook,
@@ -1391,9 +1418,9 @@ private fun CampusMetricsStrip(
                 )
                 Box(
                     modifier = Modifier
-                        .width(0.75.dp)
-                        .height(34.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        .width(0.5.dp)
+                        .height(32.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
                 )
                 MetricColumn(
                     icon = AppIcons.CalendarMonthFilled,
@@ -1424,9 +1451,9 @@ private fun MetricColumn(
             .hyperSpringPress(colInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(AppRadii.Badge))
             .clickable(interactionSource = colInteraction, indication = null, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1436,9 +1463,10 @@ private fun MetricColumn(
                 MorphIcon(
                     icon = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                     size = 13.dp,
-                    active = false,
+                    active = true,
+                    duotoneFillAlpha = 0.16f,
                     interactionSource = colInteraction,
                 )
             }
@@ -1468,28 +1496,18 @@ private fun TodayTimelineCard(
     onOpenSchedule: () -> Unit,
 ) {
     val now = remember(clockTickMillis / 60_000L) { CampusTime.localTimeAt(clockTickMillis) }
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap),
     ) {
-        Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "今日日程",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+        ExpressiveSectionHeader(
+            title = "今日日程",
+            trailing = {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(AppRadii.Fine))
                         .clickable(onClick = onOpenSchedule)
-                        .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Text(
@@ -1499,82 +1517,90 @@ private fun TodayTimelineCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-            }
-            Spacer(Modifier.height(6.dp))
-            sessions.forEachIndexed { idx, s ->
-                val finished = s.end?.isBefore(now) == true
-                val ongoing = s.start?.let { !now.isBefore(it) } == true && s.end?.isAfter(now) == true
-                if (idx > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AppRadii.Badge))
-                        .clickable(onClick = onOpenSchedule)
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    ongoing -> MaterialTheme.colorScheme.primary
-                                    finished -> MaterialTheme.colorScheme.outlineVariant
-                                    else -> MaterialTheme.colorScheme.secondary
-                                },
-                            ),
-                    )
-                    Column(modifier = Modifier.widthIn(min = 52.dp)) {
-                        Text(
-                            text = s.start?.toString()?.take(5) ?: "第${s.sections.firstOrNull() ?: 1}节",
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (finished) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Text(
-                            text = "${s.sectionRangeLabel()}节",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
+            },
+        )
+        PrecisionSurface(
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp)) {
+                sessions.forEachIndexed { idx, s ->
+                    val finished = s.end?.isBefore(now) == true
+                    val ongoing = s.start?.let { !now.isBefore(it) } == true && s.end?.isAfter(now) == true
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = s.course.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (ongoing) FontWeight.Bold else FontWeight.Medium,
-                            color = if (finished) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AppRadii.Badge))
+                            .clickable(onClick = onOpenSchedule)
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        ongoing -> MaterialTheme.colorScheme.primary
+                                        finished -> MaterialTheme.colorScheme.outlineVariant
+                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    },
+                                ),
                         )
-                        val info = listOf(s.course.room, s.course.teacher).filter { it.isNotBlank() }.joinToString(" · ")
-                        if (info.isNotBlank()) {
+                        Column(modifier = Modifier.widthIn(min = 52.dp)) {
                             Text(
-                                text = info,
-                                style = MaterialTheme.typography.labelSmall,
+                                text = s.start?.toString()?.take(5) ?: "第${s.sections.firstOrNull() ?: 1}节",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (finished) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = "${s.sectionRangeLabel()}节",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = s.course.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (ongoing) FontWeight.Bold else FontWeight.Medium,
+                                color = if (finished) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val info = listOf(s.course.room, s.course.teacher).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (info.isNotBlank()) {
+                                Text(
+                                    text = info,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                    }
-                    if (ongoing) {
-                        Text(
-                            text = "进行中",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        if (ongoing) {
+                            StatusPill(
+                                text = "进行中",
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                showDot = true,
+                            )
+                        }
                     }
                 }
             }
@@ -1591,36 +1617,41 @@ private fun DormElectricityHomeStrip(
     val low = snapshot.isLowBalance
     val estDays = snapshot.estimatedDaysLeft()
     val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
         onClick = onClick,
         shape = MaterialTheme.shapes.large,
-        color = if (low) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = if (low) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = if (low) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-        shadowElevation = AppElevation.Card,
+        hairlineColor = if (low) MaterialTheme.colorScheme.error.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant,
         interactionSource = interactionSource,
-        modifier = Modifier
-            .fillMaxWidth()
-            .hyperSpringPress(interactionSource),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(AppRadii.Badge),
-                color = if (low) MaterialTheme.colorScheme.error.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(34.dp),
+            IconMicroBadge(
+                showDot = low,
+                dotColor = MaterialTheme.colorScheme.error,
+                cutoutColor = if (low) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    MorphIcon(
-                        icon = if (low) AppIcons.Warning else AppIcons.Bolt,
-                        contentDescription = null,
-                        tint = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        size = 18.dp,
-                        active = low,
-                        interactionSource = interactionSource,
-                    )
+                Surface(
+                    shape = RoundedCornerShape(AppRadii.Badge),
+                    color = if (low) MaterialTheme.colorScheme.error.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MorphIcon(
+                            icon = if (low) AppIcons.Warning else AppIcons.Bolt,
+                            contentDescription = null,
+                            tint = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            size = 18.dp,
+                            active = true,
+                            duotoneFillAlpha = 0.18f,
+                            interactionSource = interactionSource,
+                        )
+                    }
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -1663,28 +1694,18 @@ private fun MinimalNoticesCard(
     onOpenNotice: (PortalNotice) -> Unit,
     onOpenAll: () -> Unit,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap),
     ) {
-        Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "校内动态",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+        ExpressiveSectionHeader(
+            title = "校内动态",
+            trailing = {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(AppRadii.Fine))
                         .clickable(onClick = onOpenAll)
-                        .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Text(
@@ -1694,49 +1715,57 @@ private fun MinimalNoticesCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-            }
-            Spacer(Modifier.height(6.dp))
-            notices.forEachIndexed { idx, notice ->
-                if (idx > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AppRadii.Fine))
-                        .clickable { onOpenNotice(notice) }
-                        .padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = notice.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            },
+        )
+        PrecisionSurface(
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp)) {
+                notices.forEachIndexed { idx, notice ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                         )
-                        val meta = listOf(notice.column, notice.publishedDate)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · ")
-                        if (meta.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
-                    MorphIcon(
-                        AppIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        size = 16.dp,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AppRadii.Fine))
+                            .clickable { onOpenNotice(notice) }
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = notice.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = listOf(notice.column, notice.publishedDate)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        MorphIcon(
+                            AppIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            size = 16.dp,
+                        )
+                    }
                 }
             }
         }

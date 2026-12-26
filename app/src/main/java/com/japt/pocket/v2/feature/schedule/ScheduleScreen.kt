@@ -103,6 +103,7 @@ import com.japt.pocket.v2.core.designsystem.LivePulseDot
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
@@ -273,9 +274,8 @@ fun ScheduleScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (state.syncing) {
-                        Surface(
+                        PrecisionSurface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.size(36.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -537,21 +537,19 @@ private fun HyperHeaderIconButton(
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         interactionSource = interactionSource,
-        modifier = Modifier
-            .size(36.dp)
-            .hyperSpringPress(interactionSource, pressedScale = 0.92f),
+        modifier = Modifier.size(36.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             MorphIcon(
                 icon = icon,
                 contentDescription = contentDescription,
                 size = 19.dp,
+                active = true,
                 interactionSource = interactionSource,
             )
         }
@@ -574,9 +572,9 @@ private fun HyperViewModePill(
         label = "view_pill_indicator",
     )
     val pillShape = RoundedCornerShape(AppRadii.Pill)
-    Surface(
+    PrecisionSurface(
         shape = pillShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
     ) {
         // 三段共用固定尺寸的轨道和单个滑块：选中态只移动/变色，
         // 不会因字重变化或各段 Surface 的最小交互尺寸而让胶囊跳动、被撑高。
@@ -667,14 +665,12 @@ private fun WeekGridView(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 澎湃日历白底大圆角课表画布卡片
-        Surface(
-            shadowElevation = AppElevation.Card,
+        // 原生精工白底细线大圆角课表画布卡片
+        PrecisionSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 // 澎湃日历星期头：极简周几 + 今日蓝色圆形胶囊高亮
@@ -844,6 +840,14 @@ private fun WeekGridView(
                                 NextCourseResolver.isOngoing(block.session, nowTime)
                             val cornerDp = state.prefs.gridRoundness.coerceAtLeast(8).dp
                             val blockInteraction = remember { MutableInteractionSource() }
+                            val blockBorderColor = accent.copy(
+                                alpha = when {
+                                    isLive -> 0.78f
+                                    isDark -> 0.34f
+                                    else -> 0.24f
+                                },
+                            )
+                            val blockAccentBarColor = accent.copy(alpha = if (isLive) 0.96f else 0.78f)
 
                             Surface(
                                 modifier = Modifier
@@ -856,36 +860,64 @@ private fun WeekGridView(
                                 color = bgColor,
                                 contentColor = titleColor,
                                 tonalElevation = 0.dp,
-                                shadowElevation = if (isLive) AppElevation.ControlFocused else AppElevation.Card,
+                                shadowElevation = 0.dp,
                                 interactionSource = blockInteraction,
                                 onClick = { onClickCourse(block.session.course) },
                             ) {
-                                Column(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = 5.dp, vertical = 5.dp),
-                                    verticalArrangement = Arrangement.SpaceBetween,
+                                        .drawWithContent {
+                                            drawContent()
+                                            val strokePx = (if (isLive) 1.25.dp else 0.65.dp).toPx()
+                                            val radiusPx = cornerDp.toPx()
+                                            drawRoundRect(
+                                                color = blockBorderColor,
+                                                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                                style = Stroke(width = strokePx),
+                                            )
+                                            val barWidth = 2.5.dp.toPx()
+                                            val insetV = 5.dp.toPx()
+                                            if (size.height > insetV * 2 + 4f) {
+                                                drawRoundRect(
+                                                    color = blockAccentBarColor,
+                                                    topLeft = androidx.compose.ui.geometry.Offset(0f, insetV),
+                                                    size = androidx.compose.ui.geometry.Size(
+                                                        barWidth,
+                                                        size.height - insetV * 2,
+                                                    ),
+                                                    cornerRadius = CornerRadius(barWidth, barWidth),
+                                                )
+                                            }
+                                        },
                                 ) {
-                                    Text(
-                                        text = block.session.course.name,
-                                        fontSize = state.prefs.courseFontSp.sp,
-                                        lineHeight = (state.prefs.courseFontSp + 3f).sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = titleColor,
-                                        maxLines = if (block.rowSpan >= 2) 3 else 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
-                                        block.session.course.room.isNotBlank()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(start = 6.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = block.session.course.room,
-                                            fontSize = state.prefs.roomFontSp.sp,
-                                            lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
-                                            color = roomColor,
-                                            maxLines = 2,
+                                            text = block.session.course.name,
+                                            fontSize = state.prefs.courseFontSp.sp,
+                                            lineHeight = (state.prefs.courseFontSp + 3f).sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = titleColor,
+                                            maxLines = if (block.rowSpan >= 2) 3 else 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
+                                            block.session.course.room.isNotBlank()
+                                        ) {
+                                            Text(
+                                                text = block.session.course.room,
+                                                fontSize = state.prefs.roomFontSp.sp,
+                                                lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
+                                                color = roomColor,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }

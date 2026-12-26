@@ -54,7 +54,7 @@ object HomeTimeTheme {
     private const val NIGHTFALL_START = 18 * 60 + 20f
     private const val NIGHTFALL_END = 19 * 60 + 10f
 
-    private val darkInk = Color(0xFF071425)
+    private val darkInk = Color(0xFF020608)
     private val lightInk = Color.White
     private const val GLASS_LIGHT = 0x66
     private const val GLASS_STRONG_LIGHT = 0xDB
@@ -62,14 +62,14 @@ object HomeTimeTheme {
     private const val GLASS_STRONG_DARK = 0x73
 
     private val dayBase = HomeBannerPalette(
-        skyTop = Color(0xFF3FA9F5),
-        skyMid = Color(0xFF7FD0FF),
-        skyBottom = Color(0xFFE7F7FF),
+        skyTop = Color(0xFF2B8F96),
+        skyMid = Color(0xFF72C4C4),
+        skyBottom = Color(0xFFE6F7F7),
         star = Color.White,
         cloud = Color.White,
         cloudSecondary = Color.White,
-        horizonGlow = Color(0xFFE8F8FF),
-        accent = Color(0xFFE8F5FF),
+        horizonGlow = Color(0xFFE6F7F7),
+        accent = Color(0xFFE4F6F6),
         onAccent = darkInk,
         positive = Color(0xFF0B8B66),
         content = darkInk,
@@ -79,19 +79,19 @@ object HomeTimeTheme {
     )
 
     private val nightBase = HomeBannerPalette(
-        skyTop = Color(0xFF070E28),
-        skyMid = Color(0xFF121F45),
-        skyBottom = Color(0xFF243763),
-        star = Color(0xFFF2F6FF),
-        cloud = Color(0xFF8EA4D8),
-        cloudSecondary = Color(0xFFA8B7E8),
-        horizonGlow = Color(0xFF6F8CD8),
-        accent = Color(0xFFC7D7FF),
+        skyTop = Color(0xFF07171D),
+        skyMid = Color(0xFF102C35),
+        skyBottom = Color(0xFF1E444F),
+        star = Color(0xFFF0F8FA),
+        cloud = Color(0xFF83B1B8),
+        cloudSecondary = Color(0xFF9AC2C8),
+        horizonGlow = Color(0xFF66A4AD),
+        accent = Color(0xFFBCE4E2),
         onAccent = darkInk,
         positive = Color(0xFF7CE7B2),
         content = lightInk,
         glass = Color(0x2EFFFFFF),
-        glassStrong = Color(0x7334487A),
+        glassStrong = Color(0x73234650),
         glassBorder = Color(0x3DFFFFFF),
     )
 

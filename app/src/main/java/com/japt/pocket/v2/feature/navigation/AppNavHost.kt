@@ -303,11 +303,11 @@ fun AppNavHost(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
                         if (showBottomBar && classicChrome && !glass) {
-                            // Miuix 贴底极简导航栏：纯白无重框 + 极淡分割线
+                            // 原生精工贴底导航栏：纯面 + 0.5dp 极细顶线 + 克制主色微胶囊指示器
                             Column {
                                 HorizontalDivider(
                                     thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                    color = MaterialTheme.colorScheme.outlineVariant,
                                 )
                                 NavigationBar(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -343,7 +343,7 @@ fun AppNavHost(
                                             colors = NavigationBarItemDefaults.colors(
                                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                indicatorColor = Color.Transparent,
+                                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
                                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             ),
@@ -857,7 +857,7 @@ fun AppNavHost(
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = Color.Transparent,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),

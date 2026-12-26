@@ -112,25 +112,25 @@ internal data class NextClassHeroPalette(
 ) {
     companion object {
         val Day = NextClassHeroPalette(
-            backgroundStart = Color(0xFF145FCC),
-            backgroundEnd = Color(0xFF2472D4),
-            glow = Color(0xFF8FD4FF),
-            tower = Color(0xFFBCE7FF),
-            towerShade = Color(0xFF95D3FF),
-            cloud = Color(0xFFDDF4FF),
-            bird = Color(0xFFE2F4FF),
-            capsuleFill = Color(0xFF0A3A86).copy(alpha = 0.44f),
+            backgroundStart = Color(0xFF0A4E4A),
+            backgroundEnd = Color(0xFF14726A),
+            glow = Color(0xFF99E2D8),
+            tower = Color(0xFFBDEEE7),
+            towerShade = Color(0xFF8CD9CF),
+            cloud = Color(0xFFDDF7F3),
+            bird = Color(0xFFE2F9F6),
+            capsuleFill = Color(0xFF063230).copy(alpha = 0.48f),
             capsuleBorder = Color.White.copy(alpha = 0.30f),
         )
         val Night = NextClassHeroPalette(
-            backgroundStart = Color(0xFF122B5E),
-            backgroundEnd = Color(0xFF28509A),
-            glow = Color(0xFF79A4E8),
-            tower = Color(0xFF6D98D9),
-            towerShade = Color(0xFF4C76BC),
-            cloud = Color(0xFFB5C9F0),
-            bird = Color(0xFFBED2F4),
-            capsuleFill = Color(0xFF081936).copy(alpha = 0.42f),
+            backgroundStart = Color(0xFF0C2229),
+            backgroundEnd = Color(0xFF1B454F),
+            glow = Color(0xFF6FC4C6),
+            tower = Color(0xFF6AAFB4),
+            towerShade = Color(0xFF47848B),
+            cloud = Color(0xFFB1D8DB),
+            bird = Color(0xFFC2E3E6),
+            capsuleFill = Color(0xFF06151A).copy(alpha = 0.46f),
             capsuleBorder = Color.White.copy(alpha = 0.24f),
         )
 

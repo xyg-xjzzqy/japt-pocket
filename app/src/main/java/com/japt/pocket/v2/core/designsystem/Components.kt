@@ -9,7 +9,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -464,8 +467,121 @@ fun Modifier.hyperSpringPress(
 }
 
 /**
- * Miuix 大圆角卡片（18dp 圆角 + 充足内边距 + 一点轻阴影）。
- * 简约模式下用不透明表面色和投影区分层级；液态玻璃模式下切换为半透明玻璃面 + 定向高光边 + 跟手按压柔光。
+ * 原生精工容器：
+ * - 默认原生精工模式：使用纯白/深炭表面 + 0.5dp 极细描边分层（彻底告别模糊灰影的 AI 卡片感）；
+ * - 液态玻璃模式：自动切换为半透明玻璃面 + 定向高光边。
+ */
+@Composable
+fun PrecisionSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = MaterialTheme.shapes.large,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    hairlineColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    showHairline: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
+    content: @Composable () -> Unit,
+) {
+    val glass = isLiquidGlass
+    val resolvedContainer = if (glass) {
+        Color.Transparent
+    } else {
+        containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
+    }
+    val border = if (!glass && showHairline) BorderStroke(0.5.dp, hairlineColor) else null
+    val glassMod = if (glass) {
+        Modifier.liquidGlassSurface(
+            shape = shape,
+            containerColor = containerColor,
+            spec = LiquidGlassPresets.GlassCard,
+            cornerRadius = AppRadii.Card,
+        )
+    } else {
+        Modifier
+    }
+    if (onClick != null) {
+        val interaction = interactionSource ?: remember { MutableInteractionSource() }
+        Surface(
+            onClick = onClick,
+            modifier = modifier
+                .then(glassMod)
+                .hyperSpringPress(interaction, shape = shape),
+            shape = shape,
+            color = resolvedContainer,
+            contentColor = contentColor,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            interactionSource = interaction,
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier.then(glassMod),
+            shape = shape,
+            color = resolvedContainer,
+            contentColor = contentColor,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            content = content,
+        )
+    }
+}
+
+/**
+ * 图标右上角微角标宿主（支持数字胶囊或状态圆点，带 1.5dp 底色镂空环，让角标与图标干净分层）。
+ */
+@Composable
+fun IconMicroBadge(
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+    badgeColor: Color = MaterialTheme.colorScheme.primary,
+    badgeContentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    showDot: Boolean = false,
+    dotColor: Color = MaterialTheme.colorScheme.tertiary,
+    cutoutColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(modifier = modifier, contentAlignment = Alignment.TopEnd) {
+        content()
+        if (!badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .offset(x = 5.dp, y = (-5).dp)
+                    .clip(CircleShape)
+                    .background(badgeColor)
+                    .border(1.5.dp, cutoutColor, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = badgeText,
+                    color = badgeContentColor,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else if (showDot) {
+            Box(
+                modifier = Modifier
+                    .offset(x = 2.dp, y = (-2).dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+                    .border(1.5.dp, cutoutColor, CircleShape),
+            )
+        }
+    }
+}
+
+/**
+ * 原生精工大圆角卡片（0.5dp 极细描边分层 + 充足内边距；液态玻璃模式自动切为半透明玻璃面）。
  */
 @Composable
 fun BentoCard(
@@ -483,7 +599,12 @@ fun BentoCard(
     } else {
         containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
     }
-    val resolvedElevation = if (glass) 0.dp else elevation
+    val resolvedBorder = if (!glass) {
+        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else {
+        null
+    }
+    val resolvedElevation = if (glass || elevation <= AppElevation.Card) 0.dp else elevation
     val contentSurfaceModifier = if (glass) {
         Modifier
             .liquidGlassSurface(
@@ -498,14 +619,13 @@ fun BentoCard(
     }
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
-        // 直接使用 Surface 而非 Material3 Card：Card 在无 interactionSource 时用无 key 的 remember 锁死
-        // defaultElevation，实时从简约模式切换到液态玻璃时会在透明底色下残留 1dp 脏影。
         Surface(
             onClick = onClick,
             modifier = modifier.hyperSpringPress(interactionSource, shape = shape),
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
+            border = resolvedBorder,
             tonalElevation = 0.dp,
             shadowElevation = resolvedElevation,
             interactionSource = interactionSource,
@@ -521,6 +641,7 @@ fun BentoCard(
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
+            border = resolvedBorder,
             tonalElevation = 0.dp,
             shadowElevation = resolvedElevation,
         ) {
