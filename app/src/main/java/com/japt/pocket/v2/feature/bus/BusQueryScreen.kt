@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.bus
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import android.Manifest
@@ -125,7 +127,7 @@ fun BusQueryScreen(
                         )
                     }
                 },
-                navigationIcon = { IconButton(onClick = onBack) { MorphIcon(AppIcons.ArrowBack, "返回") } },
+                navigationIcon = { AppleGlassBackButton(onBack) },
             )
         },
     ) { padding ->

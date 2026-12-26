@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.me
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
@@ -205,7 +207,7 @@ fun MeScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
     ) { padding ->
         Box(
             modifier = Modifier

@@ -179,4 +179,13 @@ class LiquidGlassThemeTest {
         assertEquals(36f, resolveCornerRadiusPx(RoundedCornerShape(12.dp), size, null, Density(3f)), 0.01f)
         assertEquals(0f, resolveCornerRadiusPx(RectangleShape, size, null, Density(3f)), 0.01f)
     }
+
+    @Test
+    fun appleCenterHudClassifiesSuccessErrorAndInfoMessages() {
+        assertEquals(AppleHudTone.SUCCESS, classifyAppleHudTone("已解绑完美校园账号"))
+        assertEquals(AppleHudTone.SUCCESS, classifyAppleHudTone("已复制公告链接"))
+        assertEquals(AppleHudTone.ERROR, classifyAppleHudTone("登录失败：网络超时"))
+        assertEquals(AppleHudTone.ERROR, classifyAppleHudTone("账号未绑定，请先绑定"))
+        assertEquals(AppleHudTone.INFO, classifyAppleHudTone("正在同步校园数据"))
+    }
 }

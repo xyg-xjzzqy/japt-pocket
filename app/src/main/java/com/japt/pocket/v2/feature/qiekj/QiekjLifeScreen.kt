@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.qiekj
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
@@ -925,14 +928,12 @@ fun QiekjLifeScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text("胖乖生活") },
                 navigationIcon = {
-                    IconButton(onClick = ::attemptBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(::attemptBack)
                 },
                 actions = {
                     if (state.loggedIn) {

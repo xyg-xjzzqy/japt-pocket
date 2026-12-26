@@ -5,6 +5,8 @@ import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandIn
@@ -505,37 +507,19 @@ fun CardScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
                 colors = appTopBarColors(),
-                title = { Text("校园卡与账单") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                title = {
+                    Text(
+                        text = "校园卡与账单",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
-                actions = {
-                    IconButton(onClick = onOpenCampusCode) {
-                        MorphIcon(
-                            icon = AppIcons.QrCode,
-                            contentDescription = "吉职码",
-                            size = 20.dp,
-                        )
-                    }
-                    TextButton(onClick = { showWanxiaoSheet = true }) {
-                        Text(if (state.wanxiaoConnected) "完美校园账号" else "绑定完美校园")
-                    }
-                    IconButton(onClick = { showDiag = !showDiag }) {
-                        MorphIcon(
-                            icon = if (showDiag) AppIcons.Close else AppIcons.Info,
-                            contentDescription = "接口状态",
-                            size = 20.dp,
-                            active = showDiag,
-                        )
-                    }
-                },
+                navigationIcon = { AppleGlassBackButton(onBack) },
             )
         },
     ) { padding ->
@@ -1104,7 +1088,7 @@ private fun WanxiaoCardLoginSheet(
                     .bringIntoViewRequester(messageBring),
                 contentAlignment = Alignment.Center,
             ) {
-                SnackbarHost(hostState = snackbarHostState)
+                AppleCenterHudHost(hostState = snackbarHostState)
             }
 
             if (alreadyConnected) {

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.library
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import androidx.compose.foundation.layout.Arrangement
@@ -332,9 +334,7 @@ fun BookDetailScreen(
             TopAppBar(
                 title = { Text("书目详情") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
             )
         },

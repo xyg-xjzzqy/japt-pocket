@@ -72,6 +72,7 @@ import com.japt.pocket.v2.core.designsystem.LiquidGlassAmbientCanvas
 import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
 import com.japt.pocket.v2.core.designsystem.LocalLiquidAmbientBackdrop
 import com.japt.pocket.v2.core.designsystem.LocalLiquidBackdropHost
+import com.japt.pocket.v2.core.designsystem.LocalPageGlassBackdrop
 import com.japt.pocket.v2.core.designsystem.LocalReduceTransparency
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -197,9 +198,10 @@ private fun SecondaryPageHost(content: @Composable () -> Unit) {
                 )
             }
         },
-        overlayContent = {
+        overlayContent = { secondaryBackdrop ->
             CompositionLocalProvider(
                 LocalLiquidAmbientBackdrop provides if (!reduceTransparency) secondaryAmbient else null,
+                LocalPageGlassBackdrop provides secondaryBackdrop,
             ) {
                 content()
             }
@@ -318,29 +320,27 @@ fun AppNavHost(
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = {
-                Box(
+                GlasmioBackdropHost(
+                    sampledColor = MaterialTheme.colorScheme.background,
                     modifier = Modifier
                         .fillMaxSize()
                         .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
-                ) {
+                ) { pageBackdrop ->
                     if (glass) {
                         LiquidGlassAmbientCanvas(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .liquidBackdropSource(ambientBackdropState, enabled = true),
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background),
-                        )
                     }
                     Scaffold(
                         containerColor = Color.Transparent,
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     ) { innerPadding ->
-                        CompositionLocalProvider(LocalBottomBarOverlayPadding provides bottomContentInset) {
+                        CompositionLocalProvider(
+                            LocalBottomBarOverlayPadding provides bottomContentInset,
+                            LocalPageGlassBackdrop provides pageBackdrop,
+                        ) {
                             NavHost(
                                 navController = navController,
                                 startDestination = initialRoute,

@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.hall
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import android.content.Intent
@@ -357,13 +360,11 @@ fun ServiceHallScreen(
             TopAppBar(
                 title = { Text("办事大厅", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = { AppleCenterHudHost(snackbarHost) },
         containerColor = appScaffoldContainerColor(),
     ) { padding ->
         if (!state.casConnected || state.requiresLogin) {

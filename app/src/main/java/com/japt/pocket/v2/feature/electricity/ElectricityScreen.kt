@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.electricity
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
@@ -710,20 +713,14 @@ fun ElectricityScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
                 colors = appTopBarColors(),
                 title = { Text(if (showConfigMode) "配置宿舍电费" else "宿舍电费") },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (editingConfig && cfg.isConfigured) editingConfig = false else onBack()
-                        },
-                    ) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onClick = { if (editingConfig && cfg.isConfigured) editingConfig = false else onBack() })
                 },
                 actions = {
                     if (showConfigMode && cfg.isConfigured) {

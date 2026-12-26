@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.volunteer
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import androidx.compose.foundation.layout.Arrangement
@@ -492,13 +495,11 @@ fun VolunteerScreen(
             TopAppBar(
                 title = { Text("团委志愿服务", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = { AppleCenterHudHost(snackbarHost) },
         containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(

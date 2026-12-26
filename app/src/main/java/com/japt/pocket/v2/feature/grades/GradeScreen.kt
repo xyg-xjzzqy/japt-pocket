@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.grades
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
@@ -735,9 +737,7 @@ fun GradeScreen(
                 colors = appTopBarColors(),
                 title = { Text("成绩与绩点分析") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 actions = {
                     if (state.grades.isNotEmpty()) {

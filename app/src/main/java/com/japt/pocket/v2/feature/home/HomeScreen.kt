@@ -87,6 +87,9 @@ import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassIconButton
+import com.japt.pocket.v2.core.designsystem.AppleGlassPillButton
 import com.japt.pocket.v2.core.designsystem.isLiquidGlass
 import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.liquidGlassOverlayRim
@@ -180,7 +183,7 @@ fun HomeScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
     ) { padding ->
         AnimatedContent(
             targetState = state.editingHomeLayout,
@@ -617,35 +620,38 @@ private fun MinimalTodayHeader(
                 WeatherMiniPill(weather = w, onClick = { onInspectWeather(w) })
             }
             val pendingCount = (state.overview.todo?.total ?: 0) + (state.overview.mail?.unread ?: 0)
-            val bellInteraction = remember { MutableInteractionSource() }
-            PrecisionSurface(
-                onClick = onOpenMessages,
-                shape = RoundedCornerShape(AppRadii.Pill),
-                elevation = 0.dp,
-                interactionSource = bellInteraction,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+            if (pendingCount > 0) {
+                AppleGlassPillButton(
+                    onClick = onOpenMessages,
+                    height = 36.dp,
+                    horizontalPadding = 12.dp,
                 ) {
                     SfIcon(
-                        systemName = if (pendingCount > 0) "bell.badge.fill" else "bell.fill",
+                        systemName = "bell.badge.fill",
                         contentDescription = "消息与待办",
-                        tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 16.dp,
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 15.dp,
                         weight = FontWeight.SemiBold,
                     )
-                    if (pendingCount > 0) {
-                        Text(
-                            text = if (pendingCount > 99) "99+" else pendingCount.toString(),
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    Text(
+                        text = if (pendingCount > 99) "99+" else pendingCount.toString(),
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            } else {
+                AppleGlassIconButton(
+                    onClick = onOpenMessages,
+                    size = 36.dp,
+                ) {
+                    SfIcon(
+                        systemName = "bell.fill",
+                        contentDescription = "消息与待办",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 15.dp,
+                        weight = FontWeight.Medium,
+                    )
                 }
             }
         }
@@ -658,33 +664,24 @@ private fun WeatherMiniPill(
     onClick: () -> Unit,
 ) {
     val temp = weather.temperature?.let { "${it.toInt()}°" } ?: weather.condition.take(2)
-    val weatherInteraction = remember { MutableInteractionSource() }
-    PrecisionSurface(
+    AppleGlassPillButton(
         onClick = onClick,
-        shape = RoundedCornerShape(AppRadii.Pill),
-        elevation = 0.dp,
-        interactionSource = weatherInteraction,
+        height = 36.dp,
+        horizontalPadding = 12.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .height(34.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            SfIcon(
-                systemName = weatherSfSymbolFor(weather.condition),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                size = 15.dp,
-                weight = FontWeight.SemiBold,
-            )
-            Text(
-                text = temp,
-                style = MaterialTheme.typography.labelMedium.tabular(),
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        SfIcon(
+            systemName = weatherSfSymbolFor(weather.condition),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            size = 15.dp,
+            weight = FontWeight.SemiBold,
+        )
+        Text(
+            text = temp,
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 

@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.message
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import android.content.Intent
@@ -543,9 +546,7 @@ fun MessageCenterScreen(
                 colors = appTopBarColors(),
                 title = { Text("全局消息中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 actions = {
                     if (state.casConnected && selectedTab == 1 && state.snapshot.unreadCount > 0) {
@@ -561,7 +562,7 @@ fun MessageCenterScreen(
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = { AppleCenterHudHost(snackbarHost) },
         containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(

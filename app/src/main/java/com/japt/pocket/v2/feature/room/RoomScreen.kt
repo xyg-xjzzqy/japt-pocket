@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.room
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import androidx.compose.animation.AnimatedVisibility
@@ -594,9 +596,7 @@ fun RoomScreen(
             TopAppBar(
                 title = { Text("空闲教室") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
             )
         },

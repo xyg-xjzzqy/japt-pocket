@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.auth
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
@@ -275,9 +277,7 @@ fun CasLoginScreen(
             TopAppBar(
                 title = { Text("登录校园账号") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
             )
         },

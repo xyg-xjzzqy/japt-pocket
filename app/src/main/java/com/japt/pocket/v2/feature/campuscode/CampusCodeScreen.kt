@@ -78,6 +78,8 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.ErrorStateCard
@@ -531,22 +533,19 @@ fun CampusCodeScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
                 colors = appTopBarColors(),
-                title = { Text("吉职码") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                title = {
+                    Text(
+                        text = "吉职码",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
-                actions = {
-                    TextButton(onClick = onOpenCampusCard) {
-                        Text("校园卡")
-                    }
-                },
+                navigationIcon = { AppleGlassBackButton(onBack) },
             )
         },
     ) { padding ->

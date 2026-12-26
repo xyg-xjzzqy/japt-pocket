@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.feature.settings
 
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -227,9 +229,7 @@ fun AccountCenterScreen(
                 modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("账号中心", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),

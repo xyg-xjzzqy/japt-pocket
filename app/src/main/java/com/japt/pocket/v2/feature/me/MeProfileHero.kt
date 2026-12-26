@@ -47,9 +47,9 @@ import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppSpacing
-import com.japt.pocket.v2.core.designsystem.MorphIcon
-import com.japt.pocket.v2.core.designsystem.hyperSpringPress
-import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
+import com.japt.pocket.v2.core.designsystem.AppleGlassIconButton
+import com.japt.pocket.v2.core.designsystem.AppleGlassPillButton
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.icons.SfIcon
 
 private val MeCoverHeight = 238.dp
@@ -78,8 +78,7 @@ internal fun MeProfileHero(
     modifier: Modifier = Modifier,
 ) {
     val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val coverInk = Color(0xFFF6FCFF)
-    val actionButtonColor = Color(0x66081C28)
+    val coverInk = Color.White
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -87,8 +86,9 @@ internal fun MeProfileHero(
                 .fillMaxWidth()
                 .height(MeCoverHeight + extraHeight),
         ) {
-            // 仅封面与顶部栏参与底部圆角裁切，头像独立叠放在外层以自然越过封面下沿。
-            Box(
+            // 仅封面与顶部液态玻璃操作栏参与底部圆角裁切，封面作为 GlasmioBackdropHost 实时折射背板。
+            GlasmioBackdropHost(
+                sampledContentClipped = true,
                 modifier = Modifier
                     .matchParentSize()
                     .clip(
@@ -97,62 +97,51 @@ internal fun MeProfileHero(
                             bottomEnd = MeCoverCornerRadius,
                         ),
                     ),
-            ) {
-                MeCoverArtwork(
-                    coverPhoto = coverPhoto,
-                    contentDescription = if (coverPhoto != null) "自定义顶部背景" else "默认顶部背景",
-                    modifier = Modifier.matchParentSize(),
-                )
-
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(
-                            start = AppSpacing.ScreenHorizontal,
-                            end = AppSpacing.ScreenHorizontal,
-                            top = 8.dp,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "我的",
-                            color = coverInk,
-                            fontSize = 24.sp,
-                            lineHeight = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.2).sp,
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    val editInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = onEditProfile,
-                        shape = CircleShape,
-                        color = actionButtonColor,
-                        contentColor = coverInk,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
-                        interactionSource = editInteraction,
+                sampledContent = {
+                    MeCoverArtwork(
+                        coverPhoto = coverPhoto,
+                        contentDescription = if (coverPhoto != null) "自定义顶部背景" else "默认顶部背景",
+                        modifier = Modifier.matchParentSize(),
+                    )
+                },
+                overlayContent = { coverBackdrop ->
+                    Row(
                         modifier = Modifier
-                            .hyperSpringPress(editInteraction, pressedScale = 0.94f, shape = CircleShape)
-                            .ios3dSurfaceDepth(shape = CircleShape, elevation = 8.dp),
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(
+                                start = AppSpacing.ScreenHorizontal,
+                                end = AppSpacing.ScreenHorizontal,
+                                top = 8.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "我的",
+                                color = coverInk,
+                                fontSize = 24.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.3).sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        AppleGlassPillButton(
+                            onClick = onEditProfile,
+                            height = 38.dp,
+                            horizontalPadding = 14.dp,
+                            backdrop = coverBackdrop,
+                            darkOverlay = true,
+                            contentColor = coverInk,
                         ) {
                             SfIcon(
                                 systemName = "pencil",
                                 contentDescription = null,
                                 tint = coverInk,
-                                size = 15.dp,
+                                size = 14.dp,
                                 weight = FontWeight.SemiBold,
                             )
                             Text(
@@ -163,37 +152,25 @@ internal fun MeProfileHero(
                                 maxLines = 1,
                             )
                         }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    val settingsInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = onOpenSettings,
-                        shape = CircleShape,
-                        color = actionButtonColor,
-                        contentColor = coverInk,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
-                        interactionSource = settingsInteraction,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .hyperSpringPress(settingsInteraction, pressedScale = 0.92f, shape = CircleShape)
-                            .ios3dSurfaceDepth(shape = CircleShape, elevation = 8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
+                        Spacer(Modifier.width(10.dp))
+                        AppleGlassIconButton(
+                            onClick = onOpenSettings,
+                            size = 38.dp,
+                            backdrop = coverBackdrop,
+                            darkOverlay = true,
+                            contentColor = coverInk,
                         ) {
                             SfIcon(
                                 systemName = "gearshape.fill",
                                 contentDescription = "设置",
                                 tint = coverInk,
-                                size = 20.dp,
+                                size = 18.dp,
                                 weight = FontWeight.SemiBold,
                             )
                         }
                     }
-                }
-            }
+                },
+            )
 
             MeProfileAvatar(
                 initial = avatarInitial,

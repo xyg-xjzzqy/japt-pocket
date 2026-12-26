@@ -32,10 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -486,19 +488,22 @@ fun PrecisionSurface(
     val surfaceMod = Modifier.ios3dSurfaceDepth(shape = shape, elevation = appleElevation)
     if (onClick != null) {
         val interaction = interactionSource ?: remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            modifier = modifier
-                .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
-                .then(surfaceMod),
-            shape = shape,
-            color = resolvedContainer,
-            contentColor = contentColor,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            interactionSource = interaction,
-            content = content,
-        )
+        // 禁止 Material 3 把小于 48dp 的胶囊/圆钮自动外扩为 48dp，彻底根除按钮外圈“透明套框”瑕疵。
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                onClick = onClick,
+                modifier = modifier
+                    .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
+                    .then(surfaceMod),
+                shape = shape,
+                color = resolvedContainer,
+                contentColor = contentColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                interactionSource = interaction,
+                content = content,
+            )
+        }
     } else {
         Surface(
             modifier = modifier.then(surfaceMod),

@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.chat
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import android.graphics.BitmapFactory
@@ -174,7 +177,7 @@ fun ChatScreen(
             .imePadding(),
         containerColor = appScaffoldContainerColor(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             ChatTopBar(
                 online = state.online,
@@ -308,9 +311,7 @@ private fun ChatTopBar(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 actions = {
                     if (enabled) {

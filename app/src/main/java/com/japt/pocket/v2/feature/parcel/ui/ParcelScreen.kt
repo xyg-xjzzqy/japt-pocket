@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.parcel.ui
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
@@ -212,9 +215,7 @@ fun ParcelScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 actions = {
                     IconButton(onClick = { showPlatformPicker = true }) {
@@ -237,7 +238,7 @@ fun ParcelScreen(
             )
         },
         snackbarHost = {
-            SnackbarHost(snackbarHost)
+            AppleCenterHudHost(snackbarHost)
         },
     ) { innerPadding ->
         ParcelContent(

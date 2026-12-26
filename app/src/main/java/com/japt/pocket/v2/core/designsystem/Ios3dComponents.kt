@@ -3,21 +3,36 @@ package com.japt.pocket.v2.core.designsystem
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -31,15 +46,34 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.defaultGlassColors
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import kotlinx.coroutines.delay
 
 /** 无障碍/实底模式：与 Glasmio `GlassAppearance.reduceTransparency` 同步。 */
 val LocalReduceTransparency = staticCompositionLocalOf { false }
+
+/**
+ * 独立于根部 NavHost 采样层的页面级背板（仅记录纯色底板，避免与底部 GlasmioNavigationBar 形成循环采样），
+ * 供首页、课表页及二级页上的 Apple 液态玻璃按钮安全采样。
+ */
+val LocalPageGlassBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /** 将用户选择的玻璃材质档位映射到 Glasmio 原生 `NavigationGlassMaterial`（供底部悬浮胶囊栏使用）。 */
 @Composable
@@ -292,4 +326,280 @@ object Ios3dGradients {
     val Red = MiuixColors.ErrorLight to MiuixColors.ErrorLight
     val Purple = MiuixColors.Blue to MiuixColors.Blue
     val Slate = MiuixColors.TextMutedLight to MiuixColors.TextMutedLight
+}
+
+// ── Apple 液态玻璃胶囊 / 圆形按钮（基于官方 Glasmio GlassSurface / GlasmioIconButton，零外圈透明框） ──
+
+/**
+ * Apple 风格液态玻璃胶囊按钮：
+ * 直接由 Glasmio 官方 [GlassSurface] 渲染真实光学折射与边缘高光，完全规避 Material 3
+ * `Surface(onClick)` 48dp 外扩导致的小胶囊“透明外圈”问题。
+ */
+@Composable
+fun AppleGlassPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 36.dp,
+    horizontalPadding: Dp = 12.dp,
+    backdrop: Backdrop? = null,
+    darkOverlay: Boolean = false,
+    contentColor: Color? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val resolvedBackdrop = backdrop ?: LocalPageGlassBackdrop.current ?: emptyBackdrop()
+    val canSample = resolvedBackdrop != emptyBackdrop() && !LocalReduceTransparency.current
+    val baseGlassColors = LocalGlassColors.current
+    val accent = MaterialTheme.colorScheme.primary
+    val effectiveColors = remember(baseGlassColors, darkOverlay, contentColor, accent) {
+        when {
+            darkOverlay -> defaultGlassColors(isDark = true, accent = accent).copy(
+                content = contentColor ?: Color.White,
+            )
+            contentColor != null -> baseGlassColors.copy(content = contentColor)
+            else -> baseGlassColors
+        }
+    }
+    CompositionLocalProvider(LocalGlassColors provides effectiveColors) {
+        GlassSurface(
+            modifier = modifier.height(height),
+            backdrop = resolvedBackdrop,
+            navigationSurfaceColor = if (darkOverlay) Color.Black.copy(alpha = 0.26f) else null,
+            shape = Capsule(),
+            emphasis = GlassEmphasis.Regular,
+            sampleBackdrop = canSample,
+            onClick = onClick,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = horizontalPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Apple 风格液态玻璃圆形图标按钮（38dp / 40dp，用于首页、课表、我的、二级页顶栏）。
+ */
+@Composable
+fun AppleGlassIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    enabled: Boolean = true,
+    backdrop: Backdrop? = null,
+    darkOverlay: Boolean = false,
+    contentColor: Color? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val resolvedBackdrop = backdrop ?: LocalPageGlassBackdrop.current ?: emptyBackdrop()
+    val canSample = resolvedBackdrop != emptyBackdrop() && !LocalReduceTransparency.current
+    val baseGlassColors = LocalGlassColors.current
+    val accent = MaterialTheme.colorScheme.primary
+    val effectiveColors = remember(baseGlassColors, darkOverlay, contentColor, accent) {
+        when {
+            darkOverlay -> defaultGlassColors(isDark = true, accent = accent).copy(
+                content = contentColor ?: Color.White,
+            )
+            contentColor != null -> baseGlassColors.copy(content = contentColor)
+            else -> baseGlassColors
+        }
+    }
+    CompositionLocalProvider(LocalGlassColors provides effectiveColors) {
+        GlasmioIconButton(
+            onClick = onClick,
+            modifier = modifier,
+            backdrop = resolvedBackdrop,
+            navigationSurfaceColor = if (darkOverlay) Color.Black.copy(alpha = 0.26f) else null,
+            enabled = enabled,
+            sampleBackdrop = canSample,
+            size = size,
+            content = content,
+        )
+    }
+}
+
+/** 二级页顶栏统一的 Apple 液态玻璃返回圆钮。 */
+@Composable
+fun AppleGlassBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "返回",
+) {
+    Box(
+        modifier = modifier.padding(start = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppleGlassIconButton(
+            onClick = onClick,
+            size = 38.dp,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            SfIcon(
+                systemName = "chevron.left",
+                contentDescription = contentDescription,
+                size = 16.dp,
+                tint = MaterialTheme.colorScheme.onSurface,
+                weight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+// ── Apple 屏幕正中央液态玻璃小卡片 HUD（全局替代底部 Material Snackbar） ────────────────────
+
+internal enum class AppleHudTone { SUCCESS, ERROR, INFO }
+
+internal fun classifyAppleHudTone(message: String): AppleHudTone {
+    val normalized = message.trim()
+    val errorHints = listOf(
+        "失败", "错误", "异常", "无法", "无效", "过期", "不允许", "超时",
+        "未登录", "未绑定", "未找到", "未能", "未开启", "不可用", "不足", "取消失败", "出错",
+    )
+    if (errorHints.any { normalized.contains(it) }) return AppleHudTone.ERROR
+    if (normalized.startsWith("正在") || normalized.startsWith("请")) return AppleHudTone.INFO
+    val successHints = listOf(
+        "已", "成功", "完成", "保存", "复制", "解绑", "清除", "开启", "关闭",
+        "重置", "恢复", "删除", "移除", "刷新", "同步", "退出", "切换", "提交",
+    )
+    if (successHints.any { normalized.contains(it) }) return AppleHudTone.SUCCESS
+    return AppleHudTone.INFO
+}
+
+/**
+ * 屏幕正中央 Apple 液态玻璃提示 HUD：
+ * 传入原 [SnackbarHostState] 即可零侵入替换全应用所有底部 Snackbar。
+ * 借助非聚焦 [Popup] 居中悬浮于任意页面与底部导航栏上方，短提示约 1.8 秒自动丝滑消失，不拦截外部点击。
+ */
+@Composable
+fun AppleCenterHudHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredModifier = modifier
+    val data = hostState.currentSnackbarData ?: return
+
+    // 短提示（无操作按钮）在 1.8 秒后自动关闭，贴合 iOS 居中 HUD 的轻盈节奏。
+    LaunchedEffect(data) {
+        if (data.visuals.actionLabel == null && data.visuals.duration == SnackbarDuration.Short) {
+            delay(1800L)
+            data.dismiss()
+        }
+    }
+
+    val message = data.visuals.message
+    val actionLabel = data.visuals.actionLabel
+    val tone = remember(message) { classifyAppleHudTone(message) }
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.5f
+    val reduceMotion = rememberReduceMotion()
+
+    val iconName = when (tone) {
+        AppleHudTone.SUCCESS -> "checkmark.circle.fill"
+        AppleHudTone.ERROR -> "exclamationmark.triangle.fill"
+        AppleHudTone.INFO -> "info.circle.fill"
+    }
+    val iconTint = when (tone) {
+        AppleHudTone.SUCCESS -> scheme.tertiary
+        AppleHudTone.ERROR -> scheme.error
+        AppleHudTone.INFO -> scheme.primary
+    }
+
+    val appeared = remember(data) { androidx.compose.runtime.mutableStateOf(reduceMotion) }
+    LaunchedEffect(data) { appeared.value = true }
+    val scale by animateFloatAsState(
+        targetValue = if (appeared.value) 1f else 0.90f,
+        animationSpec = AppMotion.appleSpec(durationMillis = 280),
+        label = "apple_hud_scale",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (appeared.value) 1f else 0f,
+        animationSpec = AppMotion.appleSpec(durationMillis = 240),
+        label = "apple_hud_alpha",
+    )
+
+    val hudShape = remember { ContinuousRoundedRectangle(24.dp) }
+    val hudFill = if (dark) Color(0xEB222226) else Color(0xF0FFFFFF)
+    val hudBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f)
+
+    Popup(
+        alignment = Alignment.Center,
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            clippingEnabled = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 32.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .shadow(
+                    elevation = 10.dp,
+                    shape = hudShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (dark) 0.42f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (dark) 0.48f else 0.14f),
+                )
+                .clip(hudShape)
+                .background(hudFill)
+                .border(0.75.dp, hudBorder, hudShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { data.dismiss() },
+                )
+                .widthIn(min = 156.dp, max = 264.dp)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SfIcon(
+                    systemName = iconName,
+                    contentDescription = null,
+                    size = 32.dp,
+                    tint = iconTint,
+                    weight = FontWeight.Medium,
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!actionLabel.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Button(
+                        onClick = { data.performAction() },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.primary,
+                            contentColor = Color.White,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

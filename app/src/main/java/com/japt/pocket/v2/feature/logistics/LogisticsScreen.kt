@@ -1,5 +1,8 @@
 package com.japt.pocket.v2.feature.logistics
 
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
@@ -107,9 +110,7 @@ fun LogisticsScreen(
             TopAppBar(
                 title = { Text("后勤与校园生活", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
-                    }
+                    AppleGlassBackButton(onBack)
                 },
                 actions = {
                     if (state.casConnected) {
@@ -141,7 +142,7 @@ fun LogisticsScreen(
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = { AppleCenterHudHost(snackbarHost) },
         containerColor = appScaffoldContainerColor(),
     ) { padding ->
         Column(

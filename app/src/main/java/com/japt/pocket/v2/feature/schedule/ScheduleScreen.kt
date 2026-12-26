@@ -4,6 +4,8 @@ import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassIconButton
 import com.japt.pocket.v2.core.designsystem.ios3dCourseBlockGloss
 import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
@@ -179,7 +181,7 @@ fun ScheduleScreen(
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppleCenterHudHost(snackbar) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -543,27 +545,16 @@ private fun HyperHeaderIconButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val scheme = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = CircleShape)
-            .ios3dSurfaceDepth(shape = CircleShape, elevation = 3.dp)
-            .background(scheme.surfaceContainerLowest, CircleShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+    AppleGlassIconButton(
+        onClick = onClick,
+        size = 38.dp,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         MorphIcon(
             icon = icon,
             contentDescription = contentDescription,
-            tint = scheme.onSurface,
+            tint = MaterialTheme.colorScheme.onSurface,
             size = 18.dp,
-            interactionSource = interactionSource,
         )
     }
 }
