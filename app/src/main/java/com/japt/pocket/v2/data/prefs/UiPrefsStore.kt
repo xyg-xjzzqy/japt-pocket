@@ -69,18 +69,18 @@ enum class SyncRefreshStrategy(override val labelZh: String, val summaryZh: Stri
 }
 
 /**
- * 只提供经典与悬浮两种样式。
- * 旧版本曾保存的 LIQUID_GLASS 迁移为普通悬浮导航，不再恢复玻璃外观；
- * 其他未知值仍回落到经典样式，避免升级后意外改变导航外观。
+ * 统一升级至 Glasmio iOS 27 悬浮光学液态玻璃导航；仅显式保存 CLASSIC 时保留兼容值，
+ * 其余未知或默认配置统一落位为 FLOATING。
  */
 internal fun navBarStyleOrDefault(raw: String?): NavBarStyle = when (raw) {
-    NavBarStyle.FLOATING.name, "LIQUID_GLASS" -> NavBarStyle.FLOATING
-    else -> NavBarStyle.CLASSIC
+    NavBarStyle.CLASSIC.name -> NavBarStyle.CLASSIC
+    else -> NavBarStyle.FLOATING
 }
 
+/** 统一升级至 Glasmio iOS 27 液态玻璃架构；如需实底无障碍表现请开启 reduceTransparency。 */
 internal fun visualStyleOrDefault(raw: String?): VisualStyle = when (raw) {
-    VisualStyle.LIQUID_GLASS.name -> VisualStyle.LIQUID_GLASS
-    else -> VisualStyle.MIUIX
+    VisualStyle.MIUIX.name -> VisualStyle.LIQUID_GLASS
+    else -> VisualStyle.LIQUID_GLASS
 }
 
 internal fun glassMaterialModeOrDefault(raw: String?): GlassMaterialMode = when (raw) {
@@ -120,9 +120,10 @@ data class UiPrefs(
     val homeLayoutOrder: String? = null,
     /** 首页被用户隐藏的卡片区块（稳定 key，逗号分隔）；null 表示全部显示。 */
     val homeLayoutHidden: String? = null,
-    val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
-    val visualStyle: VisualStyle = VisualStyle.MIUIX,
+    val navBarStyle: NavBarStyle = NavBarStyle.FLOATING,
+    val visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
     val glassMaterialMode: GlassMaterialMode = GlassMaterialMode.REGULAR,
+    val reduceTransparency: Boolean = false,
     /** 默认关闭，避免旧版本保存的 themePreset / schemeVariant 在升级后突然改变原有固定配色。 */
     val accentEnabled: Boolean = false,
     /** 校园聊天默认关闭；只有在设置中用聊天密码开启后才在工具页显示入口。 */
@@ -213,6 +214,7 @@ class UiPrefsStore @Inject constructor(
             navBarStyle = navBarStyleOrDefault(p[KEY_NAV_BAR_STYLE]),
             visualStyle = visualStyleOrDefault(p[KEY_VISUAL_STYLE]),
             glassMaterialMode = glassMaterialModeOrDefault(p[KEY_GLASS_MATERIAL_MODE]),
+            reduceTransparency = p[KEY_REDUCE_TRANSPARENCY] ?: false,
             accentEnabled = p[KEY_ACCENT_ENABLED] ?: false,
             chatEnabled = p[KEY_CHAT_ENABLED] ?: false,
             screenPrivacyEnabled = p[KEY_SCREEN_PRIVACY] ?: false,
@@ -238,6 +240,7 @@ class UiPrefsStore @Inject constructor(
         }
     }
     suspend fun setGlassMaterialMode(v: GlassMaterialMode) = store.edit { it[KEY_GLASS_MATERIAL_MODE] = v.name }
+    suspend fun setReduceTransparency(v: Boolean) = store.edit { it[KEY_REDUCE_TRANSPARENCY] = v }
     suspend fun setAccentEnabled(v: Boolean) = store.edit { it[KEY_ACCENT_ENABLED] = v }
     suspend fun setChatEnabled(v: Boolean) = store.edit { it[KEY_CHAT_ENABLED] = v }
     suspend fun setScreenPrivacyEnabled(v: Boolean) = store.edit { it[KEY_SCREEN_PRIVACY] = v }
@@ -299,6 +302,7 @@ class UiPrefsStore @Inject constructor(
         val KEY_NAV_BAR_STYLE = stringPreferencesKey("nav_bar_style")
         val KEY_VISUAL_STYLE = stringPreferencesKey("visual_style")
         val KEY_GLASS_MATERIAL_MODE = stringPreferencesKey("glass_material_mode")
+        val KEY_REDUCE_TRANSPARENCY = booleanPreferencesKey("reduce_transparency")
         val KEY_ACCENT_ENABLED = booleanPreferencesKey("accent_enabled")
         val KEY_CHAT_ENABLED = booleanPreferencesKey("chat_enabled")
         val KEY_SCREEN_PRIVACY = booleanPreferencesKey("screen_privacy_enabled")

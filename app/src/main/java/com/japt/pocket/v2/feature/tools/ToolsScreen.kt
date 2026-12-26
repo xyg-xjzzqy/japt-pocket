@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
@@ -50,11 +51,14 @@ import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
+import com.japt.pocket.v2.core.designsystem.Ios3dGradients
+import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
+import io.github.neoruaa.glasmio.ui.GlasmioCardTitle
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.campuscode.CampusCodeRepository
 import com.japt.pocket.v2.data.countdown.CountdownRepository
@@ -136,7 +140,8 @@ private fun minuteTicker() = flow {
 
 private data class ToolEntry(
     val title: String,
-    val icon: MorphGlyph,
+    val symbolName: String,
+    val gradient: Pair<Color, Color>,
     val destination: AppDestination? = null,
     val badge: String? = null,
     val enabled: Boolean = true,
@@ -175,57 +180,58 @@ fun ToolsScreen(
             ToolSection(
                 title = "学业",
                 entries = listOf(
-                    ToolEntry("成绩查询", AppIcons.Grade, AppDestination.Grades),
-                    ToolEntry("空教室", AppIcons.MeetingRoom, AppDestination.FreeRoom),
+                    ToolEntry("成绩查询", "chart.bar.fill", Ios3dGradients.Blue, AppDestination.Grades),
+                    ToolEntry("空教室", "building.2.fill", Ios3dGradients.Indigo, AppDestination.FreeRoom),
                     ToolEntry(
                         title = "倒计时",
-                        icon = AppIcons.Timer,
+                        symbolName = "timer",
+                        gradient = Ios3dGradients.Orange,
                         destination = AppDestination.Countdown,
                         badge = state.upcomingCountdownCount.takeIf { it > 0 }?.let { if (it > 9) "9+" else it.toString() },
                     ),
-                    ToolEntry("校历选课", AppIcons.CalendarMonthFilled, AppDestination.Academic),
+                    ToolEntry("校历选课", "calendar", Ios3dGradients.Red, AppDestination.Academic),
                 ),
             ),
             ToolSection(
                 title = "校园卡与支付",
                 entries = buildList {
                     if (state.campusCardModuleEnabled) {
-                        add(ToolEntry("吉职码", AppIcons.QrCode, AppDestination.CampusCode))
-                        add(ToolEntry("校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard))
-                        add(ToolEntry("宿舍电费", AppIcons.Bolt, AppDestination.Electricity))
+                        add(ToolEntry("吉职码", "qrcode", Ios3dGradients.Cyan, AppDestination.CampusCode))
+                        add(ToolEntry("校园卡", "creditcard.fill", Ios3dGradients.Blue, AppDestination.CampusCard))
+                        add(ToolEntry("宿舍电费", "bolt.fill", Ios3dGradients.Amber, AppDestination.Electricity))
                     }
-                    add(ToolEntry("闪开充电", AppIcons.Plug, AppDestination.Charging))
+                    add(ToolEntry("闪开充电", "bolt.car.fill", Ios3dGradients.Green, AppDestination.Charging))
                 },
             ),
             ToolSection(
                 title = "宿舍与校园生活",
                 entries = buildList {
                     if (state.parcelModuleEnabled) {
-                        add(ToolEntry("取快递", AppIcons.Parcel, AppDestination.Parcel))
+                        add(ToolEntry("取快递", "shippingbox.fill", Ios3dGradients.Orange, AppDestination.Parcel))
                     }
-                    add(ToolEntry("趣智热水", AppIcons.Shower, AppDestination.QzxyWater))
-                    add(ToolEntry("胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife))
-                    add(ToolEntry("后勤报修", AppIcons.Build, AppDestination.Logistics(0)))
-                    add(ToolEntry("失物二手", AppIcons.Storefront, AppDestination.Logistics(2)))
-                    add(ToolEntry("图书馆", AppIcons.MenuBook, AppDestination.Library))
-                    add(ToolEntry("校园指南", AppIcons.Explore, AppDestination.CampusGuide))
+                    add(ToolEntry("趣智热水", "drop.fill", Ios3dGradients.Cyan, AppDestination.QzxyWater))
+                    add(ToolEntry("胖乖生活", "water.waves", Ios3dGradients.Teal, AppDestination.QiekjLife))
+                    add(ToolEntry("后勤报修", "wrench.and.screwdriver.fill", Ios3dGradients.Slate, AppDestination.Logistics(0)))
+                    add(ToolEntry("失物二手", "bag.fill", Ios3dGradients.Pink, AppDestination.Logistics(2)))
+                    add(ToolEntry("图书馆", "books.vertical.fill", Ios3dGradients.Purple, AppDestination.Library))
+                    add(ToolEntry("校园指南", "safari.fill", Ios3dGradients.Blue, AppDestination.CampusGuide))
                 },
             ),
             ToolSection(
                 title = "交通",
                 entries = listOf(
-                    ToolEntry("火车票查询", AppIcons.TrainFront, AppDestination.TrainTickets),
-                    ToolEntry("公交查询", AppIcons.BusFront, AppDestination.BusQuery),
+                    ToolEntry("火车票查询", "tram.fill", Ios3dGradients.Indigo, AppDestination.TrainTickets),
+                    ToolEntry("公交查询", "bus.fill", Ios3dGradients.Green, AppDestination.BusQuery),
                 ),
             ),
             ToolSection(
                 title = "校园服务",
                 entries = listOf(
-                    ToolEntry("办事大厅", AppIcons.HallService, AppDestination.ServiceHall),
-                    ToolEntry("学生请假", AppIcons.EventNote, AppDestination.Leave(0)),
-                    ToolEntry("消息待办", AppIcons.MarkEmailUnread, AppDestination.MessageCenter),
-                    ToolEntry("志愿服务", AppIcons.VolunteerHeart, AppDestination.Volunteer),
-                    ToolEntry("通知公告", AppIcons.Campaign, AppDestination.Notice()),
+                    ToolEntry("办事大厅", "rectangle.grid.2x2.fill", Ios3dGradients.Blue, AppDestination.ServiceHall),
+                    ToolEntry("学生请假", "doc.text.fill", Ios3dGradients.Teal, AppDestination.Leave(0)),
+                    ToolEntry("消息待办", "bell.badge.fill", Ios3dGradients.Red, AppDestination.MessageCenter),
+                    ToolEntry("志愿服务", "heart.fill", Ios3dGradients.Pink, AppDestination.Volunteer),
+                    ToolEntry("通知公告", "megaphone.fill", Ios3dGradients.Amber, AppDestination.Notice()),
                 ),
             ),
                 ),
@@ -235,7 +241,7 @@ fun ToolsScreen(
                     ToolSection(
                         title = "交流",
                         entries = listOf(
-                            ToolEntry("聊天", AppIcons.Forum, AppDestination.Chat),
+                            ToolEntry("聊天", "bubble.left.and.bubble.right.fill", Ios3dGradients.Green, AppDestination.Chat),
                         ),
                     ),
                 )
@@ -267,13 +273,9 @@ fun ToolsScreen(
                 item(key = "sec_${section.title}") {
                     Column(
                         modifier = Modifier.animateItem(),
-                        verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = section.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        GlasmioCardTitle(title = section.title)
                         PrecisionSurface(
                             shape = MaterialTheme.shapes.large,
                             modifier = Modifier.fillMaxWidth(),
@@ -349,33 +351,19 @@ private fun ToolGridItem(
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(AppRadii.Nested))
-                    .background(
-                        if (entry.enabled) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                MorphIcon(
-                    icon = entry.icon,
-                    // 入口标题与角标由同一个可点击项朗读，图标不再重复提供名称。
-                    contentDescription = null,
-                    tint = if (entry.enabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
-                    },
-                    size = 22.dp,
-                    active = false,
-                    interactionSource = interaction,
-                )
+            val (startColor, endColor) = if (entry.enabled) {
+                entry.gradient
+            } else {
+                Ios3dGradients.Slate
             }
+            Ios3dIconTile(
+                systemName = entry.symbolName,
+                startColor = startColor,
+                endColor = endColor,
+                size = 48.dp,
+                iconSize = 23.dp,
+                cornerRadius = 14.dp,
+            )
             if (!entry.badge.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(AppRadii.Pill),

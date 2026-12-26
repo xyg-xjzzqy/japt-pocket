@@ -73,7 +73,9 @@ import androidx.compose.ui.zIndex
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
 import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.liquidGlassAmbientBackdrop
+import com.kyant.capsule.ContinuousRoundedRectangle
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
@@ -572,19 +574,24 @@ private fun NextClassHeroCard(
     val interaction = remember { MutableInteractionSource() }
 
     val glass = isLiquidGlass
-    val heroShape = RoundedCornerShape(AppRadii.Sheet)
+    val heroShape = remember { ContinuousRoundedRectangle(26.dp) }
     Surface(
         onClick = onClick,
         shape = heroShape,
         color = Color.Transparent,
         contentColor = Color.White,
         tonalElevation = 0.dp,
-        shadowElevation = if (glass) 0.dp else AppElevation.Card,
+        shadowElevation = 0.dp,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = HomeHeroCardMinHeight)
-            .hyperSpringPress(interaction, shape = heroShape),
+            .hyperSpringPress(interaction, shape = heroShape)
+            .ios3dSurfaceDepth(
+                shape = heroShape,
+                elevation = 16.dp,
+                glowColor = palette.backgroundStart,
+            ),
     ) {
         Box(
             modifier = Modifier

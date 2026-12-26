@@ -11,7 +11,6 @@ val hasReleaseSigning = releaseStoreFile?.exists() == true
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -20,7 +19,11 @@ plugins {
 
 android {
     namespace = "com.japt.pocket.v2"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.japt.pocket.v2"
@@ -28,7 +31,10 @@ android {
         targetSdk = 36
         versionCode = 10
         versionName = "2.4.2"
-        resourceConfigurations += listOf("zh", "zh-rCN", "en")
+    }
+
+    androidResources {
+        localeFilters += listOf("zh", "zh-rCN", "en")
     }
 
     signingConfigs {
@@ -60,8 +66,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {
@@ -83,7 +89,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget.set(JvmTarget.JVM_21)
     }
 }
 
@@ -118,6 +124,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.glasmio.scaffold)
+    implementation(libs.glasmio.preference)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.material.color.utilities)

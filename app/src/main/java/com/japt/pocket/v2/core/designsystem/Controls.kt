@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.delay
 
 /**
@@ -58,7 +59,7 @@ fun HyperSecondaryButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val glass = isLiquidGlass
+    val glass = isLiquidGlass && !LocalReduceTransparency.current
     val interactionSource = remember { MutableInteractionSource() }
     val baseContainer = if (enabled) {
         containerColor ?: scheme.surfaceContainerLow
@@ -71,11 +72,15 @@ fun HyperSecondaryButton(
         else -> scheme.surfaceContainer
     }
     val glassModifier = if (glass && enabled) {
-        Modifier.liquidGlassSurface(
-            shape = shape,
-            containerColor = baseContainer,
-            spec = LiquidGlassPresets.GlassControl,
-        )
+        Modifier
+            .ios3dSurfaceDepth(shape = shape, elevation = 6.dp)
+            .liquidGlassSurface(
+                shape = shape,
+                containerColor = baseContainer,
+                spec = LiquidGlassPresets.GlassControl,
+            )
+    } else if (enabled) {
+        Modifier.ios3dSurfaceDepth(shape = shape, elevation = 5.dp)
     } else {
         Modifier
     }
@@ -125,7 +130,7 @@ fun HyperInlineAction(
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val glass = isLiquidGlass
+    val glass = isLiquidGlass && !LocalReduceTransparency.current
     val baseColor = containerColor ?: if (enabled) scheme.primaryContainer else scheme.surfaceContainer
     Surface(
         modifier = modifier.then(
@@ -190,7 +195,7 @@ fun HyperTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
-    shape: Shape = RoundedCornerShape(AppRadii.Control),
+    shape: Shape = ContinuousRoundedRectangle(14.dp),
     textStyle: TextStyle = LocalTextStyle.current,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -230,7 +235,7 @@ fun HyperTextField(
         cursorColor = scheme.primary,
         errorCursorColor = scheme.error,
     )
-    val glass = isLiquidGlass
+    val glass = isLiquidGlass && !LocalReduceTransparency.current
     val elevation by animateDpAsState(
         targetValue = when {
             glass -> 0.dp

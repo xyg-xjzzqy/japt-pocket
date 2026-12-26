@@ -77,6 +77,8 @@ import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
+import com.japt.pocket.v2.core.designsystem.Ios3dGradients
+import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
@@ -648,20 +650,18 @@ private fun CampusServicesSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ServiceTile(
-                icon = AppIcons.Grade,
+                sfSymbol = "graduationcap.fill",
+                gradient = Ios3dGradients.Blue,
                 title = "学业与成绩",
                 subtitle = "成绩、考试与学业档案",
-                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                iconTint = MaterialTheme.colorScheme.primary,
                 onClick = onOpenAcademic,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             ServiceTile(
-                icon = AppIcons.CreditCard,
+                sfSymbol = "creditcard.fill",
+                gradient = Ios3dGradients.Green,
                 title = "校园卡",
                 subtitle = campusCardTileSubtitle(wanxiaoCard),
-                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                iconTint = MaterialTheme.colorScheme.tertiary,
                 onClick = onOpenCampusCard,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
@@ -677,11 +677,10 @@ private fun campusCardTileSubtitle(status: MeWanxiaoCardStatus): String {
 
 @Composable
 private fun ServiceTile(
-    icon: MorphGlyph,
+    sfSymbol: String,
+    gradient: Pair<Color, Color>,
     title: String,
     subtitle: String,
-    iconContainerColor: Color,
-    iconTint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -702,21 +701,14 @@ private fun ServiceTile(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(AppRadii.Nested),
-                    color = iconContainerColor,
-                    contentColor = iconTint,
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        MorphIcon(
-                            icon = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            size = 22.dp,
-                        )
-                    }
-                }
+                Ios3dIconTile(
+                    systemName = sfSymbol,
+                    startColor = gradient.first,
+                    endColor = gradient.second,
+                    size = 44.dp,
+                    iconSize = 21.dp,
+                    cornerRadius = 13.dp,
+                )
                 MorphIcon(
                     icon = AppIcons.ChevronRight,
                     contentDescription = null,
@@ -762,22 +754,14 @@ private fun LoginPromptCard(onLogin: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(AppRadii.Nested),
-                color = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(42.dp),
-            ) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    MorphIcon(
-                        icon = AppIcons.AccountCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        size = 22.dp,
-                        active = true,
-                    )
-                }
-            }
+            Ios3dIconTile(
+                systemName = "person.crop.circle.badge.checkmark",
+                startColor = Ios3dGradients.Blue.first,
+                endColor = Ios3dGradients.Blue.second,
+                size = 44.dp,
+                iconSize = 22.dp,
+                cornerRadius = 13.dp,
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "登录校园账号",
@@ -843,7 +827,8 @@ private fun AccountsSection(
             ) {
                 AccountRowItem(
                     kind = AuthKind.CAS,
-                    icon = AppIcons.AccountCircle,
+                    sfSymbol = "person.crop.circle.fill",
+                    gradient = Ios3dGradients.Blue,
                     connected = account.casConnected,
                     statusDetail = if (account.casConnected) {
                         listOfNotNull(
@@ -861,7 +846,8 @@ private fun AccountsSection(
 
                 AccountRowItem(
                     kind = AuthKind.ZF,
-                    icon = AppIcons.School,
+                    sfSymbol = "graduationcap.fill",
+                    gradient = Ios3dGradients.Indigo,
                     connected = account.zfConnected,
                     statusDetail = if (account.zfConnected) {
                         listOfNotNull(
@@ -898,27 +884,20 @@ private fun AccountCardDivider() {
 
 @Composable
 private fun AccountIconBadge(
-    icon: MorphGlyph,
+    sfSymbol: String,
     connected: Boolean,
-    containerColor: Color,
-    contentColor: Color,
+    gradient: Pair<Color, Color>,
 ) {
-    Surface(
-        shape = RoundedCornerShape(AppRadii.Nested),
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = Modifier.size(42.dp),
-    ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            MorphIcon(
-                icon = icon,
-                contentDescription = null,
-                tint = contentColor,
-                size = 21.dp,
-                active = connected,
-            )
-        }
-    }
+    val activeGradient = if (connected) gradient else Ios3dGradients.Slate
+    Ios3dIconTile(
+        systemName = sfSymbol,
+        startColor = activeGradient.first,
+        endColor = activeGradient.second,
+        size = 42.dp,
+        iconSize = 20.dp,
+        cornerRadius = 12.dp,
+        iconTint = if (connected) Color.White else Color.White.copy(alpha = 0.78f),
+    )
 }
 
 @Composable
@@ -963,7 +942,8 @@ private fun AccountActionButtons(
 @Composable
 private fun AccountRowItem(
     kind: AuthKind,
-    icon: MorphGlyph,
+    sfSymbol: String,
+    gradient: Pair<Color, Color>,
     connected: Boolean,
     statusDetail: String,
     onConnect: () -> Unit,
@@ -976,18 +956,9 @@ private fun AccountRowItem(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AccountIconBadge(
-                icon = icon,
+                sfSymbol = sfSymbol,
                 connected = connected,
-                containerColor = if (connected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-                contentColor = if (connected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                gradient = gradient,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -1079,18 +1050,9 @@ private fun WanxiaoAccountRowItem(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AccountIconBadge(
-                icon = AppIcons.CreditCard,
+                sfSymbol = "creditcard.fill",
                 connected = status.connected,
-                containerColor = if (status.connected) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-                contentColor = if (status.connected) {
-                    MaterialTheme.colorScheme.tertiary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                gradient = Ios3dGradients.Teal,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(

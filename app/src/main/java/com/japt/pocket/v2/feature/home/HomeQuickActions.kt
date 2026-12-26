@@ -78,6 +78,8 @@ import kotlin.math.tanh
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.Ios3dGradients
+import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
@@ -116,6 +118,28 @@ enum class HomeQuickAction(
     MESSAGE_CENTER("message_center", "消息待办", AppIcons.MarkEmailUnread, AppDestination.MessageCenter),
     VOLUNTEER("volunteer", "志愿服务", AppIcons.VolunteerHeart, AppDestination.Volunteer),
     NOTICE("notice", "通知公告", AppIcons.Campaign, AppDestination.Notice()),
+}
+
+private fun HomeQuickAction.ios3dIconStyle(): Pair<String, Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>> = when (this) {
+    HomeQuickAction.FREE_ROOM -> "building.2.fill" to Ios3dGradients.Indigo
+    HomeQuickAction.GRADES -> "chart.bar.fill" to Ios3dGradients.Blue
+    HomeQuickAction.LEAVE -> "doc.text.fill" to Ios3dGradients.Teal
+    HomeQuickAction.COUNTDOWN -> "timer" to Ios3dGradients.Orange
+    HomeQuickAction.ACADEMIC -> "calendar" to Ios3dGradients.Red
+    HomeQuickAction.PARCEL -> "shippingbox.fill" to Ios3dGradients.Orange
+    HomeQuickAction.ELECTRICITY -> "bolt.fill" to Ios3dGradients.Amber
+    HomeQuickAction.QZXY_WATER -> "drop.fill" to Ios3dGradients.Cyan
+    HomeQuickAction.QIEKJ_LIFE -> "water.waves" to Ios3dGradients.Teal
+    HomeQuickAction.CAMPUS_CODE -> "qrcode" to Ios3dGradients.Cyan
+    HomeQuickAction.CAMPUS_CARD -> "creditcard.fill" to Ios3dGradients.Blue
+    HomeQuickAction.LOGISTICS_REPAIR -> "wrench.and.screwdriver.fill" to Ios3dGradients.Slate
+    HomeQuickAction.LOGISTICS_LOST -> "bag.fill" to Ios3dGradients.Pink
+    HomeQuickAction.LIBRARY -> "books.vertical.fill" to Ios3dGradients.Purple
+    HomeQuickAction.CAMPUS_GUIDE -> "safari.fill" to Ios3dGradients.Blue
+    HomeQuickAction.SERVICE_HALL -> "rectangle.grid.2x2.fill" to Ios3dGradients.Blue
+    HomeQuickAction.MESSAGE_CENTER -> "bell.badge.fill" to Ios3dGradients.Red
+    HomeQuickAction.VOLUNTEER -> "heart.fill" to Ios3dGradients.Pink
+    HomeQuickAction.NOTICE -> "megaphone.fill" to Ios3dGradients.Amber
 }
 
 /** 快捷入口的解析、持久化与替换规则；与 Compose 解耦，便于单测。 */
@@ -565,25 +589,17 @@ private fun QuickShortcutTile(
         Column(
             modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(AppRadii.Nested))
-                    .background(
-                        if (editing) MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                        else MaterialTheme.colorScheme.primaryContainer,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                MorphIcon(
-                    icon = item.icon,
-                    // 下方可见标题已向可点击父节点提供名称，装饰图标不再重复朗读。
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    size = 21.dp,
-                    interactionSource = tileInteraction,
+            val (symbolName, gradient) = item.ios3dIconStyle()
+            Box(contentAlignment = Alignment.TopEnd) {
+                Ios3dIconTile(
+                    systemName = symbolName,
+                    startColor = gradient.first,
+                    endColor = gradient.second,
+                    size = 44.dp,
+                    iconSize = 21.dp,
+                    cornerRadius = 13.dp,
                 )
                 QuickEditBadge(
                     visible = editing,

@@ -82,11 +82,15 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.core.designsystem.GlassMaterialMode
+import com.japt.pocket.v2.core.designsystem.Ios3dGradients
+import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
-import com.japt.pocket.v2.core.designsystem.GlassMaterialMode
 import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.core.designsystem.VisualStyle
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
@@ -203,151 +207,135 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
-            // ── 1. 外观与启动习惯 ────────────────────────────────────────────────
+            // ── 1. 外观与启动习惯（Glasmio iOS 27 原生分段器与液态弹性开关） ─────────────────
             item(key = "sec_appearance") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                     SettingsSectionLabel("外观")
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("启动页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            StartTabPref.entries.forEach { tab ->
-                                FilterChip(
-                                    selected = prefs.startTab == tab,
-                                    onClick = { viewModel.setStartTab(tab) },
-                                    label = { Text(tab.labelZh) },
-                                )
-                            }
+                            Ios3dIconTile(
+                                systemName = "house.fill",
+                                startColor = Ios3dGradients.Blue.first,
+                                endColor = Ios3dGradients.Blue.second,
+                                size = 30.dp,
+                                iconSize = 15.dp,
+                                cornerRadius = 9.dp,
+                            )
+                            Text("启动页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         }
+                        Spacer(Modifier.height(10.dp))
+                        GlasmioSegmentedControl(
+                            items = remember { StartTabPref.entries.map { it to it.labelZh } },
+                            selected = prefs.startTab,
+                            onSelected = { viewModel.setStartTab(it) },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 36.dp,
+                        )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            MorphIcon(
-                                icon = when (prefs.darkMode) {
-                                    DarkMode.LIGHT, DarkMode.DARK -> AppIcons.ColorLens
-                                    DarkMode.SYSTEM -> AppIcons.Smartphone
+                            Ios3dIconTile(
+                                systemName = when (prefs.darkMode) {
+                                    DarkMode.DARK -> "moon.stars.fill"
+                                    DarkMode.LIGHT -> "sun.max.fill"
+                                    DarkMode.SYSTEM -> "circle.lefthalf.filled"
                                 },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                size = 18.dp,
-                                active = true,
+                                startColor = Ios3dGradients.Indigo.first,
+                                endColor = Ios3dGradients.Indigo.second,
+                                size = 30.dp,
+                                iconSize = 15.dp,
+                                cornerRadius = 9.dp,
                             )
-                            Text("外观模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("外观模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
+                        Spacer(Modifier.height(10.dp))
+                        GlasmioSegmentedControl(
+                            items = remember { DarkMode.entries.map { it to it.labelZh } },
+                            selected = prefs.darkMode,
+                            onSelected = { viewModel.setDarkMode(it) },
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DarkMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = prefs.darkMode == mode,
-                                    onClick = { viewModel.setDarkMode(mode) },
-                                    label = { Text(mode.labelZh) },
-                                )
-                            }
-                        }
+                            height = 36.dp,
+                        )
                     }
                 }
             }
 
             item(key = "sec_theme_nav") {
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "主题与导航",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "界面风格",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        VisualStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = prefs.visualStyle == style,
-                                onClick = { viewModel.setVisualStyle(style) },
-                                label = { Text(style.labelZh) },
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = prefs.visualStyle == VisualStyle.LIQUID_GLASS,
-                        enter = expandVertically(
-                            animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(),
-                        ) + fadeIn(
-                            animationSpec = if (reduceMotion) snap() else AppMotion.navFadeInSpec(),
-                        ),
-                        exit = shrinkVertically(
-                            animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                        ) + fadeOut(
-                            animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
-                        ),
-                    ) {
-                        Column(modifier = Modifier.padding(top = 8.dp)) {
+                        Ios3dIconTile(
+                            systemName = "sparkles",
+                            startColor = Ios3dGradients.Cyan.first,
+                            endColor = Ios3dGradients.Blue.second,
+                            size = 30.dp,
+                            iconSize = 15.dp,
+                            cornerRadius = 9.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "玻璃材质",
+                                text = "iOS 27 液态玻璃材质",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Glasmio 原生光学折射引擎",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Spacer(Modifier.height(2.dp))
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GlassMaterialMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = prefs.glassMaterialMode == mode,
-                                        onClick = { viewModel.setGlassMaterialMode(mode) },
-                                        label = { Text(mode.labelZh) },
-                                    )
-                                }
-                            }
                         }
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(Modifier.height(10.dp))
-
-                    Text(
-                        text = "导航栏样式",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    FlowRow(
+                    Spacer(Modifier.height(12.dp))
+                    GlasmioSegmentedControl(
+                        items = remember { GlassMaterialMode.entries.map { it to it.labelZh } },
+                        selected = prefs.glassMaterialMode,
+                        onSelected = { viewModel.setGlassMaterialMode(it) },
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        height = 36.dp,
+                        enabled = !prefs.reduceTransparency,
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        NavBarStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = prefs.navBarStyle == style,
-                                onClick = { viewModel.setNavBarStyle(style) },
-                                label = { Text(style.labelZh) },
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "降低透明度",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "改用高对比实体 3D 卡片，提升可读性",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        GlasmioSwitch(
+                            checked = prefs.reduceTransparency,
+                            onCheckedChange = { viewModel.setReduceTransparency(it) },
+                        )
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -360,7 +348,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
                         )
-                        Switch(
+                        GlasmioSwitch(
                             checked = prefs.accentEnabled,
                             onCheckedChange = { viewModel.setAccentEnabled(it) },
                         )
@@ -637,7 +625,7 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                GlasmioSwitch(
                                     checked = prefs.backgroundSyncEnabled,
                                     onCheckedChange = viewModel::setBackgroundSyncEnabled,
                                 )
@@ -678,7 +666,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                Switch(
+                                GlasmioSwitch(
                                     checked = account.autoReloginEnabled,
                                     onCheckedChange = { enabled ->
                                         viewModel.setAutoReloginEnabled(enabled)

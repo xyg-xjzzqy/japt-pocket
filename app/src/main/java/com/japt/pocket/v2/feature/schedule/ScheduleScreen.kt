@@ -4,6 +4,7 @@ import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppMotion
+import com.japt.pocket.v2.core.designsystem.ios3dCourseBlockGloss
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import com.japt.pocket.v2.core.designsystem.copyPlainText
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
@@ -22,6 +23,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -562,74 +567,14 @@ private fun HyperViewModePill(
     selected: ScheduleViewMode,
     onSelect: (ScheduleViewMode) -> Unit,
 ) {
-    val modes = ScheduleViewMode.entries
-    val selectedIndex = modes.indexOf(selected).coerceAtLeast(0)
-    val reduceMotion = rememberReduceMotion()
-    val segmentWidth = 56.dp
-    val segmentHeight = 30.dp
-    val indicatorOffset by animateDpAsState(
-        targetValue = segmentWidth * selectedIndex.toFloat(),
-        animationSpec = if (reduceMotion) snap() else AppMotion.settleSpec(),
-        label = "view_pill_indicator",
+    val items = remember { ScheduleViewMode.entries.map { it to it.labelZh } }
+    GlasmioSegmentedControl(
+        items = items,
+        selected = selected,
+        onSelected = onSelect,
+        modifier = Modifier.width(174.dp),
+        height = 34.dp,
     )
-    val pillShape = RoundedCornerShape(AppRadii.Pill)
-    PrecisionSurface(
-        shape = pillShape,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-        elevation = 0.dp,
-    ) {
-        // 三段共用固定尺寸的轨道和单个滑块：选中态只移动/变色，
-        // 不会因字重变化或各段 Surface 的最小交互尺寸而让胶囊跳动、被撑高。
-        Box(
-            modifier = Modifier
-                .padding(3.dp)
-                .height(segmentHeight),
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = indicatorOffset)
-                    .width(segmentWidth)
-                    .height(segmentHeight)
-                    .clip(pillShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                modes.forEach { mode ->
-                    val active = selected == mode
-                    val fg by animateColorAsState(
-                        targetValue = if (active) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
-                        label = "view_pill_fg",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(segmentWidth)
-                            .height(segmentHeight)
-                            .clip(pillShape)
-                            .selectable(
-                                selected = active,
-                                onClick = { if (!active) onSelect(mode) },
-                                role = Role.Tab,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = mode.labelZh,
-                            color = fg,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -840,8 +785,15 @@ private fun WeekGridView(
                             val isLive = state.prefs.liveOutlineEnabled &&
                                 block.session.date == today &&
                                 NextCourseResolver.isOngoing(block.session, nowTime)
-                            val cornerDp = state.prefs.gridRoundness.coerceAtLeast(8).dp
+                            val cornerDp = state.prefs.gridRoundness.coerceAtLeast(10).dp
+                            val blockShape = ContinuousRoundedRectangle(cornerDp)
                             val blockInteraction = remember { MutableInteractionSource() }
+                            val topGloss = Color.White.copy(alpha = if (isDark) 0.16f else 0.52f)
+                            val rimBrush = Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (isDark) 0.34f else 0.85f),
+                                0.55f to accent.copy(alpha = if (isLive) 0.55f else 0.18f),
+                                1f to accent.copy(alpha = if (isLive) 0.72f else 0.28f),
+                            )
 
                             Surface(
                                 modifier = Modifier
@@ -849,41 +801,59 @@ private fun WeekGridView(
                                     .width(subWidth)
                                     .height(h)
                                     .padding(spacing / 2)
-                                    .hyperSpringPress(blockInteraction, pressedScale = 0.96f),
-                                shape = RoundedCornerShape(cornerDp),
+                                    .hyperSpringPress(blockInteraction, pressedScale = 0.95f, shape = blockShape)
+                                    .shadow(
+                                        elevation = if (isLive) 10.dp else 4.dp,
+                                        shape = blockShape,
+                                        clip = false,
+                                        ambientColor = accent.copy(alpha = if (isLive) 0.38f else 0.18f),
+                                        spotColor = accent.copy(alpha = if (isLive) 0.52f else 0.28f),
+                                    ),
+                                shape = blockShape,
                                 color = bgColor,
                                 contentColor = titleColor,
                                 tonalElevation = 0.dp,
-                                shadowElevation = if (isLive) AppElevation.ControlFocused else AppElevation.Card,
+                                shadowElevation = 0.dp,
                                 interactionSource = blockInteraction,
                                 onClick = { onClickCourse(block.session.course) },
                             ) {
-                                Column(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = 5.dp, vertical = 5.dp),
-                                    verticalArrangement = Arrangement.SpaceBetween,
+                                        .ios3dCourseBlockGloss(
+                                            shape = blockShape,
+                                            topGloss = topGloss,
+                                            rimBrush = rimBrush,
+                                            isLive = isLive,
+                                        ),
                                 ) {
-                                    Text(
-                                        text = block.session.course.name,
-                                        fontSize = state.prefs.courseFontSp.sp,
-                                        lineHeight = (state.prefs.courseFontSp + 3f).sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = titleColor,
-                                        maxLines = if (block.rowSpan >= 2) 3 else 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
-                                        block.session.course.room.isNotBlank()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 5.dp, vertical = 5.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = block.session.course.room,
-                                            fontSize = state.prefs.roomFontSp.sp,
-                                            lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
-                                            color = roomColor,
-                                            maxLines = 2,
+                                            text = block.session.course.name,
+                                            fontSize = state.prefs.courseFontSp.sp,
+                                            lineHeight = (state.prefs.courseFontSp + 3f).sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = titleColor,
+                                            maxLines = if (block.rowSpan >= 2) 3 else 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
+                                            block.session.course.room.isNotBlank()
+                                        ) {
+                                            Text(
+                                                text = block.session.course.room,
+                                                fontSize = state.prefs.roomFontSp.sp,
+                                                lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
+                                                color = roomColor,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -16,8 +16,9 @@ import org.junit.Test
 class LiquidGlassThemeTest {
 
     @Test
-    fun visualStyleDefaultsToMiuixAndParsesStoredPreference() {
-        assertEquals(VisualStyle.MIUIX, UiPrefs().visualStyle)
+    fun visualStyleUnifiesOnGlasmioLiquidGlassAndParsesGlassMaterialMode() {
+        assertEquals(VisualStyle.LIQUID_GLASS, UiPrefs().visualStyle)
+        assertEquals(false, UiPrefs().reduceTransparency)
         assertEquals(
             listOf(VisualStyle.MIUIX, VisualStyle.LIQUID_GLASS),
             VisualStyle.entries,
@@ -25,9 +26,9 @@ class LiquidGlassThemeTest {
         assertEquals("简约 Miuix", VisualStyle.MIUIX.labelZh)
         assertEquals("液态玻璃", VisualStyle.LIQUID_GLASS.labelZh)
         assertEquals(VisualStyle.LIQUID_GLASS, visualStyleOrDefault("LIQUID_GLASS"))
-        assertEquals(VisualStyle.MIUIX, visualStyleOrDefault("MIUIX"))
-        assertEquals(VisualStyle.MIUIX, visualStyleOrDefault(null))
-        assertEquals(VisualStyle.MIUIX, visualStyleOrDefault("LEGACY_OR_UNKNOWN"))
+        assertEquals(VisualStyle.LIQUID_GLASS, visualStyleOrDefault("MIUIX"))
+        assertEquals(VisualStyle.LIQUID_GLASS, visualStyleOrDefault(null))
+        assertEquals(VisualStyle.LIQUID_GLASS, visualStyleOrDefault("LEGACY_OR_UNKNOWN"))
 
         assertEquals(GlassMaterialMode.REGULAR, UiPrefs().glassMaterialMode)
         assertEquals(

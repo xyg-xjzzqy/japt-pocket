@@ -88,7 +88,10 @@ import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.liquidGlassOverlayRim
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.icons.SfIcon
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.countdown.CampusCountdown
@@ -628,13 +631,12 @@ private fun MinimalTodayHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    MorphIcon(
-                        icon = AppIcons.Notifications,
+                    SfIcon(
+                        systemName = if (pendingCount > 0) "bell.badge.fill" else "bell.fill",
                         contentDescription = "消息与待办",
                         tint = if (pendingCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 17.dp,
-                        active = pendingCount > 0,
-                        interactionSource = bellInteraction,
+                        size = 16.dp,
+                        weight = FontWeight.SemiBold,
                     )
                     if (pendingCount > 0) {
                         Text(
@@ -670,12 +672,12 @@ private fun WeatherMiniPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            MorphIcon(
-                icon = weatherIconFor(weather.condition),
+            SfIcon(
+                systemName = weatherSfSymbolFor(weather.condition),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                size = 16.dp,
-                active = true,
+                size = 15.dp,
+                weight = FontWeight.SemiBold,
             )
             Text(
                 text = temp,
@@ -720,11 +722,11 @@ internal fun CampusHeroStatusCard(
         coreHealthy || connectedCount > 0 -> palette.onAccent
         else -> palette.content
     }
-    val statusIcon = when {
-        state.requiresCasLogin -> AppIcons.Warning
-        coreHealthy -> AppIcons.CheckCircle
-        connectedCount > 0 -> AppIcons.Shield
-        else -> AppIcons.School
+    val statusSfSymbol = when {
+        state.requiresCasLogin -> "exclamationmark.triangle.fill"
+        coreHealthy -> "checkmark.seal.fill"
+        connectedCount > 0 -> "checkmark.shield.fill"
+        else -> "graduationcap.fill"
     }
 
     val prof = state.zfProfile
@@ -774,20 +776,23 @@ internal fun CampusHeroStatusCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-    val heroShape = MaterialTheme.shapes.extraLarge
-    val glass = isLiquidGlass
+    val heroShape = remember { ContinuousRoundedRectangle(26.dp) }
     Surface(
         onClick = heroAction,
         shape = heroShape,
         color = Color.Transparent,
         contentColor = contentColor,
         tonalElevation = 0.dp,
-        shadowElevation = if (glass) 0.dp else AppElevation.Card,
+        shadowElevation = 0.dp,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
             .hyperSpringPress(interaction, shape = heroShape)
-            .liquidGlassOverlayRim(shape = heroShape),
+            .ios3dSurfaceDepth(
+                shape = heroShape,
+                elevation = 16.dp,
+                glowColor = palette.accent,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             HomeTimeBannerBackground(
@@ -813,12 +818,12 @@ internal fun CampusHeroStatusCard(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        MorphIcon(
-                            icon = statusIcon,
+                        SfIcon(
+                            systemName = statusSfSymbol,
                             contentDescription = null,
-                            size = 24.dp,
-                            drawOnEnter = true,
-                            interactionSource = interaction,
+                            tint = badgeTint,
+                            size = 22.dp,
+                            weight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -1750,10 +1755,12 @@ private fun greetingOf(epochMillis: Long): String = when (CampusTime.localTimeAt
     else -> "夜深了"
 }
 
-private fun weatherIconFor(condition: String): MorphGlyph = when {
-    condition.contains("雷") -> AppIcons.Thunderstorm
-    condition.contains("雪") -> AppIcons.AcUnit
-    condition.contains("雨") -> AppIcons.WaterDrop
-    condition.contains("晴") -> AppIcons.Wind
-    else -> AppIcons.Cloud
+private fun weatherSfSymbolFor(condition: String): String = when {
+    condition.contains("雷") -> "cloud.bolt.rain.fill"
+    condition.contains("雪") -> "snowflake"
+    condition.contains("雨") -> "cloud.rain.fill"
+    condition.contains("雾") || condition.contains("霾") -> "cloud.fog.fill"
+    condition.contains("晴") -> "sun.max.fill"
+    condition.contains("多云") -> "cloud.sun.fill"
+    else -> "cloud.fill"
 }

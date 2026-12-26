@@ -26,6 +26,11 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.GlasmioShapes
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.defaultGlassColors
 
 /**
  * KernelSU 管理器 Miuix 风格设计令牌（基于 Material 3）：
@@ -107,13 +112,13 @@ object AppRadii {
         RoundedCornerShape(inner(outer, inset))
 }
 
-/** Miuix 大圆角规范：卡片 18dp、顶部 Hero 卡片 20dp、按钮与输入框 12dp。 */
+/** Apple 连续超椭圆圆角规范（Glasmio ContinuousRoundedRectangle）：卡片 22dp、Hero 26dp、按钮/输入框 14dp。 */
 val JaptShapes = Shapes(
-    extraSmall = RoundedCornerShape(AppRadii.Badge),
-    small = RoundedCornerShape(AppRadii.Control),
-    medium = RoundedCornerShape(AppRadii.Container),
-    large = RoundedCornerShape(AppRadii.Card),
-    extraLarge = RoundedCornerShape(AppRadii.Hero),
+    extraSmall = ContinuousRoundedRectangle(AppRadii.Badge),
+    small = ContinuousRoundedRectangle(14.dp),
+    medium = ContinuousRoundedRectangle(18.dp),
+    large = ContinuousRoundedRectangle(22.dp),
+    extraLarge = ContinuousRoundedRectangle(26.dp),
 )
 
 /**
@@ -346,8 +351,9 @@ fun JaptPocketTheme(
     preset: ThemePreset = ThemePreset.BLUE,
     variant: SchemeVariant = SchemeVariant.TONAL_SPOT,
     accentEnabled: Boolean = false,
-    visualStyle: VisualStyle = VisualStyle.MIUIX,
+    visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
     glassMaterialMode: GlassMaterialMode = GlassMaterialMode.REGULAR,
+    reduceTransparency: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val dark = when (darkMode) {
@@ -355,23 +361,48 @@ fun JaptPocketTheme(
         DarkMode.LIGHT -> false
         DarkMode.DARK -> true
     }
+    // 统一采用 iOS 27 Glasmio 液态玻璃主架构，开启降低透明度时平滑回退到实底高对比面。
+    val effectiveVisualStyle = VisualStyle.LIQUID_GLASS
     val scheme = rememberAppColorScheme(
         preset = preset,
         dark = dark,
         variant = variant,
         accentEnabled = accentEnabled,
-        visualStyle = visualStyle,
+        visualStyle = effectiveVisualStyle,
     )
+    val glasmioColors = remember(dark, scheme.primary) {
+        defaultGlassColors(isDark = dark, accent = scheme.primary)
+    }
+    val glasmioAppearance = remember(glassMaterialMode, reduceTransparency) {
+        GlassAppearance(
+            liquidGlassEnabled = !reduceTransparency,
+            reduceTransparency = reduceTransparency,
+            glassDiffusion = if (glassMaterialMode == GlassMaterialMode.CLEAR) 0.10f else 0.50f,
+        )
+    }
+    val glasmioShapes = remember {
+        GlasmioShapes(
+            extraSmall = ContinuousRoundedRectangle(AppRadii.Badge),
+            small = ContinuousRoundedRectangle(14.dp),
+            medium = ContinuousRoundedRectangle(18.dp),
+            large = ContinuousRoundedRectangle(22.dp),
+            extraLarge = ContinuousRoundedRectangle(26.dp),
+        )
+    }
     val reduceMotion = observeReduceMotionSystemSetting()
-    CompositionLocalProvider(
-        LocalReduceMotion provides reduceMotion,
-        LocalVisualStyle provides visualStyle,
-        LocalGlassMaterialMode provides glassMaterialMode,
+    GlasmioTheme(
+        isDark = dark,
+        colorScheme = scheme,
+        typography = JaptTypography,
+        colors = glasmioColors,
+        appearance = glasmioAppearance,
+        shapes = glasmioShapes,
     ) {
-        MaterialTheme(
-            colorScheme = scheme,
-            typography = JaptTypography,
-            shapes = JaptShapes,
+        CompositionLocalProvider(
+            LocalReduceMotion provides reduceMotion,
+            LocalVisualStyle provides effectiveVisualStyle,
+            LocalGlassMaterialMode provides glassMaterialMode,
+            LocalReduceTransparency provides reduceTransparency,
             content = content,
         )
     }

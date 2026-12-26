@@ -464,9 +464,9 @@ fun Modifier.hyperSpringPress(
 }
 
 /**
- * 统一自适应表面容器：
- * - 简约 Miuix 模式：纯白/深色大圆角卡片 + 无描边轻阴影分层；
- * - 液态玻璃模式：自动切换为半透明晶莹玻璃面 + 定向高光边。
+ * iOS 27 3D 立体液态玻璃表面容器：
+ * - 常规玻璃模式：多层 3D 空间景深投影 + Glasmio QuartzCore 背板光学折射 + 顶部高光倒角；
+ * - 降低透明度模式：自动回退为高对比 3D 实体立体卡片（保留连续超椭圆与物理按压反馈）。
  */
 @Composable
 fun PrecisionSurface(
@@ -479,53 +479,55 @@ fun PrecisionSurface(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable () -> Unit,
 ) {
-    val glass = isLiquidGlass
+    val reduceTransparency = LocalReduceTransparency.current
+    val glass = isLiquidGlass && !reduceTransparency
+    val stereoElevation = if (elevation > 0.dp) maxOf(elevation, 8.dp) else 0.dp
     val resolvedContainer = if (glass) {
         Color.Transparent
     } else {
         containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
     }
-    val resolvedElevation = if (glass) 0.dp else elevation
-    val glassMod = if (glass) {
-        Modifier.liquidGlassSurface(
-            shape = shape,
-            containerColor = containerColor,
-            spec = LiquidGlassPresets.GlassCard,
-        )
-    } else {
+    val surfaceMod = if (glass) {
         Modifier
+            .ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
+            .liquidGlassSurface(
+                shape = shape,
+                containerColor = containerColor,
+                spec = LiquidGlassPresets.GlassCard,
+            )
+    } else {
+        Modifier.ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
     }
     if (onClick != null) {
         val interaction = interactionSource ?: remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
             modifier = modifier
-                .hyperSpringPress(interaction, shape = shape)
-                .then(glassMod),
+                .hyperSpringPress(interaction, pressedScale = 0.975f, shape = shape)
+                .then(surfaceMod),
             shape = shape,
             color = resolvedContainer,
             contentColor = contentColor,
             tonalElevation = 0.dp,
-            shadowElevation = resolvedElevation,
+            shadowElevation = 0.dp,
             interactionSource = interaction,
             content = content,
         )
     } else {
         Surface(
-            modifier = modifier.then(glassMod),
+            modifier = modifier.then(surfaceMod),
             shape = shape,
             color = resolvedContainer,
             contentColor = contentColor,
             tonalElevation = 0.dp,
-            shadowElevation = resolvedElevation,
+            shadowElevation = 0.dp,
             content = content,
         )
     }
 }
 
 /**
- * Miuix 大圆角卡片（18dp 圆角 + 充足内边距 + 一点轻阴影）。
- * 简约模式下用不透明表面色和投影区分层级；液态玻璃模式下切换为半透明玻璃面 + 定向高光边 + 跟手按压柔光。
+ * iOS 27 3D 立体大圆角卡片（连续超椭圆 22dp + 立体景深投影 + Glasmio 光学折射 + 弹性按压）。
  */
 @Composable
 fun BentoCard(
@@ -537,34 +539,37 @@ fun BentoCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
-    val glass = isLiquidGlass
+    val reduceTransparency = LocalReduceTransparency.current
+    val glass = isLiquidGlass && !reduceTransparency
+    val stereoElevation = if (elevation > 0.dp) maxOf(elevation, 10.dp) else 0.dp
     val resolvedContainerColor = if (glass) {
         Color.Transparent
     } else {
         containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
     }
-    val resolvedElevation = if (glass) 0.dp else elevation
-    val glassSurfaceModifier = if (glass) {
-        Modifier.liquidGlassSurface(
-            shape = shape,
-            containerColor = containerColor,
-            spec = LiquidGlassPresets.GlassCard,
-        )
-    } else {
+    val surfaceModifier = if (glass) {
         Modifier
+            .ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
+            .liquidGlassSurface(
+                shape = shape,
+                containerColor = containerColor,
+                spec = LiquidGlassPresets.GlassCard,
+            )
+    } else {
+        Modifier.ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
     }
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
             modifier = modifier
-                .hyperSpringPress(interactionSource, shape = shape)
-                .then(glassSurfaceModifier),
+                .hyperSpringPress(interactionSource, pressedScale = 0.975f, shape = shape)
+                .then(surfaceModifier),
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
             tonalElevation = 0.dp,
-            shadowElevation = resolvedElevation,
+            shadowElevation = 0.dp,
             interactionSource = interactionSource,
         ) {
             Column(
@@ -574,12 +579,12 @@ fun BentoCard(
         }
     } else {
         Surface(
-            modifier = modifier.then(glassSurfaceModifier),
+            modifier = modifier.then(surfaceModifier),
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
             tonalElevation = 0.dp,
-            shadowElevation = resolvedElevation,
+            shadowElevation = 0.dp,
         ) {
             Column(
                 modifier = Modifier.padding(AppSpacing.CardPadding),

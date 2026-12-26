@@ -1,23 +1,24 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
-ksp = "2.0.21-1.0.28"
+agp = "9.4.1"
+kotlin = "2.4.21"
+ksp = "2.3.16"
 coreKtx = "1.15.0"
 lifecycle = "2.8.7"
-activityCompose = "1.9.3"
-composeBom = "2024.12.01"
+activityCompose = "1.13.0"
+composeBom = "2026.09.00"
 navigation = "2.8.5"
-room = "2.6.1"
+room = "2.8.5"
 okhttp = "4.12.0"
 serialization = "1.7.3"
 coroutines = "1.9.0"
-hilt = "2.53.1"
+hilt = "2.61"
 hiltNavigation = "1.2.0"
 datastore = "1.1.1"
 securityCrypto = "1.1.0-alpha06"
-materialColorUtilities = "2.0.0"
+materialColorUtilities = "4.1.1"
 camerax = "1.4.1"
 zxingCore = "3.5.3"
+glasmio = "0.1.7"
 junit = "4.13.2"
 mockk = "1.13.13"
 kotest = "5.9.1"
@@ -59,6 +60,8 @@ androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.r
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
+glasmio-scaffold = { module = "io.github.neoruaa.glasmio:glasmio-scaffold", version.ref = "glasmio" }
+glasmio-preference = { module = "io.github.neoruaa.glasmio:glasmio-preference", version.ref = "glasmio" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
@@ -67,7 +70,6 @@ kotest-property = { module = "io.kotest:kotest-property-jvm", version.ref = "kot
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

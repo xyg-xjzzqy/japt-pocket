@@ -171,6 +171,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { uiPrefsStore.setGlassMaterialMode(mode) }
     }
 
+    fun setReduceTransparency(enabled: Boolean) {
+        viewModelScope.launch { uiPrefsStore.setReduceTransparency(enabled) }
+    }
+
     fun setAccentEnabled(enabled: Boolean) {
         viewModelScope.launch { uiPrefsStore.setAccentEnabled(enabled) }
     }

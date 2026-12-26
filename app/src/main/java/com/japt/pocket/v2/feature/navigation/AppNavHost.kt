@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ import com.japt.pocket.v2.core.designsystem.LiquidGlassAmbientCanvas
 import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
 import com.japt.pocket.v2.core.designsystem.LocalLiquidAmbientBackdrop
 import com.japt.pocket.v2.core.designsystem.LocalLiquidBackdropHost
+import com.japt.pocket.v2.core.designsystem.LocalReduceTransparency
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.isLiquidGlass
@@ -78,6 +80,11 @@ import com.japt.pocket.v2.core.designsystem.liquidBackdropSource
 import com.japt.pocket.v2.core.designsystem.liquidGlassBackdrop
 import com.japt.pocket.v2.core.designsystem.rememberLiquidBackdropState
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
+import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
+import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import com.japt.pocket.v2.core.navigation.NotificationRoute
@@ -170,25 +177,34 @@ private fun topLevelTabOf(destination: NavDestination?): TopLevelTab? =
  */
 @Composable
 private fun SecondaryPageHost(content: @Composable () -> Unit) {
-    val glass = isLiquidGlass
+    val reduceTransparency = LocalReduceTransparency.current
     val secondaryAmbient = rememberLiquidBackdropState()
-    CompositionLocalProvider(LocalLiquidAmbientBackdrop provides if (glass) secondaryAmbient else null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (glass) Modifier else Modifier.background(MaterialTheme.colorScheme.background)),
-        ) {
-            if (glass) {
+    GlasmioBackdropHost(
+        modifier = Modifier.fillMaxSize(),
+        sampledContent = {
+            if (!reduceTransparency) {
                 LiquidGlassAmbientCanvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .liquidBackdropSource(secondaryAmbient, enabled = true),
                     animate = false,
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                )
             }
-            content()
-        }
-    }
+        },
+        overlayContent = {
+            CompositionLocalProvider(
+                LocalLiquidAmbientBackdrop provides if (!reduceTransparency) secondaryAmbient else null,
+            ) {
+                content()
+            }
+        },
+    )
 }
 
 private inline fun <reified T : Any> NavGraphBuilder.secondaryScreen(
@@ -275,104 +291,60 @@ fun AppNavHost(
         }
     }
 
-    val glass = isLiquidGlass
+    val reduceTransparency = LocalReduceTransparency.current
+    val glass = isLiquidGlass && !reduceTransparency
     val backdropState = rememberLiquidBackdropState()
     val ambientBackdropState = rememberLiquidBackdropState()
-    val classicChrome = navBarStyle == NavBarStyle.CLASSIC
-    val bottomContentInset = when {
-        !showBottomBar -> 0.dp
-        !classicChrome -> NonClassicBottomBarOverlayHeight
-        glass -> 68.dp
-        else -> 0.dp
-    }
+    val bottomContentInset = if (showBottomBar) NonClassicBottomBarOverlayHeight else 0.dp
     val topLevelRoutes = remember { TopLevelTab.entries.map { it.destination::class } }
     fun isTopLevel(dest: NavDestination?): Boolean =
         topLevelRoutes.any { cls -> dest?.hasRoute(cls) == true }
+
+    val glasmioTabs = remember {
+        listOf(
+            GlasmioTabItem(TopLevelTab.HOME, TopLevelTab.HOME.label, SfSymbol.HouseFilled),
+            GlasmioTabItem(TopLevelTab.SCHEDULE, TopLevelTab.SCHEDULE.label, SfSymbol.ClockFilled),
+            GlasmioTabItem(TopLevelTab.TOOLS, TopLevelTab.TOOLS.label, SfSymbol.SquareStackFilled),
+            GlasmioTabItem(TopLevelTab.ME, TopLevelTab.ME.label, SfSymbol.PersonFilled),
+        )
+    }
+    val selectedTopTab = topLevelTabOf(currentDest) ?: TopLevelTab.HOME
+    val navCompactProgress = remember { mutableFloatStateOf(0f) }
 
     CompositionLocalProvider(
         LocalLiquidBackdropHost provides backdropState,
         LocalLiquidAmbientBackdrop provides if (glass) ambientBackdropState else null,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
-            ) {
-                if (glass) {
-                    LiquidGlassAmbientCanvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .liquidBackdropSource(ambientBackdropState, enabled = true),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
-                    )
-                }
-                Scaffold(
-                    containerColor = Color.Transparent,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    bottomBar = {
-                        if (showBottomBar && classicChrome && !glass) {
-                            // Miuix 贴底极简导航栏：纯白无重框 + 极淡分割线
-                            Column {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                )
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    tonalElevation = 0.dp,
-                                    windowInsets = WindowInsets(0, 0, 0, 0),
-                                    modifier = Modifier
-                                        .navigationBarsPadding()
-                                        .height(64.dp),
-                                ) {
-                                    TopLevelTab.entries.forEach { tab ->
-                                        val selected = currentDest?.hierarchy?.any {
-                                            it.hasRoute(tab.destination::class)
-                                        } == true
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { switchTab(tab, alreadySelected = selected) },
-                                            icon = {
-                                                MorphIcon(
-                                                    icon = tab.iconProvider(selected),
-                                                    // 标签文字已命名此导航项；图标仅作装饰，避免 TalkBack 重复朗读。
-                                                    contentDescription = null,
-                                                    size = 22.dp,
-                                                    active = selected,
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.label,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                indicatorColor = Color.Transparent,
-                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    },
-                ) { innerPadding ->
-                    CompositionLocalProvider(LocalBottomBarOverlayPadding provides bottomContentInset) {
-                        NavHost(
-                            navController = navController,
-                            startDestination = initialRoute,
-                            modifier = Modifier.padding(innerPadding),
+        GlasmioBackdropHost(
+            modifier = Modifier.fillMaxSize(),
+            sampledContent = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
+                ) {
+                    if (glass) {
+                        LiquidGlassAmbientCanvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .liquidBackdropSource(ambientBackdropState, enabled = true),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                        )
+                    }
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    ) { innerPadding ->
+                        CompositionLocalProvider(LocalBottomBarOverlayPadding provides bottomContentInset) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = initialRoute,
+                                modifier = Modifier.padding(innerPadding),
                             enterTransition = {
                                 val fromTab = topLevelTabOf(initialState.destination)
                                 val toTab = topLevelTabOf(targetState.destination)
@@ -812,101 +784,42 @@ fun AppNavHost(
                         }
                     }
                 }
-            }
-            AnimatedVisibility(
-                visible = showBottomBar && classicChrome && glass,
-                enter = slideInVertically(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                    initialOffsetY = { it },
-                ) + fadeIn(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                ),
-                exit = slideOutVertically(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                    targetOffsetY = { it },
-                ) + fadeOut(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                ),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassBackdrop(
-                            shape = RectangleShape,
-                            spec = LiquidGlassPresets.ClassicBar,
-                            cornerRadius = 0.dp,
-                        ),
-                ) {
-                    NavigationBar(
-                        containerColor = Color.Transparent,
-                        tonalElevation = 0.dp,
-                        windowInsets = WindowInsets(0, 0, 0, 0),
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .height(64.dp),
-                    ) {
-                        TopLevelTab.entries.forEach { tab ->
-                            val selected = currentDest?.hierarchy?.any {
-                                it.hasRoute(tab.destination::class)
-                            } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { switchTab(tab, alreadySelected = selected) },
-                                icon = {
-                                    MorphIcon(
-                                        icon = tab.iconProvider(selected),
-                                        contentDescription = null,
-                                        size = 22.dp,
-                                        active = selected,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = tab.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = Color.Transparent,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
                 }
-            }
-            AnimatedVisibility(
-                visible = showBottomBar && !classicChrome,
-                enter = slideInVertically(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                    initialOffsetY = { it },
-                ) + fadeIn(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                ),
-                exit = slideOutVertically(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                    targetOffsetY = { it },
-                ) + fadeOut(
-                    animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                ),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                JaptBottomBar(
-                    currentDestination = currentDest,
-                    onTabClick = { tab, alreadySelected ->
-                        switchTab(tab, alreadySelected = alreadySelected)
-                    },
-                    onDragSelect = { tab ->
-                        switchTab(tab, alreadySelected = false, withHaptic = false)
-                    },
-                )
-            }
-        }
+            },
+            overlayContent = { glasmioBackdrop ->
+                // iOS 27 Glasmio 官方悬浮液态玻璃导航栏：实时折射下方滚动页面 + 原生拖动果冻透镜。
+                AnimatedVisibility(
+                    visible = showBottomBar,
+                    enter = slideInVertically(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                        initialOffsetY = { it },
+                    ) + fadeIn(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                    ),
+                    exit = slideOutVertically(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
+                        targetOffsetY = { it },
+                    ) + fadeOut(
+                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    GlasmioNavigationBar(
+                        items = glasmioTabs,
+                        selectedKey = selectedTopTab,
+                        onSelected = { tab -> switchTab(tab, alreadySelected = false) },
+                        onReselect = { tab -> switchTab(tab, alreadySelected = true) },
+                        onExpand = {},
+                        compactProgress = navCompactProgress,
+                        compactSize = CompactBottomControlSize,
+                        backdrop = glasmioBackdrop,
+                    )
+                }
+            },
+        )
     }
 
     var mountStartupUpdate by remember { mutableStateOf(false) }

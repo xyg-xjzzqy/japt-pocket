@@ -7,7 +7,7 @@ import org.junit.Test
 
 class ThemeNavBarPrefsTest {
     @Test
-    fun liquidGlassPreferenceIsRemovedAndLegacyValueMigratesToFloating() {
+    fun floatingGlasmioNavBarIsDefaultAndClassicRemainsSupported() {
         assertEquals(
             listOf(NavBarStyle.CLASSIC, NavBarStyle.FLOATING),
             NavBarStyle.entries,
@@ -15,8 +15,8 @@ class ThemeNavBarPrefsTest {
         assertEquals(NavBarStyle.FLOATING, navBarStyleOrDefault("LIQUID_GLASS"))
         assertEquals(NavBarStyle.FLOATING, navBarStyleOrDefault("FLOATING"))
         assertEquals(NavBarStyle.CLASSIC, navBarStyleOrDefault("CLASSIC"))
-        assertEquals(NavBarStyle.CLASSIC, navBarStyleOrDefault(null))
-        assertEquals(NavBarStyle.CLASSIC, navBarStyleOrDefault("UNKNOWN"))
+        assertEquals(NavBarStyle.FLOATING, navBarStyleOrDefault(null))
+        assertEquals(NavBarStyle.FLOATING, navBarStyleOrDefault("UNKNOWN"))
     }
 
     @Test

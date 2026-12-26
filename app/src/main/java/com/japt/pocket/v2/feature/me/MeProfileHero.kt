@@ -49,6 +49,8 @@ import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
+import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
+import io.github.neoruaa.glasmio.icons.SfIcon
 
 private val MeCoverHeight = 238.dp
 private val MeCoverCornerRadius = AppRadii.Sheet
@@ -133,23 +135,25 @@ internal fun MeProfileHero(
                         color = actionButtonColor,
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
-                        shadowElevation = AppElevation.Floating,
+                        shadowElevation = 0.dp,
                         interactionSource = editInteraction,
-                        modifier = Modifier.hyperSpringPress(editInteraction, pressedScale = 0.94f),
+                        modifier = Modifier
+                            .hyperSpringPress(editInteraction, pressedScale = 0.94f, shape = CircleShape)
+                            .ios3dSurfaceDepth(shape = CircleShape, elevation = 8.dp),
                     ) {
                         Row(
                             modifier = Modifier
                                 .height(40.dp)
-                                .padding(horizontal = 13.dp),
+                                .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            MorphIcon(
-                                icon = AppIcons.Edit,
+                            SfIcon(
+                                systemName = "pencil",
                                 contentDescription = null,
                                 tint = coverInk,
                                 size = 15.dp,
-                                interactionSource = editInteraction,
+                                weight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = "编辑",
@@ -168,22 +172,23 @@ internal fun MeProfileHero(
                         color = actionButtonColor,
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
-                        shadowElevation = AppElevation.Floating,
+                        shadowElevation = 0.dp,
                         interactionSource = settingsInteraction,
                         modifier = Modifier
                             .size(40.dp)
-                            .hyperSpringPress(settingsInteraction, pressedScale = 0.92f),
+                            .hyperSpringPress(settingsInteraction, pressedScale = 0.92f, shape = CircleShape)
+                            .ios3dSurfaceDepth(shape = CircleShape, elevation = 8.dp),
                     ) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            MorphIcon(
-                                icon = AppIcons.Settings,
+                            SfIcon(
+                                systemName = "gearshape.fill",
                                 contentDescription = "设置",
                                 tint = coverInk,
-                                size = 21.dp,
-                                interactionSource = settingsInteraction,
+                                size = 20.dp,
+                                weight = FontWeight.SemiBold,
                             )
                         }
                     }
