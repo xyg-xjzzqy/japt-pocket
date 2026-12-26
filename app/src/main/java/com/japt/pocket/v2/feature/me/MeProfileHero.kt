@@ -77,7 +77,7 @@ internal fun MeProfileHero(
 ) {
     val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val coverInk = Color(0xFFF6FCFF)
-    val actionButtonColor = Color(0x6E071B1A)
+    val actionButtonColor = Color(0x66081C28)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -133,7 +133,7 @@ internal fun MeProfileHero(
                         color = actionButtonColor,
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
+                        shadowElevation = AppElevation.Floating,
                         interactionSource = editInteraction,
                         modifier = Modifier.hyperSpringPress(editInteraction, pressedScale = 0.94f),
                     ) {
@@ -168,7 +168,7 @@ internal fun MeProfileHero(
                         color = actionButtonColor,
                         contentColor = coverInk,
                         tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
+                        shadowElevation = AppElevation.Floating,
                         interactionSource = settingsInteraction,
                         modifier = Modifier
                             .size(40.dp)
@@ -244,8 +244,8 @@ internal fun MeProfileAvatar(
     Box(modifier = modifier) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shadowElevation = 4.dp,
+            color = Color.White,
+            shadowElevation = 8.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(
@@ -264,9 +264,9 @@ internal fun MeProfileAvatar(
                 } else {
                     Canvas(modifier = Modifier.matchParentSize()) {
                         val gradient = if (darkTheme) {
-                            listOf(Color(0xFF1A8F86), Color(0xFF0E5854))
+                            listOf(Color(0xFF2E80D8), Color(0xFF169B91))
                         } else {
-                            listOf(Color(0xFF0F766E), Color(0xFF149188))
+                            listOf(Color(0xFF4E9DF2), Color(0xFF32BFA8))
                         }
                         drawRect(
                             brush = Brush.linearGradient(

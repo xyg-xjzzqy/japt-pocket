@@ -6,7 +6,6 @@ import android.content.Context
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.clickable
@@ -89,9 +88,8 @@ fun HyperSecondaryButton(
         shape = shape,
         color = container,
         contentColor = if (enabled) contentColor ?: scheme.primary else scheme.onSurface.copy(alpha = 0.38f),
-        border = if (!glass) BorderStroke(0.5.dp, scheme.outlineVariant) else null,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        shadowElevation = if (enabled && !glass) AppElevation.Control else 0.dp,
         interactionSource = interactionSource,
     ) {
         ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
@@ -233,6 +231,16 @@ fun HyperTextField(
         errorCursorColor = scheme.error,
     )
     val glass = isLiquidGlass
+    val elevation by animateDpAsState(
+        targetValue = when {
+            glass -> 0.dp
+            !enabled -> 0.dp
+            focused -> AppElevation.ControlFocused
+            else -> AppElevation.Control
+        },
+        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
+        label = "field_elevation",
+    )
     val targetBorderColor = when {
         isError -> scheme.error
         focused -> scheme.primary
@@ -260,9 +268,8 @@ fun HyperTextField(
         shape = shape,
         color = if (glass) Color.Transparent else container,
         contentColor = content,
-        border = if (!glass) BorderStroke(if (focused || isError) 1.dp else 0.5.dp, borderColor) else null,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        shadowElevation = elevation,
     ) {
         TextField(
             value = value,

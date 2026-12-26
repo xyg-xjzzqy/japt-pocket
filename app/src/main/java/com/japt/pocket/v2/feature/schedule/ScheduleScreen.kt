@@ -276,6 +276,7 @@ fun ScheduleScreen(
                     if (state.syncing) {
                         PrecisionSurface(
                             shape = CircleShape,
+                            elevation = 0.dp,
                             modifier = Modifier.size(36.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -541,6 +542,7 @@ private fun HyperHeaderIconButton(
         onClick = onClick,
         shape = CircleShape,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        elevation = 0.dp,
         interactionSource = interactionSource,
         modifier = Modifier.size(36.dp),
     ) {
@@ -549,7 +551,6 @@ private fun HyperHeaderIconButton(
                 icon = icon,
                 contentDescription = contentDescription,
                 size = 19.dp,
-                active = true,
                 interactionSource = interactionSource,
             )
         }
@@ -574,7 +575,8 @@ private fun HyperViewModePill(
     val pillShape = RoundedCornerShape(AppRadii.Pill)
     PrecisionSurface(
         shape = pillShape,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+        elevation = 0.dp,
     ) {
         // 三段共用固定尺寸的轨道和单个滑块：选中态只移动/变色，
         // 不会因字重变化或各段 Surface 的最小交互尺寸而让胶囊跳动、被撑高。
@@ -665,7 +667,7 @@ private fun WeekGridView(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 原生精工白底细线大圆角课表画布卡片
+        // 澎湃日历白底大圆角课表画布卡片
         PrecisionSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -840,14 +842,6 @@ private fun WeekGridView(
                                 NextCourseResolver.isOngoing(block.session, nowTime)
                             val cornerDp = state.prefs.gridRoundness.coerceAtLeast(8).dp
                             val blockInteraction = remember { MutableInteractionSource() }
-                            val blockBorderColor = accent.copy(
-                                alpha = when {
-                                    isLive -> 0.78f
-                                    isDark -> 0.34f
-                                    else -> 0.24f
-                                },
-                            )
-                            val blockAccentBarColor = accent.copy(alpha = if (isLive) 0.96f else 0.78f)
 
                             Surface(
                                 modifier = Modifier
@@ -860,64 +854,36 @@ private fun WeekGridView(
                                 color = bgColor,
                                 contentColor = titleColor,
                                 tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
+                                shadowElevation = if (isLive) AppElevation.ControlFocused else AppElevation.Card,
                                 interactionSource = blockInteraction,
                                 onClick = { onClickCourse(block.session.course) },
                             ) {
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .drawWithContent {
-                                            drawContent()
-                                            val strokePx = (if (isLive) 1.25.dp else 0.65.dp).toPx()
-                                            val radiusPx = cornerDp.toPx()
-                                            drawRoundRect(
-                                                color = blockBorderColor,
-                                                cornerRadius = CornerRadius(radiusPx, radiusPx),
-                                                style = Stroke(width = strokePx),
-                                            )
-                                            val barWidth = 2.5.dp.toPx()
-                                            val insetV = 5.dp.toPx()
-                                            if (size.height > insetV * 2 + 4f) {
-                                                drawRoundRect(
-                                                    color = blockAccentBarColor,
-                                                    topLeft = androidx.compose.ui.geometry.Offset(0f, insetV),
-                                                    size = androidx.compose.ui.geometry.Size(
-                                                        barWidth,
-                                                        size.height - insetV * 2,
-                                                    ),
-                                                    cornerRadius = CornerRadius(barWidth, barWidth),
-                                                )
-                                            }
-                                        },
+                                        .padding(horizontal = 5.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(start = 6.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
+                                    Text(
+                                        text = block.session.course.name,
+                                        fontSize = state.prefs.courseFontSp.sp,
+                                        lineHeight = (state.prefs.courseFontSp + 3f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = titleColor,
+                                        maxLines = if (block.rowSpan >= 2) 3 else 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
+                                        block.session.course.room.isNotBlank()
                                     ) {
                                         Text(
-                                            text = block.session.course.name,
-                                            fontSize = state.prefs.courseFontSp.sp,
-                                            lineHeight = (state.prefs.courseFontSp + 3f).sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = titleColor,
-                                            maxLines = if (block.rowSpan >= 2) 3 else 2,
+                                            text = block.session.course.room,
+                                            fontSize = state.prefs.roomFontSp.sp,
+                                            lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
+                                            color = roomColor,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
-                                            block.session.course.room.isNotBlank()
-                                        ) {
-                                            Text(
-                                                text = block.session.course.room,
-                                                fontSize = state.prefs.roomFontSp.sp,
-                                                lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
-                                                color = roomColor,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
                                     }
                                 }
                             }

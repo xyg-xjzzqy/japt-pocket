@@ -15,7 +15,7 @@ enum class DarkMode(override val labelZh: String) : LabeledEnum {
 }
 
 enum class VisualStyle(override val labelZh: String) : LabeledEnum {
-    MIUIX("原生精工"),
+    MIUIX("简约 Miuix"),
     LIQUID_GLASS("液态玻璃"),
 }
 

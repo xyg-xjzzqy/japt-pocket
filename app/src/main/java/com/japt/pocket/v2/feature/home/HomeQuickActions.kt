@@ -78,7 +78,6 @@ import kotlin.math.tanh
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
-import com.japt.pocket.v2.core.designsystem.IconMicroBadge
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
@@ -215,8 +214,6 @@ fun MinimalQuickRow(
     onExpandedChange: (Boolean) -> Unit,
     onSelect: (AppDestination) -> Unit,
     onReplace: (index: Int, action: HomeQuickAction) -> Unit,
-    badges: Map<HomeQuickAction, String> = emptyMap(),
-    alertDots: Set<HomeQuickAction> = emptySet(),
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -282,222 +279,206 @@ fun MinimalQuickRow(
         }
     }
 
-    PrecisionSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        containerColor = if (editing) {
-            MaterialTheme.colorScheme.primaryContainer
-                .copy(alpha = 0.35f)
-                .opaqueCardColor(MaterialTheme.colorScheme.surfaceContainerLow)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp)
-                .draggable(
-                    state = draggableState,
-                    orientation = Orientation.Horizontal,
-                    enabled = hasExtraRows && !editing,
-                    onDragStarted = { dragging = true },
-                    onDragStopped = { velocity ->
-                        dragging = false
-                        val targetExpanded = resolveQuickRowExpandTarget(
-                            progress = expandProgress.value,
-                            velocityPxPerSec = velocity,
-                            currentExpanded = expanded,
-                            flingThresholdPx = flingThresholdPx,
-                        )
-                        if (targetExpanded != expanded) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onExpandedChange(targetExpanded)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                enabled = hasExtraRows && !editing,
+                onDragStarted = { dragging = true },
+                onDragStopped = { velocity ->
+                    dragging = false
+                    val targetExpanded = resolveQuickRowExpandTarget(
+                        progress = expandProgress.value,
+                        velocityPxPerSec = velocity,
+                        currentExpanded = expanded,
+                        flingThresholdPx = flingThresholdPx,
+                    )
+                    if (targetExpanded != expanded) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onExpandedChange(targetExpanded)
+                    }
+                    val targetValue = if (targetExpanded) 1f else 0f
+                    val initialVelocity = (velocity / dragSpanPx).coerceIn(-5f, 5f)
+                    scope.launch {
+                        if (reduceMotion) {
+                            expandProgress.snapTo(targetValue)
+                        } else {
+                            expandProgress.animateTo(
+                                targetValue = targetValue,
+                                initialVelocity = initialVelocity,
+                                animationSpec = expandSpring,
+                            )
                         }
-                        val targetValue = if (targetExpanded) 1f else 0f
-                        val initialVelocity = (velocity / dragSpanPx).coerceIn(-5f, 5f)
-                        scope.launch {
-                            if (reduceMotion) {
-                                expandProgress.snapTo(targetValue)
-                            } else {
-                                expandProgress.animateTo(
-                                    targetValue = targetValue,
-                                    initialVelocity = initialVelocity,
-                                    animationSpec = expandSpring,
+                    }
+                    scope.launch {
+                        if (reduceMotion) {
+                            dragRubberX.snapTo(0f)
+                        } else {
+                            dragRubberX.animateTo(0f, animationSpec = rubberSpring)
+                        }
+                    }
+                },
+            ),
+    ) {
+        AnimatedVisibility(
+            visible = editing,
+            enter = fadeIn(animationSpec = headerEnter) + expandIn(animationSpec = headerExpand),
+            exit = shrinkOut(animationSpec = headerShrink) + fadeOut(animationSpec = headerExit),
+            label = "quickEditHeader",
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "编辑快捷功能",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "点按入口替换位置",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        replacingIndex = null
+                        editing = false
+                    },
+                    contentPadding = PaddingValues(start = 10.dp, top = 4.dp, end = 0.dp, bottom = 4.dp),
+                ) {
+                    Text("完成", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // 第一排始终展示；阻尼微位移只读 graphicsLayer，不触发重组。
+        rows.firstOrNull()?.let { firstRow ->
+            QuickActionTileRow(
+                rowItems = firstRow,
+                rowOffset = 0,
+                columns = columns,
+                editing = editing,
+                onClickItem = { index, item ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (editing) replacingIndex = index else onSelect(item.destination)
+                },
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    editing = true
+                },
+                modifier = Modifier.graphicsLayer {
+                    val raw = dragRubberX.value
+                    translationX = if (raw == 0f) 0f else (tanh((raw / maxRubberPx).toDouble()) * maxRubberPx).toFloat()
+                },
+            )
+        }
+
+        // 第二排常驻组合树并由 Layout + graphicsLayer 驱动高度与透明度，消除 AnimatedVisibility 重建卡顿。
+        if (hasExtraRows) {
+            val extraRows = remember(rows) { rows.drop(1) }
+            val topGapPx = with(density) { 10.dp.roundToPx() }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = expandProgress.value < 0.995f },
+            ) {
+                Layout(
+                    content = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            extraRows.forEachIndexed { idx, rowItems ->
+                                QuickActionTileRow(
+                                    rowItems = rowItems,
+                                    rowOffset = (idx + 1) * columns,
+                                    columns = columns,
+                                    editing = editing,
+                                    onClickItem = { index, item ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (editing) replacingIndex = index else onSelect(item.destination)
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        editing = true
+                                    },
                                 )
                             }
                         }
-                        scope.launch {
-                            if (reduceMotion) {
-                                dragRubberX.snapTo(0f)
-                            } else {
-                                dragRubberX.animateTo(0f, animationSpec = rubberSpring)
+                    },
+                ) { measurables, constraints ->
+                    val p = expandProgress.value.coerceIn(0f, 1f)
+                    if (p <= 0.002f) {
+                        layout(constraints.maxWidth, 0) {}
+                    } else {
+                        val placeable = measurables.first().measure(constraints)
+                        val fullHeight = placeable.height + topGapPx
+                        val currentHeight = (fullHeight * p).roundToInt().coerceAtLeast(0)
+                        layout(placeable.width, currentHeight) {
+                            val yOffset = topGapPx - ((fullHeight * (1f - p)) * 0.45f).roundToInt()
+                            placeable.placeWithLayer(0, yOffset) {
+                                alpha = ((p - 0.1f) / 0.9f).coerceIn(0f, 1f)
+                                val scale = 0.95f + 0.05f * p
+                                scaleX = scale
+                                scaleY = scale
+                                transformOrigin = TransformOrigin(0.5f, 0f)
                             }
                         }
-                    },
-                ),
-        ) {
-            AnimatedVisibility(
-                visible = editing,
-                enter = fadeIn(animationSpec = headerEnter) + expandIn(animationSpec = headerExpand),
-                exit = shrinkOut(animationSpec = headerShrink) + fadeOut(animationSpec = headerExit),
-                label = "quickEditHeader",
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 4.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "编辑快捷功能",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "点按入口替换位置",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            replacingIndex = null
-                            editing = false
-                        },
-                        contentPadding = PaddingValues(start = 10.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
-                    ) {
-                        Text("完成", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // 第一排始终展示；阻尼微位移只读 graphicsLayer，不触发重组。
-            rows.firstOrNull()?.let { firstRow ->
-                QuickActionTileRow(
-                    rowItems = firstRow,
-                    rowOffset = 0,
-                    columns = columns,
-                    editing = editing,
-                    badges = badges,
-                    alertDots = alertDots,
-                    onClickItem = { index, item ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (editing) replacingIndex = index else onSelect(item.destination)
-                    },
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        editing = true
-                    },
-                    modifier = Modifier.graphicsLayer {
-                        val raw = dragRubberX.value
-                        translationX = if (raw == 0f) 0f else (tanh((raw / maxRubberPx).toDouble()) * maxRubberPx).toFloat()
-                    },
-                )
-            }
-
-            // 第二排常驻组合树并由 Layout + graphicsLayer 驱动高度与透明度，消除 AnimatedVisibility 重建卡顿。
-            if (hasExtraRows) {
-                val extraRows = remember(rows) { rows.drop(1) }
-                val topGapPx = with(density) { 8.dp.roundToPx() }
+            if (!editing) {
+                val activeColor = MaterialTheme.colorScheme.primary
+                val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                val toggleDesc = if (expanded) "左滑或轻点收起第二排快捷应用" else "右滑或轻点展开第二排快捷应用"
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer { clip = expandProgress.value < 0.995f },
+                        .padding(top = 6.dp)
+                        .semantics { contentDescription = toggleDesc }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onExpandedChange(!expanded)
+                        }
+                        .padding(vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Layout(
-                        content = {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                extraRows.forEachIndexed { idx, rowItems ->
-                                    QuickActionTileRow(
-                                        rowItems = rowItems,
-                                        rowOffset = (idx + 1) * columns,
-                                        columns = columns,
-                                        editing = editing,
-                                        badges = badges,
-                                        alertDots = alertDots,
-                                        onClickItem = { index, item ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (editing) replacingIndex = index else onSelect(item.destination)
-                                        },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            editing = true
-                                        },
-                                    )
-                                }
-                            }
-                        },
-                    ) { measurables, constraints ->
+                    Canvas(modifier = Modifier.size(width = 30.dp, height = 4.dp)) {
                         val p = expandProgress.value.coerceIn(0f, 1f)
-                        if (p <= 0.002f) {
-                            layout(constraints.maxWidth, 0) {}
-                        } else {
-                            val placeable = measurables.first().measure(constraints)
-                            val fullHeight = placeable.height + topGapPx
-                            val currentHeight = (fullHeight * p).roundToInt().coerceAtLeast(0)
-                            layout(placeable.width, currentHeight) {
-                                val yOffset = topGapPx - ((fullHeight * (1f - p)) * 0.45f).roundToInt()
-                                placeable.placeWithLayer(0, yOffset) {
-                                    alpha = ((p - 0.1f) / 0.9f).coerceIn(0f, 1f)
-                                    val scale = 0.95f + 0.05f * p
-                                    scaleX = scale
-                                    scaleY = scale
-                                    transformOrigin = TransformOrigin(0.5f, 0f)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!editing) {
-                    val activeColor = MaterialTheme.colorScheme.primary
-                    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                    val toggleDesc = if (expanded) "左滑或轻点收起第二排快捷应用" else "右滑或轻点展开第二排快捷应用"
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .semantics { contentDescription = toggleDesc }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                            ) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onExpandedChange(!expanded)
-                            }
-                            .padding(vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.size(width = 30.dp, height = 4.dp)) {
-                            val p = expandProgress.value.coerceIn(0f, 1f)
-                            val dotD = size.height
-                            val pillW = size.width - dotD - 5.dp.toPx()
-                            val gap = 5.dp.toPx()
-                            val radius = CornerRadius(dotD / 2f, dotD / 2f)
-                            val leftW = pillW + (dotD - pillW) * p
-                            val rightW = dotD + (pillW - dotD) * p
-                            val leftColor = androidx.compose.ui.graphics.lerp(activeColor, inactiveColor, p)
-                            val rightColor = androidx.compose.ui.graphics.lerp(inactiveColor, activeColor, p)
-                            drawRoundRect(
-                                color = leftColor,
-                                topLeft = Offset.Zero,
-                                size = Size(leftW, dotD),
-                                cornerRadius = radius,
-                            )
-                            drawRoundRect(
-                                color = rightColor,
-                                topLeft = Offset(leftW + gap, 0f),
-                                size = Size(rightW, dotD),
-                                cornerRadius = radius,
-                            )
-                        }
+                        val dotD = size.height
+                        val pillW = size.width - dotD - 5.dp.toPx()
+                        val gap = 5.dp.toPx()
+                        val radius = CornerRadius(dotD / 2f, dotD / 2f)
+                        // 两个圆点之间平滑变形：收起时左长右圆，右滑展开时平滑过渡为左圆右长。
+                        val leftW = pillW + (dotD - pillW) * p
+                        val rightW = dotD + (pillW - dotD) * p
+                        val leftColor = androidx.compose.ui.graphics.lerp(activeColor, inactiveColor, p)
+                        val rightColor = androidx.compose.ui.graphics.lerp(inactiveColor, activeColor, p)
+                        drawRoundRect(
+                            color = leftColor,
+                            topLeft = Offset.Zero,
+                            size = Size(leftW, dotD),
+                            cornerRadius = radius,
+                        )
+                        drawRoundRect(
+                            color = rightColor,
+                            topLeft = Offset(leftW + gap, 0f),
+                            size = Size(rightW, dotD),
+                            cornerRadius = radius,
+                        )
                     }
                 }
             }
@@ -525,15 +506,13 @@ private fun QuickActionTileRow(
     rowOffset: Int,
     columns: Int,
     editing: Boolean,
-    badges: Map<HomeQuickAction, String>,
-    alertDots: Set<HomeQuickAction>,
     onClickItem: (index: Int, item: HomeQuickAction) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         rowItems.forEachIndexed { colIndex, item ->
             val index = rowOffset + colIndex
@@ -541,8 +520,6 @@ private fun QuickActionTileRow(
                 item = item,
                 editing = editing,
                 orderIndex = index,
-                badgeText = if (editing) null else badges[item],
-                showAlertDot = !editing && item in alertDots,
                 onClick = { onClickItem(index, item) },
                 onLongClick = onLongClick,
                 modifier = Modifier.weight(1f),
@@ -558,17 +535,24 @@ private fun QuickShortcutTile(
     item: HomeQuickAction,
     editing: Boolean,
     orderIndex: Int,
-    badgeText: String?,
-    showAlertDot: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tileInteraction = remember { MutableInteractionSource() }
-    Column(
+    val shape = MaterialTheme.shapes.large
+    PrecisionSurface(
+        shape = shape,
+        containerColor = if (editing) {
+            MaterialTheme.colorScheme.primaryContainer
+                .copy(alpha = 0.55f)
+                .opaqueCardColor(MaterialTheme.colorScheme.surface)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        elevation = if (editing) AppElevation.ControlFocused else AppElevation.Card,
         modifier = modifier
-            .hyperSpringPress(tileInteraction)
-            .clip(RoundedCornerShape(AppRadii.Control))
+            .hyperSpringPress(tileInteraction, shape = shape)
             .combinedClickable(
                 interactionSource = tileInteraction,
                 indication = null,
@@ -576,37 +560,29 @@ private fun QuickShortcutTile(
                 onLongClickLabel = "编辑快捷功能",
                 onClick = onClick,
                 onLongClick = onLongClick,
-            )
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            ),
     ) {
-        IconMicroBadge(
-            badgeText = badgeText,
-            showDot = showAlertDot,
-            dotColor = MaterialTheme.colorScheme.error,
-            cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        Column(
+            modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(AppRadii.Nested))
                     .background(
-                        if (editing) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
-                        },
+                        if (editing) MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                        else MaterialTheme.colorScheme.primaryContainer,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 MorphIcon(
                     icon = item.icon,
+                    // 下方可见标题已向可点击父节点提供名称，装饰图标不再重复朗读。
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     size = 21.dp,
-                    active = true,
-                    duotoneFillAlpha = 0.16f,
                     interactionSource = tileInteraction,
                 )
                 QuickEditBadge(
@@ -615,15 +591,14 @@ private fun QuickShortcutTile(
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(
-            text = item.label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

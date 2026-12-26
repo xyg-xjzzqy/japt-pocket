@@ -45,13 +45,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -448,21 +445,14 @@ internal fun JaptBottomBar(
                 colors.primary.copy(alpha = 0.09f),
             ),
         )
-        val shadowColor = Color.Black.copy(
-            alpha = when {
-                glass -> 0.16f
-                dark -> 0.30f
-                else -> 0.09f
-            },
-        )
-        val hairlineRimColor = colors.outlineVariant
+        val shadowColor = Color.Black.copy(alpha = if (glass) 0.16f else 0.20f)
 
         Box(
             modifier = Modifier
                 .width(dockWidth)
                 .height(DockMaxHeight)
                 .shadow(
-                    elevation = if (glass) 12.dp else 6.dp,
+                    elevation = if (glass) 12.dp else 9.dp,
                     shape = shape,
                     clip = false,
                     ambientColor = shadowColor,
@@ -476,18 +466,7 @@ internal fun JaptBottomBar(
                             spec = LiquidGlassPresets.FloatingDock,
                         )
                     } else {
-                        Modifier
-                            .background(bodyBrush, shape)
-                            .drawWithContent {
-                                drawContent()
-                                val strokePx = 0.75.dp.toPx()
-                                val radius = size.height / 2f
-                                drawRoundRect(
-                                    color = hairlineRimColor,
-                                    cornerRadius = CornerRadius(radius, radius),
-                                    style = Stroke(width = strokePx),
-                                )
-                            }
+                        Modifier.background(bodyBrush, shape)
                     },
                 )
                 // 在同一个手势识别器里先记下真实 ACTION_DOWN，再识别水平拖动：

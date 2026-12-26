@@ -28,59 +28,59 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 原生精工·松石青设计令牌（基于 Material 3）：
- * 微暖灰画布（#F4F3F0）/ 深炭黑深色（#0D1112）+ 纯白 0.5dp 精工细边表面 + 沉稳松石青主强调（#0F766E / #2DD4BF）。
+ * KernelSU 管理器 Miuix 风格设计令牌（基于 Material 3）：
+ * 浅灰画布（#F7F7F7）/ 纯黑 OLED 深色（#000000）+ 轻阴影纯白大圆角卡片 + 柔和 Miuix 蓝（#3482FF）。
  */
 object MiuixColors {
-    val Blue = Color(0xFF0F766E)
-    val BlueDarkMode = Color(0xFF2DD4BF)
-    val HeroBlueBg = Color(0xFFE3F2F0)
-    val HeroBlueFg = Color(0xFF0B4F4A)
-    val HeroBlueBgDark = Color(0xFF103230)
-    val HeroBlueFgDark = Color(0xFF99F6E4)
+    val Blue = Color(0xFF3482FF)
+    val BlueDarkMode = Color(0xFF458EFF)
+    val HeroBlueBg = Color(0xFFE8F1FF)
+    val HeroBlueFg = Color(0xFF1449A8)
+    val HeroBlueBgDark = Color(0xFF16243A)
+    val HeroBlueFgDark = Color(0xFFD6E7FF)
 
-    val CanvasLight = Color(0xFFF4F3F0)
+    val CanvasLight = Color(0xFFF7F7F7)
     val CardLight = Color(0xFFFFFFFF)
-    val InputLight = Color(0xFFECEAE4)
-    val SurfaceHighLight = Color(0xFFE3E0D8)
-    val TextPrimaryLight = Color(0xFF17191C)
-    val TextMutedLight = Color(0xFF666A71)
-    val DividerLight = Color(0xFFE5E2DC)
+    val InputLight = Color(0xFFF2F3F5)
+    val SurfaceHighLight = Color(0xFFEAECEF)
+    val TextPrimaryLight = Color(0xFF1A1C1E)
+    val TextMutedLight = Color(0xFF767B84)
+    val DividerLight = Color(0xFFE8EAEE)
 
-    val Green = Color(0xFF15803D)
-    val GreenBgLight = Color(0xFFE8F6ED)
-    val GreenFgLight = Color(0xFF146C34)
+    val Green = Color(0xFF16A34A)
+    val GreenBgLight = Color(0xFFEAF9F0)
+    val GreenFgLight = Color(0xFF15803D)
     val GreenDark = Color(0xFF34D399)
-    val GreenBgDark = Color(0xFF112C20)
+    val GreenBgDark = Color(0xFF122D21)
     val GreenFgDark = Color(0xFF86EFAC)
 
-    val ErrorLight = Color(0xFFC83232)
-    val ErrorBgLight = Color(0xFFFCEAEA)
-    val ErrorFgLight = Color(0xFF8E1F1F)
+    val ErrorLight = Color(0xFFEF4444)
+    val ErrorBgLight = Color(0xFFFDECEC)
+    val ErrorFgLight = Color(0xFFB91C1C)
     val ErrorDark = Color(0xFFF87171)
-    val ErrorBgDark = Color(0xFF38181A)
+    val ErrorBgDark = Color(0xFF3A181A)
     val ErrorFgDark = Color(0xFFFECACA)
 
-    val CanvasDark = Color(0xFF0D1112)
-    val CardDark = Color(0xFF161B1D)
-    val InputDark = Color(0xFF1F2629)
-    val SurfaceHighDark = Color(0xFF283135)
-    val TextPrimaryDark = Color(0xFFF1F3F2)
-    val TextMutedDark = Color(0xFF91999D)
-    val DividerDark = Color(0xFF262E31)
+    val CanvasDark = Color(0xFF000000)
+    val CardDark = Color(0xFF1C1C1E)
+    val InputDark = Color(0xFF262629)
+    val SurfaceHighDark = Color(0xFF2E2E32)
+    val TextPrimaryDark = Color(0xFFF2F2F5)
+    val TextMutedDark = Color(0xFF8E8E93)
+    val DividerDark = Color(0xFF2C2C2F)
 
-    // 液态玻璃主题画布与玻璃容器基色（协调的浅青雾 / 深松石夜底色，兼容所有对比度判定）
-    val GlassCanvasLight = Color(0xFFEEF4F3)
+    // 液态玻璃主题画布与玻璃容器基色（保留真实明暗亮度，兼容所有对比度与亮度判定）
+    val GlassCanvasLight = Color(0xFFEEF3FA)
     val GlassCardLight = Color(0xFFFFFFFF)
-    val GlassInputLight = Color(0xFFE4EEEC)
-    val GlassSurfaceHighLight = Color(0xFFD8E6E4)
-    val GlassDividerLight = Color(0xFFCEDEDB)
+    val GlassInputLight = Color(0xFFE5EDF8)
+    val GlassSurfaceHighLight = Color(0xFFDCE7F6)
+    val GlassDividerLight = Color(0xFFD3DFEE)
 
-    val GlassCanvasDark = Color(0xFF081011)
-    val GlassCardDark = Color(0xFF142124)
-    val GlassInputDark = Color(0xFF1B2B2F)
-    val GlassSurfaceHighDark = Color(0xFF23373C)
-    val GlassDividerDark = Color(0xFF233539)
+    val GlassCanvasDark = Color(0xFF070B14)
+    val GlassCardDark = Color(0xFF161F32)
+    val GlassInputDark = Color(0xFF1D2840)
+    val GlassSurfaceHighDark = Color(0xFF263450)
+    val GlassDividerDark = Color(0xFF25324B)
 }
 
 /**
@@ -276,7 +276,7 @@ private val MiuixLightColorScheme = lightColorScheme(
     surfaceContainer = MiuixColors.InputLight,
     surfaceContainerHigh = MiuixColors.SurfaceHighLight,
     surfaceContainerHighest = MiuixColors.InputLight,
-    outline = Color(0xFFD5D2CB),
+    outline = Color(0xFFD6DAE2),
     outlineVariant = MiuixColors.DividerLight,
     error = MiuixColors.ErrorLight,
     onError = Color.White,
@@ -286,11 +286,11 @@ private val MiuixLightColorScheme = lightColorScheme(
 
 private val MiuixDarkColorScheme = darkColorScheme(
     primary = MiuixColors.BlueDarkMode,
-    onPrimary = Color(0xFF062523),
+    onPrimary = Color.White,
     primaryContainer = MiuixColors.HeroBlueBgDark,
     onPrimaryContainer = MiuixColors.HeroBlueFgDark,
     secondary = MiuixColors.BlueDarkMode,
-    onSecondary = Color(0xFF062523),
+    onSecondary = Color.White,
     secondaryContainer = MiuixColors.HeroBlueBgDark,
     onSecondaryContainer = MiuixColors.HeroBlueFgDark,
     tertiary = MiuixColors.GreenDark,

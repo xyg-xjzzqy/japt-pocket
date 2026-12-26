@@ -421,7 +421,6 @@ object AppIcons {
     val Grade = glyph(
         "Grade",
         circle(12f, 8f, 6f, fillable = true),
-        dot(12f, 8f),
         p("M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"),
     )
     val MeetingRoom = glyph(
@@ -435,15 +434,12 @@ object AppIcons {
     val AccountBalanceWallet = glyph(
         "AccountBalanceWallet",
         p("M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"),
-        p("M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4", fillable = true),
-        dot(17.5f, 14f),
+        p("M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"),
     )
     val CreditCard = glyph(
         "CreditCard",
         rect(2f, 5f, 20f, 14f, rx = 2f, fillable = true),
         line(2f, 10f, 22f, 10f),
-        line(6f, 14.5f, 10.5f, 14.5f),
-        dot(17.5f, 14.5f),
     )
     val AddCard = glyph(
         "AddCard",
@@ -674,10 +670,10 @@ object AppIcons {
         p("M16 4l-4 4-4-4"),
         p("M8 20l4-4 4 4"),
     )
-    /** 取快递入口（Lucide package 风格，外轮廓支持双色微填充）。 */
+    /** 取快递入口（Lucide package 风格，保持同一描边网格）。 */
     val Parcel = glyph(
         "Parcel",
-        p("M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z", fillable = true),
+        p("M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"),
         p("m3.3 7 8.7 5 8.7-5"),
         p("M12 22V12"),
         p("m7.5 4.27 9 5.15"),
@@ -734,7 +730,7 @@ object AppIcons {
             MenuBook, Campaign, EventNote, Explore, TaskAlt, RateReview,
             Description, WorkOutline, CardGiftcard, Build, Forum, Storefront,
             VolunteerHeart, HallService, FindLost, MarkEmailUnread,
-            Restaurant, Plug, Bolt, ShoppingBag, ReceiptLong,
+            Restaurant, Bolt, ShoppingBag, ReceiptLong,
             TrendingUp, Calculate, BookmarkBorder, Bookmark, AutoAwesome,
             Wind, Cloud, WaterDrop, Thunderstorm, AcUnit, Parcel,
             TrainFront, BusFront, SwapVert,

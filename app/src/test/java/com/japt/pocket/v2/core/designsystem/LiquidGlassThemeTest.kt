@@ -21,7 +21,7 @@ class LiquidGlassThemeTest {
             listOf(VisualStyle.MIUIX, VisualStyle.LIQUID_GLASS),
             VisualStyle.entries,
         )
-        assertEquals("原生精工", VisualStyle.MIUIX.labelZh)
+        assertEquals("简约 Miuix", VisualStyle.MIUIX.labelZh)
         assertEquals("液态玻璃", VisualStyle.LIQUID_GLASS.labelZh)
         assertEquals(VisualStyle.LIQUID_GLASS, visualStyleOrDefault("LIQUID_GLASS"))
         assertEquals(VisualStyle.MIUIX, visualStyleOrDefault("MIUIX"))
