@@ -38,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
@@ -78,11 +80,24 @@ fun HyperSecondaryButton(
     } else {
         Modifier
     }
-    // 禁止 Material 3 把 40dp 按钮外扩成 48dp 触控框，彻底消除外圈“双层套框/断边”瑕疵。
+    // 先在外部 modifier 之后居中分配与 Material 3 Button 完全一致的 48dp 最小触控框，
+    // 再在内层 Surface 禁用二次外扩：既彻底消除 48dp 外圈双层套框，又保证与相邻 Button 严丝合缝同高对齐。
+    val minTouchPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(
             onClick = onClick,
             modifier = modifier
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val width = maxOf(placeable.width, minTouchPx).coerceAtMost(constraints.maxWidth)
+                    val height = maxOf(placeable.height, minTouchPx).coerceAtMost(constraints.maxHeight)
+                    layout(width, height) {
+                        placeable.placeRelative(
+                            x = (width - placeable.width) / 2,
+                            y = (height - placeable.height) / 2,
+                        )
+                    }
+                }
                 .let { if (enabled) it.hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = shape) else it }
                 .then(surfaceMod),
             enabled = enabled,

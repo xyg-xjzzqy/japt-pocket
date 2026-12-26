@@ -407,7 +407,10 @@ private fun BorrowForm(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             HyperSecondaryButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("返回重选") }
             Button(
                 onClick = { onSubmit(values.toMap()) },
@@ -570,6 +573,7 @@ private fun BorrowMessage(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 HyperSecondaryButton(
                     onClick = secondary.second,
@@ -627,6 +631,7 @@ private fun BorrowResult(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             HyperSecondaryButton(
                 onClick = onBackToMenu,
