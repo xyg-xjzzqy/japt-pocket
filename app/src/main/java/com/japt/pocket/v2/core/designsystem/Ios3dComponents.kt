@@ -107,11 +107,9 @@ fun Ios3dIconTile(
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.luminance() < 0.5f
 
-    // 严格限制全页强调色在 Apple 蓝 / 语义绿 / 语义红 / 中性灰之内，杜绝彩虹花哨配色。
+    // 严格遵守 Apple 极简配色：所有功能入口统一 Apple 蓝 #0071E3，仅灰态用于未登录/禁用状态。
     val resolvedTint = when {
         iconTint != Color.Unspecified && iconTint != Color.White -> iconTint
-        startColor == Ios3dGradients.Green.first -> scheme.tertiary
-        startColor == Ios3dGradients.Red.first -> scheme.error
         startColor == Ios3dGradients.Slate.first -> scheme.onSurfaceVariant
         else -> scheme.primary
     }

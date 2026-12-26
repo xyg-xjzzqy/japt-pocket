@@ -154,7 +154,7 @@ class MonitorServerTests(unittest.TestCase):
             self.assertIn('id="activityChart"', text)
             self.assertNotIn("<script src=", text.lower())
             self.assertNotIn('rel="stylesheet"', text.lower())
-            self.assertLess(len(text.encode("utf-8")), 160_000)
+            self.assertLess(len(text.encode("utf-8")), 200_000)
             # Management workspaces are present alongside the existing dashboard.
             for marker in (
                 'id="onlineList"',

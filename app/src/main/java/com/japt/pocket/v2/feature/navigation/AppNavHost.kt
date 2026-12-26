@@ -68,7 +68,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.LocalPageGlassBackdrop
+import com.japt.pocket.v2.core.legal.DisclaimerStore
+import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
@@ -83,6 +86,8 @@ import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.feature.academic.AcademicScreen
+import com.japt.pocket.v2.feature.announcement.HomeAnnouncementBannerSlot
+import com.japt.pocket.v2.feature.announcement.StartupAnnouncementHost
 import com.japt.pocket.v2.feature.auth.CasLoginScreen
 import com.japt.pocket.v2.feature.auth.ZfLoginScreen
 import com.japt.pocket.v2.feature.campuscode.CampusCodeScreen
@@ -419,6 +424,9 @@ fun AppNavHost(
                     onOpenTools = { switchTab(TopLevelTab.TOOLS, alreadySelected = false) },
                     onOpenLogin = ::openLogin,
                     onOpenDestination = { dest -> navController.navigate(dest) },
+                    announcementBanner = {
+                        HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
+                    },
                 )
             }
             composable<AppDestination.Schedule> {
@@ -777,13 +785,30 @@ fun AppNavHost(
             },
         )
 
+    var disclaimerAccepted by remember { mutableStateOf(DisclaimerStore.isAccepted(context)) }
+    if (!disclaimerAccepted) {
+        FirstLaunchDisclaimerDialog(
+            onAccept = {
+                DisclaimerStore.markAccepted(context)
+                disclaimerAccepted = true
+            },
+            onDeclineExit = {
+                (context as? Activity)?.finishAffinity()
+            },
+        )
+    }
+
     var mountStartupUpdate by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        // 更新检查只在后台空闲时按需构造 ViewModel/OkHttp，不参与首帧构图。
+    LaunchedEffect(disclaimerAccepted) {
+        if (!disclaimerAccepted) return@LaunchedEffect
+        // 更新检查与服务器公告只在免责声明确认且后台空闲时按需构造 ViewModel/OkHttp，不参与首帧构图。
         delay(STARTUP_UPDATE_MOUNT_DELAY_MS)
         mountStartupUpdate = true
     }
-    if (mountStartupUpdate) StartupUpdateHost()
+    if (disclaimerAccepted && mountStartupUpdate) {
+        StartupAnnouncementHost()
+        StartupUpdateHost()
+    }
 }
 
 private const val STARTUP_UPDATE_MOUNT_DELAY_MS = 1_500L

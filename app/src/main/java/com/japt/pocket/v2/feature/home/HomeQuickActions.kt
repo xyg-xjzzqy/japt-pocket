@@ -132,7 +132,7 @@ private fun HomeQuickAction.ios3dIconStyle(): Pair<String, Pair<androidx.compose
     HomeQuickAction.QIEKJ_LIFE -> "water.waves" to Ios3dGradients.Teal
     HomeQuickAction.CAMPUS_CODE -> "qrcode" to Ios3dGradients.Cyan
     HomeQuickAction.CAMPUS_CARD -> "creditcard.fill" to Ios3dGradients.Blue
-    HomeQuickAction.LOGISTICS_REPAIR -> "wrench.and.screwdriver.fill" to Ios3dGradients.Slate
+    HomeQuickAction.LOGISTICS_REPAIR -> "wrench.and.screwdriver.fill" to Ios3dGradients.Blue
     HomeQuickAction.LOGISTICS_LOST -> "bag.fill" to Ios3dGradients.Pink
     HomeQuickAction.LIBRARY -> "books.vertical.fill" to Ios3dGradients.Purple
     HomeQuickAction.CAMPUS_GUIDE -> "safari.fill" to Ios3dGradients.Blue

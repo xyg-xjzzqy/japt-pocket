@@ -915,6 +915,7 @@ private fun SoftwareUpdateCard(
                 onClick = onCheckGithub,
                 enabled = !state.checking && state.downloadState !is ApkDownloadState.Downloading,
                 shape = CorporateButtonShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.checking) {
@@ -935,6 +936,7 @@ private fun SoftwareUpdateCard(
             FilledTonalButton(
                 onClick = onOpenCloudDrive,
                 shape = CorporateButtonShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 MorphIcon(AppIcons.Cloud, contentDescription = null, size = 17.dp)

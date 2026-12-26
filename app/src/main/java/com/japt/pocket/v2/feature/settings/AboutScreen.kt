@@ -36,8 +36,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,10 +51,13 @@ import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.Ios3dGradients
+import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
+import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
 import kotlinx.coroutines.launch
 
 private data class OpenSourceItem(
@@ -97,6 +103,14 @@ fun AboutScreen(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showDisclaimer by remember { mutableStateOf(false) }
+
+    if (showDisclaimer) {
+        FirstLaunchDisclaimerDialog(
+            readOnly = true,
+            onDismissReadOnly = { showDisclaimer = false },
+        )
+    }
 
     fun openUrl(url: String) {
         val ok = runCatching {
@@ -153,16 +167,14 @@ fun AboutScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(AppRadii.Nested),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            MorphIcon(AppIcons.School, contentDescription = null, size = 24.dp, active = true, drawOnEnter = true)
-                        }
-                    }
+                    Ios3dIconTile(
+                        systemName = "graduationcap.fill",
+                        startColor = Ios3dGradients.Blue.first,
+                        endColor = Ios3dGradients.Blue.second,
+                        size = 48.dp,
+                        iconSize = 24.dp,
+                        cornerRadius = 12.dp,
+                    )
                     Column {
                         Text(
                             text = "吉通",
@@ -196,22 +208,14 @@ fun AboutScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(AppRadii.Nested),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(46.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                MorphIcon(
-                                    icon = AppIcons.VolunteerHeart,
-                                    contentDescription = null,
-                                    size = 24.dp,
-                                    active = true,
-                                    drawOnEnter = true,
-                                )
-                            }
-                        }
+                        Ios3dIconTile(
+                            systemName = "heart.fill",
+                            startColor = Ios3dGradients.Blue.first,
+                            endColor = Ios3dGradients.Blue.second,
+                            size = 46.dp,
+                            iconSize = 22.dp,
+                            cornerRadius = 12.dp,
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "赞助支持",
@@ -228,6 +232,54 @@ fun AboutScreen(
                         MorphIcon(
                             icon = AppIcons.ChevronRight,
                             contentDescription = "查看赞助支持",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            size = 20.dp,
+                        )
+                    }
+                }
+            }
+
+            // ②-b 法律与免责声明
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                AboutSectionLabel("法律与声明")
+
+                PrecisionSurface(
+                    onClick = { showDisclaimer = true },
+                    shape = MaterialTheme.shapes.large,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(AppSpacing.CardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Ios3dIconTile(
+                            systemName = "lock.shield.fill",
+                            startColor = Ios3dGradients.Blue.first,
+                            endColor = Ios3dGradients.Blue.second,
+                            size = 46.dp,
+                            iconSize = 22.dp,
+                            cornerRadius = 12.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "免责声明",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "第三方开源定位、本机加密存储与使用说明",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        MorphIcon(
+                            icon = AppIcons.ChevronRight,
+                            contentDescription = "查看免责声明",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             size = 20.dp,
                         )

@@ -265,6 +265,18 @@ class ChatClient @Inject constructor() {
             )
         }
 
+    suspend fun fetchActiveAnnouncements(): List<ServerAnnouncementDto> =
+        withContext(Dispatchers.IO) {
+            val url = endpoint("api", "v1", "announcements", "active")
+            val resp = execute<ServerAnnouncementsResponse>(
+                Request.Builder()
+                    .url(url)
+                    .get()
+                    .build(),
+            )
+            resp.announcements
+        }
+
     internal suspend fun logout(token: String): ChatOkResponse {
         val request = Request.Builder()
             .url(endpoint("api", "v1", "chat", "logout"))

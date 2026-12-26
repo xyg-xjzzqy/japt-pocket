@@ -401,6 +401,7 @@
         </div>
         <nav class="top-nav" role="tablist" aria-label="监控台分区">
           <button type="button" class="nav-tab" role="tab" id="tabBtn-overview" data-tab="overview" aria-selected="true" aria-controls="view-overview">概览</button>
+          <button type="button" class="nav-tab" role="tab" id="tabBtn-announcements" data-tab="announcements" aria-selected="false" aria-controls="view-announcements">应用公告</button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-exams" data-tab="exams" aria-selected="false" aria-controls="view-exams">期末考表</button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-access" data-tab="access" aria-selected="false" aria-controls="view-access">申请与黑名单<span class="nav-badge num" id="navPendingBadge" hidden>0</span></button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-moderation" data-tab="moderation" aria-selected="false" aria-controls="view-moderation">消息与成员</button>
@@ -518,6 +519,77 @@
             </div>
           </div>
           <div class="message-list" id="messageList"></div>
+        </section>
+      </div>
+
+      <!-- Tab 1.5: 应用公告 -->
+      <div class="tab-view" id="view-announcements" data-view="announcements" role="tabpanel" aria-labelledby="tabBtn-announcements" hidden>
+        <section class="section-hero" aria-label="应用公告标题">
+          <div>
+            <h1>应用公告</h1>
+            <p class="section-sub">实时向吉通 App 下发公告；新发布或编辑后的上线公告将自动在客户端弹出一次，勾选「置顶」会同步展示在首页顶部横幅。</p>
+          </div>
+        </section>
+        <section class="panel manage-panel" aria-labelledby="annFormTitle">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title" id="annFormTitle">发布 / 编辑公告</h2>
+              <p class="panel-sub" id="annEditHint">填写标题与正文后点击发布，所有客户端下次打开即可收到。</p>
+            </div>
+          </div>
+          <form id="annForm" novalidate style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
+            <input type="hidden" id="annIdInput" value="">
+            <div class="manage-controls" style="margin:0;">
+              <input id="annTitleInput" class="manage-input grow" type="text" maxlength="80" placeholder="公告标题（如：新版本与服务维护通知）" autocomplete="off">
+              <select id="annLevelInput" class="manage-input narrow" aria-label="公告级别">
+                <option value="info">普通公告</option>
+                <option value="important">重要公告</option>
+              </select>
+            </div>
+            <textarea id="annContentInput" class="manage-input" rows="4" maxlength="2000" placeholder="公告正文内容（支持换行分段，最多 2000 字）" style="width:100%;resize:vertical;padding:12px 14px;line-height:1.55;font-family:inherit;"></textarea>
+            <div class="manage-controls" style="margin:0;">
+              <input id="annActionLabelInput" class="manage-input narrow" type="text" maxlength="24" placeholder="可选按钮文案（如：查看详情）" autocomplete="off">
+              <input id="annActionUrlInput" class="manage-input grow" type="url" maxlength="512" placeholder="可选跳转链接（https://...，留空则不显示按钮）" autocomplete="off">
+            </div>
+            <div class="manage-controls" style="margin:0;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+              <div style="display:flex;gap:18px;align-items:center;font-size:14px;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="checkbox" id="annPinnedInput" checked> 置顶到首页横幅
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="checkbox" id="annActiveInput" checked> 立即上线下发
+                </label>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="action-btn" id="annCancelEditBtn" hidden>取消编辑</button>
+                <button type="submit" class="action-btn primary" id="annSubmitBtn">发布公告</button>
+              </div>
+            </div>
+          </form>
+          <p class="notice" id="annNotice" role="status" aria-live="polite" hidden></p>
+        </section>
+
+        <section class="panel manage-panel" aria-labelledby="annListTitle" style="margin-top:20px;">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title" id="annListTitle">公告列表 <span class="count-badge num" id="annCount">0</span></h2>
+              <p class="panel-sub">上线状态按「置顶优先 + 最近更新」排序下发。</p>
+            </div>
+            <button type="button" class="action-btn" id="annRefreshBtn">刷新</button>
+          </div>
+          <div class="table-wrap scroll-y" style="margin-top:12px;">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>状态</th>
+                  <th>标题与正文</th>
+                  <th>更新时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="annTableBody"></tbody>
+            </table>
+          </div>
         </section>
       </div>
 
@@ -801,7 +873,7 @@
       const REQUEST_TIMEOUT_MS = 8000;
       const THEME_KEY = "japt-monitor-theme";
       const TAB_KEY = "japt-monitor-tab";
-      const VALID_TABS = ["overview", "exams", "access", "moderation"];
+      const VALID_TABS = ["overview", "announcements", "exams", "access", "moderation"];
       const numberFormatter = new Intl.NumberFormat("zh-CN");
       const $ = (id) => document.getElementById(id);
       const tabButtons = Array.from(document.querySelectorAll(".nav-tab[data-tab]"));
@@ -855,6 +927,13 @@
         examSearchBtn: $("examSearchBtn"), examResetSearchBtn: $("examResetSearchBtn"),
         examRefreshBtn: $("examRefreshBtn"), examTableBody: $("examTableBody"),
         examSummary: $("examSummary"),
+        annForm: $("annForm"), annIdInput: $("annIdInput"), annTitleInput: $("annTitleInput"),
+        annLevelInput: $("annLevelInput"), annContentInput: $("annContentInput"),
+        annActionLabelInput: $("annActionLabelInput"), annActionUrlInput: $("annActionUrlInput"),
+        annPinnedInput: $("annPinnedInput"), annActiveInput: $("annActiveInput"),
+        annSubmitBtn: $("annSubmitBtn"), annCancelEditBtn: $("annCancelEditBtn"),
+        annNotice: $("annNotice"), annCount: $("annCount"), annTableBody: $("annTableBody"),
+        annRefreshBtn: $("annRefreshBtn"), annEditHint: $("annEditHint"),
         rejectDialog: $("rejectDialog"), rejectForm: $("rejectForm"), rejectReason: $("rejectReason"),
         rejectDialogDesc: $("rejectDialogDesc"), rejectError: $("rejectError"),
         rejectCancelBtn: $("rejectCancelBtn"), rejectConfirmBtn: $("rejectConfirmBtn"),
@@ -878,6 +957,9 @@
         },
         exams: {
           batch: null, items: [], totalMatched: 0, query: "", loading: false, busy: false
+        },
+        announcements: {
+          items: [], loading: false, busy: false
         }
       };
 
@@ -2323,6 +2405,7 @@
             loadBlacklist();
             loadBlacklistHistory();
             loadExams();
+            loadAnnouncements();
           }
         } catch (error) {
           if (error.status === 401 || error.status === 403) {
@@ -2834,6 +2917,194 @@
       els.examRefreshBtn.addEventListener("click", () => {
         setNotice(els.examNotice, "");
         loadExams();
+      });
+
+      function resetAnnouncementForm() {
+        els.annIdInput.value = "";
+        els.annTitleInput.value = "";
+        els.annLevelInput.value = "info";
+        els.annContentInput.value = "";
+        els.annActionLabelInput.value = "";
+        els.annActionUrlInput.value = "";
+        els.annPinnedInput.checked = true;
+        els.annActiveInput.checked = true;
+        els.annSubmitBtn.textContent = "发布公告";
+        els.annCancelEditBtn.hidden = true;
+        els.annEditHint.textContent = "填写标题与正文后点击发布，所有客户端下次打开即可收到。";
+      }
+
+      function fillAnnouncementForm(item) {
+        els.annIdInput.value = String(item.id);
+        els.annTitleInput.value = item.title || "";
+        els.annLevelInput.value = item.level === "important" ? "important" : "info";
+        els.annContentInput.value = item.content || "";
+        els.annActionLabelInput.value = item.actionLabel || "";
+        els.annActionUrlInput.value = item.actionUrl || "";
+        els.annPinnedInput.checked = Boolean(item.pinned);
+        els.annActiveInput.checked = Boolean(item.active);
+        els.annSubmitBtn.textContent = "保存修改";
+        els.annCancelEditBtn.hidden = false;
+        els.annEditHint.textContent = "正在编辑公告 #" + item.id + "，保存后会触发客户端重新弹出更新内容。";
+        els.annTitleInput.focus();
+      }
+
+      function renderAnnouncements() {
+        const list = state.announcements.items;
+        els.annCount.textContent = formatNumber(list.length);
+        const body = els.annTableBody;
+        body.textContent = "";
+        if (!list.length) {
+          const tr = make("tr");
+          const td = make("td");
+          td.colSpan = 4;
+          td.className = "empty-cell";
+          td.textContent = "暂无应用公告，可在上方表单发布第一条公告。";
+          tr.appendChild(td);
+          body.appendChild(tr);
+          return;
+        }
+        for (const item of list) {
+          const tr = make("tr");
+          const statusTd = make("td");
+          const tags = [];
+          tags.push(item.active ? "上线" : "已下线");
+          if (item.pinned) tags.push("置顶");
+          if (item.level === "important") tags.push("重要");
+          statusTd.textContent = tags.join(" · ");
+
+          const contentTd = make("td");
+          const titleEl = make("div");
+          titleEl.style.fontWeight = "600";
+          titleEl.textContent = item.title;
+          const bodyEl = make("div");
+          bodyEl.style.fontSize = "12px";
+          bodyEl.style.color = "var(--muted)";
+          bodyEl.style.marginTop = "4px";
+          bodyEl.style.whiteSpace = "pre-wrap";
+          bodyEl.textContent = item.content.length > 140 ? item.content.slice(0, 140) + "…" : item.content;
+          contentTd.append(titleEl, bodyEl);
+
+          const timeTd = make("td");
+          timeTd.className = "num";
+          timeTd.textContent = formatDateTime(item.updatedAt);
+
+          const actTd = make("td");
+          const btnWrap = make("div");
+          btnWrap.style.display = "flex";
+          btnWrap.style.gap = "6px";
+          btnWrap.style.flexWrap = "wrap";
+
+          const editBtn = make("button", "action-btn", "编辑");
+          editBtn.type = "button";
+          editBtn.addEventListener("click", () => fillAnnouncementForm(item));
+
+          const toggleBtn = make("button", "action-btn", item.active ? "下线" : "上线");
+          toggleBtn.type = "button";
+          toggleBtn.addEventListener("click", () => saveAnnouncementPayload({
+            id: item.id,
+            title: item.title,
+            content: item.content,
+            level: item.level,
+            pinned: item.pinned,
+            active: !item.active,
+            actionLabel: item.actionLabel,
+            actionUrl: item.actionUrl,
+          }));
+
+          const delBtn = make("button", "action-btn danger", "删除");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", async () => {
+            if (!window.confirm("确定删除公告「" + item.title + "」？")) return;
+            try {
+              await api("/monitor/api/announcements/delete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: item.id }),
+              });
+              setNotice(els.annNotice, "已删除公告「" + item.title + "」", "ok");
+              if (els.annIdInput.value === String(item.id)) resetAnnouncementForm();
+              await loadAnnouncements();
+            } catch (error) {
+              if (handleManagementAuthError(error)) return;
+              setNotice(els.annNotice, "删除失败：" + error.message, "error");
+            }
+          });
+
+          btnWrap.append(editBtn, toggleBtn, delBtn);
+          actTd.appendChild(btnWrap);
+          tr.append(statusTd, contentTd, timeTd, actTd);
+          body.appendChild(tr);
+        }
+      }
+
+      async function loadAnnouncements() {
+        const ann = state.announcements;
+        if (!state.authenticated || ann.loading) return;
+        ann.loading = true;
+        try {
+          const data = await api("/monitor/api/announcements");
+          ann.items = Array.isArray(data.announcements) ? data.announcements : [];
+          renderAnnouncements();
+        } catch (error) {
+          if (handleManagementAuthError(error)) return;
+          setNotice(els.annNotice, "加载公告失败：" + error.message, "error");
+        } finally {
+          ann.loading = false;
+        }
+      }
+
+      async function saveAnnouncementPayload(payload) {
+        const ann = state.announcements;
+        if (ann.busy) return;
+        ann.busy = true;
+        els.annSubmitBtn.disabled = true;
+        try {
+          const data = await api("/monitor/api/announcements/save", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          setNotice(els.annNotice, "已保存公告「" + data.announcement.title + "」", "ok");
+          resetAnnouncementForm();
+          await loadAnnouncements();
+        } catch (error) {
+          if (handleManagementAuthError(error)) return;
+          setNotice(els.annNotice, "保存失败：" + error.message, "error");
+        } finally {
+          ann.busy = false;
+          els.annSubmitBtn.disabled = false;
+        }
+      }
+
+      els.annForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const title = els.annTitleInput.value.trim();
+        const content = els.annContentInput.value.trim();
+        if (!title || !content) {
+          setNotice(els.annNotice, "请填写公告标题与正文内容", "error");
+          return;
+        }
+        const rawId = els.annIdInput.value.trim();
+        await saveAnnouncementPayload({
+          id: rawId ? Number(rawId) : null,
+          title,
+          content,
+          level: els.annLevelInput.value,
+          pinned: els.annPinnedInput.checked,
+          active: els.annActiveInput.checked,
+          actionLabel: els.annActionLabelInput.value.trim(),
+          actionUrl: els.annActionUrlInput.value.trim(),
+        });
+      });
+
+      els.annCancelEditBtn.addEventListener("click", () => {
+        resetAnnouncementForm();
+        setNotice(els.annNotice, "");
+      });
+
+      els.annRefreshBtn.addEventListener("click", () => {
+        setNotice(els.annNotice, "");
+        loadAnnouncements();
       });
 
       document.addEventListener("visibilitychange", () => {

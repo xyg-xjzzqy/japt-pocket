@@ -211,7 +211,7 @@ fun ToolsScreen(
                     }
                     add(ToolEntry("趣智热水", "drop.fill", Ios3dGradients.Cyan, AppDestination.QzxyWater))
                     add(ToolEntry("胖乖生活", "water.waves", Ios3dGradients.Teal, AppDestination.QiekjLife))
-                    add(ToolEntry("后勤报修", "wrench.and.screwdriver.fill", Ios3dGradients.Slate, AppDestination.Logistics(0)))
+                    add(ToolEntry("后勤报修", "wrench.and.screwdriver.fill", Ios3dGradients.Blue, AppDestination.Logistics(0)))
                     add(ToolEntry("失物二手", "bag.fill", Ios3dGradients.Pink, AppDestination.Logistics(2)))
                     add(ToolEntry("图书馆", "books.vertical.fill", Ios3dGradients.Purple, AppDestination.Library))
                     add(ToolEntry("校园指南", "safari.fill", Ios3dGradients.Blue, AppDestination.CampusGuide))

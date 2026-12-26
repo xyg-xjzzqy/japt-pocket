@@ -566,6 +566,23 @@ class ChatStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_announcements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    level TEXT NOT NULL DEFAULT 'info',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    action_label TEXT NOT NULL DEFAULT '',
+                    action_url TEXT NOT NULL DEFAULT '',
+                    created_by TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
             # Existing production databases predate avatars, mutes, recalls and
             # sync revisions. Add each column independently without rebuilding
             # tables, so old rows and references remain intact.
@@ -2348,6 +2365,223 @@ class ChatStore:
             "exams": filtered,
         }
 
+    # ── App 公告系统（服务端管理与客户端下发） ───────────────────────────────
+
+    @staticmethod
+    def _announcement_row(row: sqlite3.Row) -> dict:
+        return {
+            "id": int(row["id"]),
+            "title": str(row["title"]),
+            "content": str(row["content"]),
+            "level": str(row["level"]),
+            "pinned": bool(row["pinned"]),
+            "active": bool(row["active"]),
+            "actionLabel": str(row["action_label"] or ""),
+            "actionUrl": str(row["action_url"] or ""),
+            "createdBy": str(row["created_by"] or ""),
+            "createdAt": int(row["created_at"]),
+            "updatedAt": int(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _validate_announcement_fields(
+        title: object,
+        content: object,
+        level: object = "info",
+        pinned: object = False,
+        active: object = True,
+        action_label: object = "",
+        action_url: object = "",
+    ) -> dict:
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
+            raise ValidationError("公告标题需为 1 至 80 个字符")
+        if not isinstance(content, str) or not 1 <= len(content.strip()) <= 2000:
+            raise ValidationError("公告正文需为 1 至 2000 个字符")
+        clean_title = title.strip()
+        clean_content = content.strip()
+        clean_level = str(level or "info").strip().lower()
+        if clean_level not in ("info", "important"):
+            clean_level = "info"
+        clean_label = str(action_label or "").strip()[:24]
+        clean_url = str(action_url or "").strip()[:512]
+        if clean_url:
+            scheme = urlsplit(clean_url).scheme.lower()
+            if scheme not in ("http", "https"):
+                raise ValidationError("跳转链接仅支持 http:// 或 https://")
+            if not clean_label:
+                clean_label = "查看详情"
+        else:
+            clean_label = ""
+        return {
+            "title": clean_title,
+            "content": clean_content,
+            "level": clean_level,
+            "pinned": 1 if bool(pinned) else 0,
+            "active": 1 if bool(active) else 0,
+            "action_label": clean_label,
+            "action_url": clean_url,
+        }
+
+    def list_active_announcements(self, limit: int = 20) -> list[dict]:
+        safe_limit = max(1, min(int(limit), 50))
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM app_announcements
+                WHERE active = 1
+                ORDER BY pinned DESC, updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [self._announcement_row(r) for r in rows]
+
+    def monitor_list_announcements(self, limit: int = 100) -> list[dict]:
+        safe_limit = max(1, min(int(limit), 200))
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM app_announcements
+                ORDER BY active DESC, pinned DESC, updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [self._announcement_row(r) for r in rows]
+
+    def save_announcement(
+        self,
+        *,
+        announcement_id: int | None,
+        title: object,
+        content: object,
+        level: object = "info",
+        pinned: object = False,
+        active: object = True,
+        action_label: object = "",
+        action_url: object = "",
+        operator: str = "monitor",
+        session_ref: str = "",
+    ) -> dict:
+        fields = self._validate_announcement_fields(
+            title=title,
+            content=content,
+            level=level,
+            pinned=pinned,
+            active=active,
+            action_label=action_label,
+            action_url=action_url,
+        )
+        now = now_ms()
+        with self.connection() as conn:
+            if announcement_id is not None and announcement_id > 0:
+                existing = conn.execute(
+                    "SELECT * FROM app_announcements WHERE id = ?",
+                    (announcement_id,),
+                ).fetchone()
+                if existing is None:
+                    raise ValidationError("目标公告不存在")
+                updated_ts = max(now, int(existing["updated_at"]) + 1)
+                conn.execute(
+                    """
+                    UPDATE app_announcements
+                    SET title = ?, content = ?, level = ?, pinned = ?, active = ?,
+                        action_label = ?, action_url = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fields["title"],
+                        fields["content"],
+                        fields["level"],
+                        fields["pinned"],
+                        fields["active"],
+                        fields["action_label"],
+                        fields["action_url"],
+                        updated_ts,
+                        announcement_id,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM app_announcements WHERE id = ?",
+                    (announcement_id,),
+                ).fetchone()
+                self._audit(
+                    conn,
+                    action="announcement_update",
+                    student_id="system",
+                    operator=operator,
+                    reason=None,
+                    created_at=updated_ts,
+                    detail={"id": announcement_id, "title": fields["title"]},
+                    session_ref=session_ref,
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO app_announcements(
+                        title, content, level, pinned, active,
+                        action_label, action_url, created_by, created_at, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fields["title"],
+                        fields["content"],
+                        fields["level"],
+                        fields["pinned"],
+                        fields["active"],
+                        fields["action_label"],
+                        fields["action_url"],
+                        operator,
+                        now,
+                        now,
+                    ),
+                )
+                new_id = int(cur.lastrowid)
+                row = conn.execute(
+                    "SELECT * FROM app_announcements WHERE id = ?",
+                    (new_id,),
+                ).fetchone()
+                self._audit(
+                    conn,
+                    action="announcement_create",
+                    student_id="system",
+                    operator=operator,
+                    reason=None,
+                    created_at=now,
+                    detail={"id": new_id, "title": fields["title"]},
+                    session_ref=session_ref,
+                )
+            conn.commit()
+        return self._announcement_row(row)
+
+    def delete_announcement(
+        self,
+        *,
+        announcement_id: int,
+        operator: str = "monitor",
+        session_ref: str = "",
+    ) -> bool:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT title FROM app_announcements WHERE id = ?",
+                (announcement_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute("DELETE FROM app_announcements WHERE id = ?", (announcement_id,))
+            self._audit(
+                conn,
+                action="announcement_delete",
+                student_id="system",
+                operator=operator,
+                reason=None,
+                created_at=now_ms(),
+                detail={"id": announcement_id, "title": str(row["title"])},
+                session_ref=session_ref,
+            )
+            conn.commit()
+        return True
+
 
 class LoginThrottle:
     def __init__(self, max_failures: int = 8, window_seconds: int = 300):
@@ -2876,6 +3110,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/users": self._handle_monitor_list_users,
                 "/monitor/api/messages": self._handle_monitor_search_messages,
                 "/monitor/api/exams": self._handle_monitor_exams,
+                "/monitor/api/announcements": self._handle_monitor_list_announcements,
+                "/api/v1/announcements/active": self._handle_public_active_announcements,
                 "/api/v1/exams/classes": self._handle_exam_classes,
                 "/api/v1/exams/query": self._handle_exam_query,
                 "/api/v1/chat/users": self._handle_chat_users,
@@ -2903,6 +3139,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/messages/clear": self._handle_monitor_clear_messages,
                 "/monitor/api/exams/upload": self._handle_monitor_exams_upload,
                 "/monitor/api/exams/clear": self._handle_monitor_exams_clear,
+                "/monitor/api/announcements/save": self._handle_monitor_save_announcement,
+                "/monitor/api/announcements/delete": self._handle_monitor_delete_announcement,
                 "/api/v1/chat/messages": self._handle_send_message,
                 "/api/v1/chat/logout": self._handle_logout,
                 "/api/v1/chat/access/apply": self._handle_access_apply,
@@ -3247,6 +3485,71 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         data = self.server.store.query_student_exams(class_name=class_name, student_id=student_id)
         self._send_json(200, {"ok": True, **data})
+
+    def _handle_public_active_announcements(self, _query: dict[str, list[str]]) -> None:
+        items = self.server.store.list_active_announcements()
+        self._send_json(200, {"ok": True, "serverTime": now_ms(), "announcements": items})
+
+    def _handle_monitor_list_announcements(self, _query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        items = self.server.store.monitor_list_announcements()
+        self._send_json(200, {"ok": True, "serverTime": now_ms(), "announcements": items})
+
+    def _handle_monitor_save_announcement(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        raw_id = payload.get("id")
+        announcement_id: int | None = None
+        if raw_id is not None and str(raw_id).strip() != "":
+            try:
+                announcement_id = int(raw_id)
+            except (TypeError, ValueError):
+                self._fail(400, "公告编号无效")
+                return
+        operator, session_ref = self._monitor_actor()
+        try:
+            saved = self.server.store.save_announcement(
+                announcement_id=announcement_id,
+                title=payload.get("title"),
+                content=payload.get("content"),
+                level=payload.get("level", "info"),
+                pinned=payload.get("pinned", False),
+                active=payload.get("active", True),
+                action_label=payload.get("actionLabel", ""),
+                action_url=payload.get("actionUrl", ""),
+                operator=operator,
+                session_ref=session_ref,
+            )
+        except ValidationError as exc:
+            self._fail(400, str(exc))
+            return
+        self._send_json(200, {"ok": True, "announcement": saved})
+
+    def _handle_monitor_delete_announcement(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            announcement_id = int(payload.get("id"))
+        except (TypeError, ValueError):
+            self._fail(400, "公告编号无效")
+            return
+        operator, session_ref = self._monitor_actor()
+        deleted = self.server.store.delete_announcement(
+            announcement_id=announcement_id,
+            operator=operator,
+            session_ref=session_ref,
+        )
+        if not deleted:
+            self._fail(404, "目标公告不存在")
+            return
+        self._send_json(200, {"ok": True, "deletedId": announcement_id})
 
 
 class ChatHTTPServer(ThreadingHTTPServer):

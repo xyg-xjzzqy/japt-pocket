@@ -136,6 +136,7 @@ fun HomeScreen(
     onOpenLogin: (AuthKind) -> Unit,
     onOpenDestination: (AppDestination) -> Unit,
     scrollToTopTick: Int = 0,
+    announcementBanner: @Composable () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -229,13 +230,16 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
             ) {
-                // 1. 轻盈顶栏：问候 + 日期 + 天气胶囊 + 消息待办铃铛
+                // 1. 轻盈顶栏：问候 + 日期 + 天气胶囊 + 消息待办铃铛（若有置顶公告则紧随其下，无置顶公告零占位）
                 item(key = "header") {
-                    MinimalTodayHeader(
-                        state = state,
-                        onOpenMessages = { onOpenDestination(AppDestination.MessageCenter) },
-                        onInspectWeather = { inspectingWeather = it },
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        MinimalTodayHeader(
+                            state = state,
+                            onOpenMessages = { onOpenDestination(AppDestination.MessageCenter) },
+                            onInspectWeather = { inspectingWeather = it },
+                        )
+                        announcementBanner()
+                    }
                 }
 
                 val visibleSections = state.homeLayout.visibleOrder()

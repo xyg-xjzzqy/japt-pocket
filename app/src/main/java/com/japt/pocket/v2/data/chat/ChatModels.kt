@@ -185,6 +185,28 @@ internal data class ServerExamQueryResponse(
     override val error: String? = null,
 ) : ChatEnvelope
 
+@Serializable
+data class ServerAnnouncementDto(
+    val id: Long = 0L,
+    val title: String = "",
+    val content: String = "",
+    val level: String = "info",
+    val pinned: Boolean = false,
+    val active: Boolean = true,
+    val actionLabel: String = "",
+    val actionUrl: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+internal data class ServerAnnouncementsResponse(
+    override val ok: Boolean = false,
+    val serverTime: Long = 0L,
+    val announcements: List<ServerAnnouncementDto> = emptyList(),
+    override val error: String? = null,
+) : ChatEnvelope
+
 data class ServerExamClassesPayload(
     val batch: ServerExamBatchDto?,
     val classes: List<ServerExamClassDto>,
