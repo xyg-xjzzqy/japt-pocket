@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphCopyIconButton
@@ -413,10 +414,9 @@ private fun NativeInlineNoticeImage(
         loading = false
     }
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = RoundedCornerShape(AppRadii.Container),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coordinates ->

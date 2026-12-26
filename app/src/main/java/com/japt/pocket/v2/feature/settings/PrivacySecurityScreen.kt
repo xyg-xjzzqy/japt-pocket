@@ -51,6 +51,7 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.data.auth.AuthAccountInfo
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.backup.AppBackupExport
@@ -216,6 +217,7 @@ fun PrivacySecurityScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("账号安全与隐私", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -224,6 +226,7 @@ fun PrivacySecurityScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),
+                    scrolledContainerColor = appScaffoldContainerColor(),
                 ),
             )
         },

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppRadii
@@ -540,10 +541,9 @@ private fun SponsorProviderSelector(
         },
         label = "sponsorProviderColor",
     )
-    Surface(
+    PrecisionSurface(
         shape = RoundedCornerShape(AppRadii.Pill),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
             modifier = Modifier

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.CorporateButtonShape
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -335,11 +336,10 @@ internal fun MeProfileEditSheet(
 
 @Composable
 private fun EditPanel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
+    PrecisionSurface(
         shape = EditPanelShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = AppElevation.Card,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(

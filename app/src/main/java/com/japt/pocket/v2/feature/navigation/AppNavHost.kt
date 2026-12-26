@@ -69,6 +69,7 @@ import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.LiquidGlassAmbientCanvas
 import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
+import com.japt.pocket.v2.core.designsystem.LocalLiquidAmbientBackdrop
 import com.japt.pocket.v2.core.designsystem.LocalLiquidBackdropHost
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -170,18 +171,23 @@ private fun topLevelTabOf(destination: NavDestination?): TopLevelTab? =
 @Composable
 private fun SecondaryPageHost(content: @Composable () -> Unit) {
     val glass = isLiquidGlass
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (glass) Modifier else Modifier.background(MaterialTheme.colorScheme.background)),
-    ) {
-        if (glass) {
-            LiquidGlassAmbientCanvas(
-                modifier = Modifier.fillMaxSize(),
-                animate = false,
-            )
+    val secondaryAmbient = rememberLiquidBackdropState()
+    CompositionLocalProvider(LocalLiquidAmbientBackdrop provides if (glass) secondaryAmbient else null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (glass) Modifier else Modifier.background(MaterialTheme.colorScheme.background)),
+        ) {
+            if (glass) {
+                LiquidGlassAmbientCanvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidBackdropSource(secondaryAmbient, enabled = true),
+                    animate = false,
+                )
+            }
+            content()
         }
-        content()
     }
 }
 
@@ -271,6 +277,7 @@ fun AppNavHost(
 
     val glass = isLiquidGlass
     val backdropState = rememberLiquidBackdropState()
+    val ambientBackdropState = rememberLiquidBackdropState()
     val classicChrome = navBarStyle == NavBarStyle.CLASSIC
     val bottomContentInset = when {
         !showBottomBar -> 0.dp
@@ -282,7 +289,10 @@ fun AppNavHost(
     fun isTopLevel(dest: NavDestination?): Boolean =
         topLevelRoutes.any { cls -> dest?.hasRoute(cls) == true }
 
-    CompositionLocalProvider(LocalLiquidBackdropHost provides backdropState) {
+    CompositionLocalProvider(
+        LocalLiquidBackdropHost provides backdropState,
+        LocalLiquidAmbientBackdrop provides if (glass) ambientBackdropState else null,
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -290,7 +300,11 @@ fun AppNavHost(
                     .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
             ) {
                 if (glass) {
-                    LiquidGlassAmbientCanvas(modifier = Modifier.fillMaxSize())
+                    LiquidGlassAmbientCanvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidBackdropSource(ambientBackdropState, enabled = true),
+                    )
                 } else {
                     Box(
                         modifier = Modifier

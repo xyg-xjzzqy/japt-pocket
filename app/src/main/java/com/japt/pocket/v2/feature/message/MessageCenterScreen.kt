@@ -68,6 +68,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
@@ -535,6 +539,8 @@ fun MessageCenterScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = { Text("全局消息中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -861,10 +867,9 @@ private fun TodosAndAffairsPane(
     ) {
         if (affairCounts.hasAny) {
             item(key = "affair_counts") {
-                Surface(
-                    shadowElevation = AppElevation.Card,
+                PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1091,10 +1096,9 @@ private fun TodosAndAffairsPane(
 
 @Composable
 private fun SectionErrorNotice(title: String, message: String) {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.errorContainer,
+        containerColor = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {

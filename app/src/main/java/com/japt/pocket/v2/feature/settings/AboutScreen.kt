@@ -46,7 +46,9 @@ import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import kotlinx.coroutines.launch
 
 private data class OpenSourceItem(
@@ -109,6 +111,7 @@ fun AboutScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("关于", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -117,6 +120,7 @@ fun AboutScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),
+                    scrolledContainerColor = appScaffoldContainerColor(),
                 ),
             )
         },
@@ -135,10 +139,9 @@ fun AboutScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             // ① 名称与版本号
-            Surface(
-                shadowElevation = AppElevation.Card,
+            PrecisionSurface(
                 shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -178,11 +181,10 @@ fun AboutScreen(
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                 AboutSectionLabel("支持作者")
 
-                Surface(
+                PrecisionSurface(
                     onClick = onOpenSponsor,
-                    shadowElevation = AppElevation.Card,
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -235,10 +237,9 @@ fun AboutScreen(
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                 AboutSectionLabel("技术栈")
 
-                Surface(
-                    shadowElevation = AppElevation.Card,
+                PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     FlowRow(
@@ -263,10 +264,9 @@ fun AboutScreen(
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                 AboutSectionLabel("开源项目")
 
-                Surface(
-                    shadowElevation = AppElevation.Card,
+                PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {

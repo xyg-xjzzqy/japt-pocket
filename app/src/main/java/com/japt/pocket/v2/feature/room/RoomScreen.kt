@@ -58,6 +58,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.BentoCard
@@ -616,10 +617,9 @@ fun RoomScreen(
                 val nowSecs = remember { defaultSectionsForNow().sorted() }
                 val dayNames = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
                 val curSecText = formatRoomSections(state.selectedSections)
-                Surface(
-                    shadowElevation = AppElevation.Card,
+                PrecisionSurface(
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {

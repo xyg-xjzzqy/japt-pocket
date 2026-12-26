@@ -71,6 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
+import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.liquidGlassAmbientBackdrop
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
@@ -568,27 +571,39 @@ private fun NextClassHeroCard(
     val courseName = course.course.name.ifBlank { "未命名课程" }
     val interaction = remember { MutableInteractionSource() }
 
+    val glass = isLiquidGlass
+    val heroShape = RoundedCornerShape(AppRadii.Sheet)
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(AppRadii.Sheet),
+        shape = heroShape,
         color = Color.Transparent,
         contentColor = Color.White,
         tonalElevation = 0.dp,
-        shadowElevation = AppElevation.Card,
+        shadowElevation = if (glass) 0.dp else AppElevation.Card,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = HomeHeroCardMinHeight)
-            .hyperSpringPress(interaction),
+            .hyperSpringPress(interaction, shape = heroShape),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .heightIn(min = HomeHeroCardMinHeight)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(palette.backgroundStart, palette.backgroundEnd),
-                    ),
+                .then(
+                    if (glass) {
+                        Modifier.liquidGlassAmbientBackdrop(
+                            shape = heroShape,
+                            spec = LiquidGlassPresets.GlassHero,
+                            tintColor = palette.backgroundStart.copy(alpha = 0.72f),
+                        )
+                    } else {
+                        Modifier.background(
+                            Brush.linearGradient(
+                                colors = listOf(palette.backgroundStart, palette.backgroundEnd),
+                            ),
+                        )
+                    },
                 ),
         ) {
             // 右上柔和光晕只参与背景层次，不拦截点击也不进入语义树。

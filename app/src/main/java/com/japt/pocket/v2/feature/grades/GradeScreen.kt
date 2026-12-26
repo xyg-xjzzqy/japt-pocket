@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.grades
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
@@ -72,6 +74,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -728,6 +731,8 @@ fun GradeScreen(
         containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = { Text("成绩与绩点分析") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -1079,10 +1084,9 @@ private fun GpaSimulatorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("GPA 模拟算分器", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Surface(
-                shadowElevation = AppElevation.Card,
+            PrecisionSurface(
                 shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.primaryContainer,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1246,10 +1250,9 @@ private fun GradeSummaryHero(
             Triple("<60", fail, Color(0xFFD93025)),
         ).filter { it.second > 0 }
     }
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {

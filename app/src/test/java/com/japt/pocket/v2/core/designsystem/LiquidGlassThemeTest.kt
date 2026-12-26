@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.visualStyleOrDefault
@@ -55,8 +56,11 @@ class LiquidGlassThemeTest {
         val dock = LiquidGlassPresets.FloatingDock
         val pill = LiquidGlassPresets.DockLensPill
         val classic = LiquidGlassPresets.ClassicBar
+        val hero = LiquidGlassPresets.GlassHero
+        val topBar = LiquidGlassPresets.GlassTopBar
         val card = LiquidGlassPresets.GlassCard
         val control = LiquidGlassPresets.GlassControl
+        val input = LiquidGlassPresets.GlassInput
 
         assertTrue(dock.blurRadius > 0.dp)
         assertTrue(dock.refractionHeight > 0.dp && dock.refractionAmount > 0.dp)
@@ -67,12 +71,17 @@ class LiquidGlassThemeTest {
         assertTrue(pill.chromaticAberration > dock.chromaticAberration)
 
         assertTrue(classic.blurRadius > 0.dp)
+        assertTrue(hero.blurRadius > 0.dp && hero.refractionAmount > 0.dp)
+        assertTrue(topBar.blurRadius > 0.dp)
 
-        // 列表卡片与输入控件不走离屏模糊，保证长列表 120Hz 满帧滑动。
+        // 列表卡片与输入控件不走离屏模糊，保证长列表 120Hz 满帧滑动，同时保持高通透晶莹感。
         assertEquals(0.dp, card.blurRadius)
         assertEquals(0.dp, control.blurRadius)
+        assertEquals(0.dp, input.blurRadius)
+        assertTrue(card.lightTintAlpha <= 0.62f)
+        assertTrue(input.lightTintAlpha <= 0.55f)
 
-        listOf(dock, pill, classic, card, control).forEach { spec ->
+        listOf(dock, pill, classic, hero, topBar, card, control, input).forEach { spec ->
             assertTrue(spec.lightTintAlpha in 0.05f..0.95f)
             assertTrue(spec.darkTintAlpha in 0.05f..0.95f)
             assertTrue(spec.specularAlphaLight in 0.05f..1f)
@@ -115,11 +124,13 @@ class LiquidGlassThemeTest {
     }
 
     @Test
-    fun cornerRadiusResolverHandlesCapsuleExplicitAndRectangleShapes() {
-        val size = Size(300f, 64f)
-        assertEquals(32f, resolveCornerRadiusPx(CircleShape, size, null), 0.01f)
-        assertEquals(18f, resolveCornerRadiusPx(RoundedCornerShape(18.dp), size, 18f), 0.01f)
-        assertEquals(32f, resolveCornerRadiusPx(RoundedCornerShape(18.dp), size, 999f), 0.01f)
-        assertEquals(0f, resolveCornerRadiusPx(RectangleShape, size, null), 0.01f)
+    fun cornerRadiusResolverHandlesCapsuleExplicitDensityAndRectangleShapes() {
+        val size = Size(300f, 120f)
+        assertEquals(60f, resolveCornerRadiusPx(CircleShape, size, null, Density(3f)), 0.01f)
+        assertEquals(18f, resolveCornerRadiusPx(RoundedCornerShape(18.dp), size, 18f, Density(3f)), 0.01f)
+        assertEquals(60f, resolveCornerRadiusPx(RoundedCornerShape(18.dp), size, 999f, Density(3f)), 0.01f)
+        // 回归：3x 屏幕密度下 12.dp 必须换算为 36px，而非误用 Density(1f) 导致边框圆角缩小漏边。
+        assertEquals(36f, resolveCornerRadiusPx(RoundedCornerShape(12.dp), size, null, Density(3f)), 0.01f)
+        assertEquals(0f, resolveCornerRadiusPx(RectangleShape, size, null, Density(3f)), 0.01f)
     }
 }

@@ -71,6 +71,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
@@ -174,6 +176,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("设置", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -182,6 +185,7 @@ fun SettingsScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),
+                    scrolledContainerColor = appScaffoldContainerColor(),
                 ),
             )
         },
@@ -927,10 +931,9 @@ private fun SoftwareUpdateCard(
             state.checkError?.let { errorMsg ->
                 Column {
                     Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shadowElevation = AppElevation.Card,
+                    PrecisionSurface(
                         shape = RoundedCornerShape(AppRadii.Nested),
-                        color = MaterialTheme.colorScheme.errorContainer,
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -958,10 +961,9 @@ private fun SoftwareUpdateCard(
                 Column {
                     Spacer(Modifier.height(12.dp))
                     val release = result.release
-                    Surface(
-                        shadowElevation = AppElevation.Card,
+                    PrecisionSurface(
                         shape = RoundedCornerShape(AppRadii.Container),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

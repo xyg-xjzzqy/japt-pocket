@@ -54,7 +54,7 @@ object HomeTimeTheme {
     private const val NIGHTFALL_START = 18 * 60 + 20f
     private const val NIGHTFALL_END = 19 * 60 + 10f
 
-    private val darkInk = Color(0xFF020608)
+    private val darkInk = Color(0xFF02060C)
     private val lightInk = Color.White
     private const val GLASS_LIGHT = 0x66
     private const val GLASS_STRONG_LIGHT = 0xDB

@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.parcel.ui
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.foundation.background
@@ -86,6 +88,7 @@ import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.ExpressiveSectionHeader
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.domain.parcel.ParcelErrorKind
 import com.japt.pocket.v2.domain.parcel.ParcelFailure
 import com.japt.pocket.v2.domain.parcel.ParcelFilter
@@ -199,6 +202,8 @@ fun ParcelScreen(
         containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = {
                     Text(
                         text = "取快递",
@@ -423,11 +428,9 @@ private fun ParcelContent(
 
             if (jdNotice) {
                 item(key = "jd_notice") {
-                    Surface(
-                        shadowElevation = AppElevation.Card,
+                    PrecisionSurface(
                         shape = RoundedCornerShape(AppRadii.Hero),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 0.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
                         Row(
                             modifier = Modifier
@@ -520,13 +523,12 @@ private fun ParcelContent(
 
 @Composable
 private fun ParcelHeroSkeleton() {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier
             .fillMaxWidth()
             .height(164.dp),
         shape = RoundedCornerShape(AppRadii.Sheet),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {}
 }
 
@@ -542,11 +544,10 @@ private fun ParcelHeroCard(
     val hasList = loggedList.isNotEmpty()
     val latestUpdate = loggedList.mapNotNull { ui.platforms[it]?.updatedAt }.maxOrNull()
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadii.Sheet),
-        color = colors.primaryContainer,
+        containerColor = colors.primaryContainer,
         contentColor = colors.onPrimaryContainer,
     ) {
         Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
@@ -697,12 +698,10 @@ private fun ParcelAccountCard(
         else -> colors.primary
     }
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier.width(168.dp),
         shape = RoundedCornerShape(AppRadii.Artwork),
-        color = colors.surfaceContainerLow,
-        tonalElevation = 0.dp,
+        containerColor = colors.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -873,11 +872,10 @@ private fun ParcelErrorBanner(
 ) {
     if (failure == null) return
     val colors = MaterialTheme.colorScheme
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadii.Hero),
-        color = colors.errorContainer,
+        containerColor = colors.errorContainer,
         contentColor = colors.onErrorContainer,
     ) {
         Row(
@@ -913,13 +911,12 @@ private fun ParcelErrorBanner(
 
 @Composable
 private fun ParcelLoadingCard() {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier
             .fillMaxWidth()
             .height(148.dp),
         shape = RoundedCornerShape(AppRadii.Modal),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -972,12 +969,10 @@ private fun ParcelEmptyState(
             body = if (filter == ParcelFilter.WAIT_PICKUP) "有新的待取件时会出现在这里。" else "切换到其他分类看看。"
         }
     }
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadii.Modal),
-        color = colors.surfaceContainerLow,
-        tonalElevation = 0.dp,
+        containerColor = colors.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 26.dp),
@@ -1040,12 +1035,10 @@ private fun ParcelCard(
         ExpressStatus.TIMEOUT -> colors.error
     }
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadii.Modal),
-        color = colors.surfaceContainerLow,
-        tonalElevation = 0.dp,
+        containerColor = colors.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.electricity
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.activity.compose.BackHandler
@@ -82,6 +84,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.AppIcons
@@ -710,6 +713,8 @@ fun ElectricityScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = { Text(if (showConfigMode) "配置宿舍电费" else "宿舍电费") },
                 navigationIcon = {
                     IconButton(
@@ -912,10 +917,9 @@ fun ElectricityScreen(
                     }
                 } else {
                     item(key = "cloud_tip") {
-                        Surface(
-                            shadowElevation = AppElevation.Card,
+                        PrecisionSurface(
                             shape = RoundedCornerShape(AppRadii.Nested),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
                                 .copy(alpha = 0.65f)
                                 .opaqueCardColor(MaterialTheme.colorScheme.surface),
                             modifier = Modifier.fillMaxWidth(),
@@ -1132,15 +1136,14 @@ fun ElectricityScreen(
                                 ExpressiveSectionHeader(title = "历史缴费宿舍（点击直接绑定）")
                             }
                             items(state.historyRooms, key = { "hr_${it.id}" }) { hr ->
-                                Surface(
-                                    shadowElevation = AppElevation.Card,
+                                PrecisionSurface(
                                     onClick = {
                                         viewModel.bindCloudRoom(schoolCode, payProId, "", hr) {
                                             editingConfig = false
                                         }
                                     },
                                     shape = RoundedCornerShape(AppRadii.Nested),
-                                    color = MaterialTheme.colorScheme.primaryContainer
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer
                                         .copy(alpha = 0.65f)
                                         .opaqueCardColor(MaterialTheme.colorScheme.surface),
                                     modifier = Modifier.fillMaxWidth(),
@@ -1494,11 +1497,10 @@ private fun BoundMeterRow(
     onClick: () -> Unit,
 ) {
     val low = (meter.remainingKwh ?: Double.MAX_VALUE) <= lowThreshold
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadii.Container),
-        color = when {
+        containerColor = when {
             selected -> MaterialTheme.colorScheme.primaryContainer
                 .copy(alpha = 0.72f)
                 .opaqueCardColor(MaterialTheme.colorScheme.surface)

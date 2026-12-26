@@ -495,7 +495,6 @@ fun PrecisionSurface(
             shape = shape,
             containerColor = containerColor,
             spec = LiquidGlassPresets.GlassCard,
-            cornerRadius = AppRadii.Card,
         )
     } else {
         Modifier
@@ -505,8 +504,8 @@ fun PrecisionSurface(
         Surface(
             onClick = onClick,
             modifier = modifier
-                .then(glassMod)
-                .hyperSpringPress(interaction, shape = shape),
+                .hyperSpringPress(interaction, shape = shape)
+                .then(glassMod),
             shape = shape,
             color = resolvedContainer,
             contentColor = contentColor,
@@ -605,23 +604,22 @@ fun BentoCard(
         null
     }
     val resolvedElevation = if (glass || elevation <= AppElevation.Card) 0.dp else elevation
-    val contentSurfaceModifier = if (glass) {
-        Modifier
-            .liquidGlassSurface(
-                shape = shape,
-                containerColor = containerColor,
-                spec = LiquidGlassPresets.GlassCard,
-                cornerRadius = AppRadii.Card,
-            )
-            .padding(AppSpacing.CardPadding)
+    val glassSurfaceModifier = if (glass) {
+        Modifier.liquidGlassSurface(
+            shape = shape,
+            containerColor = containerColor,
+            spec = LiquidGlassPresets.GlassCard,
+        )
     } else {
-        Modifier.padding(AppSpacing.CardPadding)
+        Modifier
     }
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
-            modifier = modifier.hyperSpringPress(interactionSource, shape = shape),
+            modifier = modifier
+                .hyperSpringPress(interactionSource, shape = shape)
+                .then(glassSurfaceModifier),
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
@@ -631,13 +629,13 @@ fun BentoCard(
             interactionSource = interactionSource,
         ) {
             Column(
-                modifier = contentSurfaceModifier,
+                modifier = Modifier.padding(AppSpacing.CardPadding),
                 content = content,
             )
         }
     } else {
         Surface(
-            modifier = modifier,
+            modifier = modifier.then(glassSurfaceModifier),
             shape = shape,
             color = resolvedContainerColor,
             contentColor = contentColor,
@@ -646,7 +644,7 @@ fun BentoCard(
             shadowElevation = resolvedElevation,
         ) {
             Column(
-                modifier = contentSurfaceModifier,
+                modifier = Modifier.padding(AppSpacing.CardPadding),
                 content = content,
             )
         }

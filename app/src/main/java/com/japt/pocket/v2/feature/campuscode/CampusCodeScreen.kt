@@ -86,6 +86,8 @@ import com.japt.pocket.v2.core.designsystem.HyperTextField
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.designsystem.rememberDeadlineCountdownSeconds
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
@@ -532,6 +534,8 @@ fun CampusCodeScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = { Text("吉职码") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {

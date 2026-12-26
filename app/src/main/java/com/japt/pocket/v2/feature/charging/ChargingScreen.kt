@@ -81,6 +81,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
+import com.japt.pocket.v2.core.designsystem.isLiquidGlass
+import com.japt.pocket.v2.core.designsystem.liquidGlassSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -636,15 +640,27 @@ private fun ChargingHero(
     } else {
         listOf(Color(0xFF0D9488), Color(0xFF0EA5E9), Color(0xFF2563EB))
     }
+    val glass = isLiquidGlass
+    val heroShape = RoundedCornerShape(AppRadii.Sheet)
     Surface(
-        shape = RoundedCornerShape(AppRadii.Sheet),
+        shape = heroShape,
         color = Color.Transparent,
-        shadowElevation = AppElevation.Hero,
+        shadowElevation = if (glass) 0.dp else AppElevation.Hero,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
             modifier = Modifier
-                .background(Brush.linearGradient(gradient))
+                .then(
+                    if (glass) {
+                        Modifier.liquidGlassSurface(
+                            shape = heroShape,
+                            containerColor = gradient.first().copy(alpha = 0.78f),
+                            spec = LiquidGlassPresets.GlassHero,
+                        )
+                    } else {
+                        Modifier.background(Brush.linearGradient(gradient))
+                    },
+                )
                 .padding(20.dp),
         ) {
             MorphIcon(
@@ -709,7 +725,7 @@ private fun ChargingHero(
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.18f),
                         tonalElevation = 0.dp,
-                        shadowElevation = AppElevation.Control,
+                        shadowElevation = 0.dp,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -786,15 +802,12 @@ private fun StationCard(
     val hasFree = station.freeCount > 0
     val dark = isSystemInDarkTheme()
     val cardInteraction = remember { MutableInteractionSource() }
-    Surface(
+    PrecisionSurface(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadii.Modal),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         interactionSource = cardInteraction,
-        modifier = modifier
-            .fillMaxWidth()
-            .hyperSpringPress(cardInteraction),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1265,11 +1278,9 @@ private fun OutletStatusRow(
             "状态未知",
         )
     }
-    Surface(
+    PrecisionSurface(
         shape = RoundedCornerShape(AppRadii.Container),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        shadowElevation = AppElevation.Card,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {

@@ -41,6 +41,7 @@ import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.campuscode.CampusCodeProtocol
@@ -223,6 +224,7 @@ fun AccountCenterScreen(
         containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("账号中心", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -231,6 +233,7 @@ fun AccountCenterScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),
+                    scrolledContainerColor = appScaffoldContainerColor(),
                 ),
             )
         },

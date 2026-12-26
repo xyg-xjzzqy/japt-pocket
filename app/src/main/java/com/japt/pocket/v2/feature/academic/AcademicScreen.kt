@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
@@ -744,10 +745,9 @@ private fun CalendarHeroCard(
     val daysLeft = remember(calendar, today) { calendar.daysUntilEnd(today) }
     val progress = (curWeek.toFloat() / calendar.totalWeeks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {

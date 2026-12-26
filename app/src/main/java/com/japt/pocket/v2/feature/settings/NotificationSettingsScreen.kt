@@ -56,6 +56,7 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.data.notification.BackgroundPollInfo
 import com.japt.pocket.v2.data.notification.BackgroundPollPort
@@ -212,6 +213,7 @@ fun NotificationSettingsScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
                 title = { Text("通知与提醒", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -220,6 +222,7 @@ fun NotificationSettingsScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = appScaffoldContainerColor(),
+                    scrolledContainerColor = appScaffoldContainerColor(),
                 ),
             )
         },

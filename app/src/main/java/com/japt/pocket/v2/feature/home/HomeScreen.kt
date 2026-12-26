@@ -86,6 +86,7 @@ import com.japt.pocket.v2.core.designsystem.LivePulseDot
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
+import com.japt.pocket.v2.core.designsystem.liquidGlassOverlayRim
 import com.japt.pocket.v2.core.designsystem.RelativeTime
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
@@ -819,17 +820,19 @@ internal fun CampusHeroStatusCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-        Surface(
-            onClick = heroAction,
-            shape = MaterialTheme.shapes.extraLarge,
-            color = Color.Transparent,
-            contentColor = contentColor,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            interactionSource = interaction,
+    val heroShape = MaterialTheme.shapes.extraLarge
+    Surface(
+        onClick = heroAction,
+        shape = heroShape,
+        color = Color.Transparent,
+        contentColor = contentColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
-            .hyperSpringPress(interaction),
+            .hyperSpringPress(interaction, shape = heroShape)
+            .liquidGlassOverlayRim(shape = heroShape),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             HomeTimeBannerBackground(

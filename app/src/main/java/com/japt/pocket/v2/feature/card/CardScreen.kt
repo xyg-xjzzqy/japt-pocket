@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.card
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
+import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
@@ -87,6 +89,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AnimatedNumberText
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppSpacing
@@ -505,6 +508,8 @@ fun CardScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassTopBar(),
+                colors = appTopBarColors(),
                 title = { Text("校园卡与账单") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -584,10 +589,9 @@ fun CardScreen(
                         CardSpendingAnalyticsCard(transactions = wxTransactions)
                         CardLedgerSection(transactions = wxTransactions)
                     } else if (!state.loading) {
-                        Surface(
-                            shadowElevation = AppElevation.Card,
+                        PrecisionSurface(
                             shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
@@ -796,10 +800,9 @@ private fun WanxiaoCardBalanceHero(
     updatedAtMillis: Long,
     onRecharge: () -> Unit,
 ) {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1125,10 +1128,9 @@ private fun CardBalanceHero(
     cardNo: String?,
     cardStatus: String?,
 ) {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1209,10 +1211,9 @@ private fun CardBalanceHero(
 
 @Composable
 private fun CleanAccountSummaryCard(fields: List<CardField>) {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1278,10 +1279,9 @@ private fun CardSpendingAnalyticsCard(
     val recentBars = stats.third
     if (totalSpent <= 0.0 && totalIncome <= 0.0) return
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1435,10 +1435,9 @@ private fun CardLedgerSection(
         }
     }
 
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {

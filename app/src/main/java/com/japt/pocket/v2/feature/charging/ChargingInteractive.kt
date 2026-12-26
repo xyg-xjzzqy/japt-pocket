@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.domain.charging.ChargingGateway
@@ -90,10 +91,9 @@ internal fun ChargingAccountCard(
     onRecharge: () -> Unit,
     onLogoutRequest: () -> Unit,
 ) {
-    Surface(
+    PrecisionSurface(
         shape = RoundedCornerShape(AppRadii.Modal),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

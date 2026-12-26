@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.core.designsystem.BentoCard
@@ -1587,10 +1588,9 @@ private fun QiekjAccountCard(
             }
         }
         Spacer(Modifier.height(14.dp))
-        Surface(
-            shadowElevation = AppElevation.Card,
+        PrecisionSurface(
             shape = RoundedCornerShape(AppRadii.Nested),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -1762,10 +1762,9 @@ private fun QiekjDeviceCard(
 
 @Composable
 private fun QiekjOrdersCard(orders: List<QiekjOrderItem>) {
-    Surface(
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

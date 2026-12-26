@@ -86,6 +86,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -352,10 +353,9 @@ private fun ChatTopBar(
 
 @Composable
 private fun ChannelIntroCard() {
-    Surface(
+    PrecisionSurface(
         shape = RoundedCornerShape(AppRadii.Card),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.padding(horizontal = 14.dp).fillMaxWidth(),
     ) {
         Row(
@@ -658,9 +658,9 @@ private fun ChatComposer(
     muted: Boolean,
 ) {
     val reduceMotion = rememberReduceMotion()
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shadowElevation = AppElevation.Card,
+    PrecisionSurface(
+        shape = RoundedCornerShape(topStart = AppRadii.Card, topEnd = AppRadii.Card),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(

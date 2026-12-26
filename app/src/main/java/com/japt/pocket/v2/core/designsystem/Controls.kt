@@ -83,8 +83,8 @@ fun HyperSecondaryButton(
     Surface(
         onClick = onClick,
         modifier = modifier
-            .then(glassModifier)
-            .let { if (enabled) it.hyperSpringPress(interactionSource, shape = shape) else it },
+            .let { if (enabled) it.hyperSpringPress(interactionSource, shape = shape) else it }
+            .then(glassModifier),
         enabled = enabled,
         shape = shape,
         color = container,
@@ -127,10 +127,22 @@ fun HyperInlineAction(
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val glass = isLiquidGlass
+    val baseColor = containerColor ?: if (enabled) scheme.primaryContainer else scheme.surfaceContainer
     Surface(
-        modifier = modifier,
+        modifier = modifier.then(
+            if (glass && enabled) {
+                Modifier.liquidGlassSurface(
+                    shape = shape,
+                    containerColor = baseColor,
+                    spec = LiquidGlassPresets.GlassControl,
+                )
+            } else {
+                Modifier
+            },
+        ),
         shape = shape,
-        color = containerColor ?: if (enabled) scheme.primaryContainer else scheme.surfaceContainer,
+        color = if (glass && enabled) Color.Transparent else baseColor,
         contentColor = if (enabled) {
             contentColor ?: scheme.onPrimaryContainer
         } else {
@@ -198,16 +210,6 @@ fun HyperTextField(
         animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
         label = "field_container",
     )
-    val targetElevation = when {
-        !enabled -> 0.dp
-        isError || focused -> AppElevation.ControlFocused
-        else -> AppElevation.Control
-    }
-    val elevation by animateDpAsState(
-        targetValue = targetElevation,
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
-        label = "field_elevation",
-    )
     val content = when {
         isError -> scheme.onErrorContainer
         enabled -> scheme.onSurface
@@ -231,15 +233,6 @@ fun HyperTextField(
         errorCursorColor = scheme.error,
     )
     val glass = isLiquidGlass
-    val glassModifier = if (glass) {
-        Modifier.liquidGlassSurface(
-            shape = shape,
-            containerColor = container,
-            spec = LiquidGlassPresets.GlassControl,
-        )
-    } else {
-        Modifier
-    }
     val targetBorderColor = when {
         isError -> scheme.error
         focused -> scheme.primary
@@ -250,6 +243,18 @@ fun HyperTextField(
         animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
         label = "field_border",
     )
+    val glassModifier = if (glass) {
+        Modifier.liquidGlassInput(
+            shape = shape,
+            containerColor = container,
+            focused = focused,
+            isError = isError,
+            accentBorderColor = borderColor,
+            spec = LiquidGlassPresets.GlassInput,
+        )
+    } else {
+        Modifier
+    }
     Surface(
         modifier = modifier.then(glassModifier),
         shape = shape,
