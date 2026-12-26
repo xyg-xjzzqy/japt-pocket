@@ -1,8 +1,10 @@
 package com.japt.pocket.v2.core.designsystem
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,32 +18,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
-import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import io.github.neoruaa.glasmio.icons.SfIcon
 
-/** 无障碍/实底模式：开启后自动关闭玻璃透明与光学折射，与 Glasmio `GlassAppearance.reduceTransparency` 同步。 */
+/** 无障碍/实底模式：与 Glasmio `GlassAppearance.reduceTransparency` 同步。 */
 val LocalReduceTransparency = staticCompositionLocalOf { false }
 
-/** 将用户选择的玻璃材质档位映射到 Glasmio 原生 `NavigationGlassMaterial`。 */
+/** 将用户选择的玻璃材质档位映射到 Glasmio 原生 `NavigationGlassMaterial`（供底部悬浮胶囊栏使用）。 */
 @Composable
 @ReadOnlyComposable
 fun activeGlasmioMaterial(large: Boolean = false): NavigationGlassMaterial = when (LocalGlassMaterialMode.current) {
@@ -50,8 +50,9 @@ fun activeGlasmioMaterial(large: Boolean = false): NavigationGlassMaterial = whe
 }
 
 /**
- * iOS 27 3D 立体光泽彩色圆角图标底座（内置纯正 Apple SF Symbols `SfIcon`）：
- * 连续超椭圆曲线 + 顶部柔光渐变 + 内倒角高光边 + 彩色环境投影，用于首页快捷入口、工具页、我的与设置页。
+ * Apple Style 极简图标块（严格遵守无渐变、黑白灰 + Apple 蓝克制规范）：
+ * 纯平 Apple 灰底座（#F5F5F7 / 深色 #2C2C2E）+ 极细轮廓 + 克制单色 Apple SF Symbol（默认 Apple 蓝 #0071E3，
+ * 仅在明确状态语义时使用 Apple 绿 #34C759 / Apple 红 #FF3B30 / 中性灰）。
  */
 @Composable
 fun Ios3dIconTile(
@@ -62,170 +63,118 @@ fun Ios3dIconTile(
     size: Dp = 40.dp,
     iconSize: Dp = 20.dp,
     cornerRadius: Dp = (size.value * 0.28f).dp,
-    iconTint: Color = Color.White,
+    iconTint: Color = Color.Unspecified,
     contentDescription: String? = null,
+    interactionSource: MutableInteractionSource? = null,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredEndColor = endColor
     val shape = remember(cornerRadius) { ContinuousRoundedRectangle(cornerRadius) }
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.5f
+
+    // 严格限制全页强调色在 Apple 蓝 / 语义绿 / 语义红 / 中性灰之内，杜绝彩虹花哨配色。
+    val resolvedTint = when {
+        iconTint != Color.Unspecified && iconTint != Color.White -> iconTint
+        startColor == Ios3dGradients.Green.first -> scheme.tertiary
+        startColor == Ios3dGradients.Red.first -> scheme.error
+        startColor == Ios3dGradients.Slate.first -> scheme.onSurfaceVariant
+        else -> scheme.primary
+    }
+    val tileBg = if (dark) Color(0xFF2C2C2E) else Color(0xFFF5F5F7)
+    val tileBorder = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+
+    // Contextual Depth：父级按下/交互时图标微放大 1.05x，赋予轻盈视差纵深感。
+    val pressed = interactionSource?.collectIsPressedAsState()?.value == true
+    val iconScale by animateFloatAsState(
+        targetValue = if (pressed && !rememberReduceMotion()) 1.05f else 1f,
+        animationSpec = AppMotion.appleSpec(durationMillis = 320),
+        label = "apple_icon_depth_scale",
+    )
+
     Box(
         modifier = modifier
             .size(size)
-            .shadow(
-                elevation = if (dark) 8.dp else 7.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = startColor.copy(alpha = if (dark) 0.50f else 0.34f),
-                spotColor = endColor.copy(alpha = if (dark) 0.62f else 0.44f),
-            )
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(startColor, endColor),
-                    start = Offset.Zero,
-                    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
-                ),
-            )
-            .drawWithContent {
-                // 顶部 3D 球面高光弧层，赋予立体玻璃按键光泽感
-                val sheenH = this.size.height * 0.48f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.38f),
-                        0.65f to Color.White.copy(alpha = 0.08f),
-                        1f to Color.Transparent,
-                        startY = 0f,
-                        endY = sheenH,
-                    ),
-                    size = Size(this.size.width, sheenH),
-                )
-                drawContent()
-            }
-            .border(
-                width = 0.75.dp,
-                brush = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.62f),
-                    0.5f to Color.White.copy(alpha = 0.14f),
-                    1f to Color.Black.copy(alpha = 0.16f),
-                ),
-                shape = shape,
-            ),
+            .background(tileBg)
+            .border(width = 0.5.dp, color = tileBorder, shape = shape),
         contentAlignment = Alignment.Center,
     ) {
         SfIcon(
             systemName = systemName,
             contentDescription = contentDescription,
             size = iconSize,
-            tint = iconTint,
-            weight = FontWeight.SemiBold,
+            tint = resolvedTint,
+            weight = FontWeight.Medium,
+            modifier = Modifier.graphicsLayer {
+                scaleX = iconScale
+                scaleY = iconScale
+            },
         )
     }
 }
 
 /**
- * 为任意 iOS 27 3D 卡片添加多层空间景深阴影 + 顶部物理高光斜切与微弱底边厚度。
+ * Apple Style 微妙投影与极细轮廓（shadow-[0_4px_12px_rgba(0,0,0,0.08)]）：
+ * 严禁重阴影、彩色光晕或渐变边框，仅用轻盈中性投影与 0.5dp 发丝边勾勒纯白卡片层次。
  */
 @Composable
 fun Modifier.ios3dSurfaceDepth(
     shape: Shape,
-    elevation: Dp = 10.dp,
+    elevation: Dp = 4.dp,
     glowColor: Color? = null,
 ): Modifier {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredGlow = glowColor
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val clear = LocalGlassMaterialMode.current == GlassMaterialMode.CLEAR && !LocalReduceTransparency.current
-    val ambient = glowColor?.copy(alpha = if (dark) 0.34f else 0.20f)
-        ?: Color.Black.copy(alpha = if (dark) 0.46f else 0.10f)
-    val spot = glowColor?.copy(alpha = if (dark) 0.46f else 0.28f)
-        ?: Color.Black.copy(alpha = if (dark) 0.56f else 0.14f)
-    val topSpec = Color.White.copy(
-        alpha = when {
-            dark && clear -> 0.36f
-            dark -> 0.24f
-            clear -> 0.92f
-            else -> 0.84f
-        },
-    )
-    val bottomSpec = if (dark) {
-        Color.White.copy(alpha = 0.08f)
+    val clampedElevation = elevation.coerceIn(0.dp, 5.dp)
+    val shadowAlpha = if (dark) 0.30f else 0.08f
+    val hairline = if (dark) {
+        Color.White.copy(alpha = 0.10f)
     } else {
-        Color.Black.copy(alpha = 0.055f)
+        Color.Black.copy(alpha = 0.05f)
     }
-    val innerBevel = Color.White.copy(
-        alpha = when {
-            dark -> 0.08f
-            clear -> 0.36f
-            else -> 0.28f
-        },
-    )
     return this
         .then(
-            if (elevation > 0.dp) {
+            if (clampedElevation > 0.dp) {
                 Modifier.shadow(
-                    elevation = elevation,
+                    elevation = clampedElevation,
                     shape = shape,
                     clip = false,
-                    ambientColor = ambient,
-                    spotColor = spot,
+                    ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                    spotColor = Color.Black.copy(alpha = shadowAlpha),
                 )
             } else {
                 Modifier
             },
         )
         .clip(shape)
-        .drawWithContent {
-            drawContent()
-            // 顶部 3D 倒角微反光，增强玻璃厚度立体感
-            val bevelH = minOf(size.height * 0.16f, 16.dp.toPx())
-            if (bevelH > 1f) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to innerBevel,
-                        1f to Color.Transparent,
-                        startY = 0f,
-                        endY = bevelH,
-                    ),
-                    size = Size(size.width, bevelH),
-                )
-            }
-        }
         .border(
-            width = 0.85.dp,
-            brush = Brush.verticalGradient(
-                0f to topSpec,
-                0.38f to topSpec.copy(alpha = topSpec.alpha * 0.28f),
-                0.82f to Color.Transparent,
-                1f to bottomSpec,
-            ),
+            width = 0.5.dp,
+            color = hairline,
             shape = shape,
         )
 }
 
 /**
- * iOS 27 3D 立体卡片容器（连续超椭圆 + 立体阴影 + 半透明玻璃光泽面 + 物理弹性按压）。
+ * Apple Style 纯白极简卡片容器（rounded-2xl + 微妙阴影 + active:scale-[0.98] 阻尼按压）。
  */
 @Composable
 fun Ios3dCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
-    elevation: Dp = 10.dp,
+    cornerRadius: Dp = 20.dp,
+    elevation: Dp = 4.dp,
     containerColor: Color = Color.Unspecified,
-    contentColor: Color = GlasmioTheme.colors.content,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
     glowColor: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = remember(cornerRadius) { ContinuousRoundedRectangle(cornerRadius) }
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val reduceTransparency = LocalReduceTransparency.current
-    val clear = LocalGlassMaterialMode.current == GlassMaterialMode.CLEAR && !reduceTransparency
-    val baseFill = if (containerColor == Color.Unspecified) {
-        GlasmioTheme.colors.elevatedBackground
+    val resolvedFill = if (containerColor == Color.Unspecified) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
     } else {
         containerColor
-    }
-    val resolvedFill = when {
-        reduceTransparency -> baseFill.copy(alpha = 1f)
-        clear -> baseFill.copy(alpha = if (dark) 0.56f else 0.64f)
-        else -> baseFill.copy(alpha = if (dark) 0.78f else 0.86f)
     }
 
     if (onClick != null) {
@@ -233,7 +182,7 @@ fun Ios3dCard(
         Surface(
             onClick = onClick,
             modifier = modifier
-                .hyperSpringPress(interaction, pressedScale = 0.975f, shape = shape)
+                .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
                 .ios3dSurfaceDepth(shape = shape, elevation = elevation, glowColor = glowColor),
             shape = shape,
             color = resolvedFill,
@@ -268,13 +217,13 @@ fun Ios3dCard(
     }
 }
 
-/** 胶囊状态徽标（支持 SF Symbol + 半透明活力底色）。 */
+/** Apple Style 胶囊状态徽标（rounded-full + 极简纯色底）。 */
 @Composable
 fun IosGlassPillBadge(
     text: String,
     modifier: Modifier = Modifier,
     systemName: String? = null,
-    containerColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
     val shape = Capsule()
@@ -282,7 +231,6 @@ fun IosGlassPillBadge(
         modifier = modifier
             .clip(shape)
             .background(containerColor)
-            .border(0.6.dp, contentColor.copy(alpha = 0.22f), shape)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -293,13 +241,13 @@ fun IosGlassPillBadge(
                 contentDescription = null,
                 size = 13.dp,
                 tint = contentColor,
-                weight = FontWeight.SemiBold,
+                weight = FontWeight.Medium,
             )
         }
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
             softWrap = false,
@@ -308,37 +256,40 @@ fun IosGlassPillBadge(
 }
 
 /**
- * 3D 磨砂亚克力课程块光泽与顶部倒角高光修饰符（集中在 core.designsystem 以遵循设计契约）。
+ * Apple Style 课表卡片极简边框修饰符（纯平发丝描边，严禁渐变与浮夸高光）。
  */
 fun Modifier.ios3dCourseBlockGloss(
     shape: Shape,
     topGloss: Color,
     rimBrush: Brush,
     isLive: Boolean,
-): Modifier = this
-    .background(
-        Brush.verticalGradient(
-            0f to topGloss,
-            0.45f to Color.Transparent,
-        ),
-    )
-    .border(
-        width = if (isLive) 1.35.dp else 0.75.dp,
-        brush = rimBrush,
+    accentColor: Color = MiuixColors.Blue,
+): Modifier {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredTopGloss = topGloss
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredRimBrush = rimBrush
+    return this.border(
+        width = if (isLive) 1.5.dp else 0.5.dp,
+        color = if (isLive) accentColor else Color.Black.copy(alpha = 0.06f),
         shape = shape,
     )
+}
 
-/** 常用 3D 图标渐变色板（贴近 iOS 原生应用图标质感）。 */
+/**
+ * 严格遵循 Apple Style 配色表（黑白灰 + Apple 蓝 #0071E3 + 语义绿 #34C759 / 语义红 #FF3B30）。
+ * 保留字段名以向后兼容调用方，实际全部映射为纯色克制色板，杜绝渐变与多色杂乱。
+ */
 object Ios3dGradients {
-    val Blue = Color(0xFF38A3FF) to Color(0xFF0066FF)
-    val Indigo = Color(0xFF6366F1) to Color(0xFF4338CA)
-    val Cyan = Color(0xFF22D3EE) to Color(0xFF0284C7)
-    val Teal = Color(0xFF2DD4BF) to Color(0xFF0D9488)
-    val Green = Color(0xFF34D399) to Color(0xFF16A34A)
-    val Orange = Color(0xFFFB923C) to Color(0xFFEA580C)
-    val Amber = Color(0xFFFBBF24) to Color(0xFFD97706)
-    val Pink = Color(0xFFF472B6) to Color(0xFFDB2777)
-    val Red = Color(0xFFF87171) to Color(0xFFDC2626)
-    val Purple = Color(0xFFA78BFA) to Color(0xFF7C3AED)
-    val Slate = Color(0xFF64748B) to Color(0xFF334155)
+    val Blue = MiuixColors.Blue to MiuixColors.Blue
+    val Indigo = MiuixColors.Blue to MiuixColors.Blue
+    val Cyan = MiuixColors.Blue to MiuixColors.Blue
+    val Teal = MiuixColors.Blue to MiuixColors.Blue
+    val Green = MiuixColors.Green to MiuixColors.Green
+    val Orange = MiuixColors.Blue to MiuixColors.Blue
+    val Amber = MiuixColors.Blue to MiuixColors.Blue
+    val Pink = MiuixColors.Blue to MiuixColors.Blue
+    val Red = MiuixColors.ErrorLight to MiuixColors.ErrorLight
+    val Purple = MiuixColors.Blue to MiuixColors.Blue
+    val Slate = MiuixColors.TextMutedLight to MiuixColors.TextMutedLight
 }

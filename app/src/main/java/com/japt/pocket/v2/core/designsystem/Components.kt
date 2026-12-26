@@ -434,39 +434,41 @@ fun HyperPageHeader(
     }
 }
 
-/** Miuix 按钮与输入框通用 12dp 圆润圆角。 */
-val CorporateButtonShape = RoundedCornerShape(AppRadii.Control)
+/** Apple Style 全圆角主/次按钮形状（rounded-full）。 */
+val CorporateButtonShape = RoundedCornerShape(AppRadii.Pill)
 
-/** 物理弹簧按压：按下 90ms 内即时收紧，松手沿物理弹簧自然停稳；液态玻璃下叠加跟手按压柔光。 */
+/** Apple Style 阻尼按压反馈（cubic-bezier(0.25, 0.1, 0.25, 1) + active:scale-[0.98]/[0.96] + 微妙不透明度过渡）。 */
 fun Modifier.hyperSpringPress(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.98f,
     shape: Shape = RoundedCornerShape(AppRadii.Card),
 ): Modifier = composed {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredShape = shape
     val reduceMotion = rememberReduceMotion()
     if (reduceMotion) return@composed this
-    val glass = isLiquidGlass
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (pressed) AppMotion.feedbackSpec() else AppMotion.fastSpatial(),
-        label = "miuix_press_scale",
+        animationSpec = AppMotion.appleSpec(durationMillis = if (pressed) 140 else 360),
+        label = "apple_press_scale",
     )
-    val scaleModifier = this.graphicsLayer {
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = AppMotion.appleSpec(durationMillis = if (pressed) 140 else 360),
+        label = "apple_press_alpha",
+    )
+    this.graphicsLayer {
         scaleX = scale
-        scaleY = if (glass && pressed) scale * 0.992f else scale
-    }
-    if (glass) {
-        scaleModifier.liquidPressGlow(interactionSource = interactionSource, shape = shape)
-    } else {
-        scaleModifier
+        scaleY = scale
+        alpha = pressAlpha
     }
 }
 
 /**
- * iOS 27 3D 立体液态玻璃表面容器：
- * - 常规玻璃模式：多层 3D 空间景深投影 + Glasmio QuartzCore 背板光学折射 + 顶部高光倒角；
- * - 降低透明度模式：自动回退为高对比 3D 实体立体卡片（保留连续超椭圆与物理按压反馈）。
+ * Apple Style 纯白极简表面容器：
+ * 纯白卡片底（#FFFFFF / 深色 #1C1C1E）+ 微妙中性投影 shadow-[0_4px_12px_rgba(0,0,0,0.08)] +
+ * 0.5dp 发丝轮廓，无渐变无杂色；可点击时自动附带 active:scale-[0.98] 阻尼按压。
  */
 @Composable
 fun PrecisionSurface(
@@ -479,31 +481,15 @@ fun PrecisionSurface(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable () -> Unit,
 ) {
-    val reduceTransparency = LocalReduceTransparency.current
-    val glass = isLiquidGlass && !reduceTransparency
-    val stereoElevation = if (elevation > 0.dp) maxOf(elevation, 8.dp) else 0.dp
-    val resolvedContainer = if (glass) {
-        Color.Transparent
-    } else {
-        containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
-    }
-    val surfaceMod = if (glass) {
-        Modifier
-            .ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
-            .liquidGlassSurface(
-                shape = shape,
-                containerColor = containerColor,
-                spec = LiquidGlassPresets.GlassCard,
-            )
-    } else {
-        Modifier.ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
-    }
+    val appleElevation = if (elevation > 0.dp) 4.dp else 0.dp
+    val resolvedContainer = containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
+    val surfaceMod = Modifier.ios3dSurfaceDepth(shape = shape, elevation = appleElevation)
     if (onClick != null) {
         val interaction = interactionSource ?: remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
             modifier = modifier
-                .hyperSpringPress(interaction, pressedScale = 0.975f, shape = shape)
+                .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
                 .then(surfaceMod),
             shape = shape,
             color = resolvedContainer,
@@ -527,7 +513,7 @@ fun PrecisionSurface(
 }
 
 /**
- * iOS 27 3D 立体大圆角卡片（连续超椭圆 22dp + 立体景深投影 + Glasmio 光学折射 + 弹性按压）。
+ * Apple Style 纯白大圆角卡片（rounded-2xl + 大留白内边距 + 微妙投影 + active:scale-[0.98]）。
  */
 @Composable
 fun BentoCard(
@@ -539,31 +525,15 @@ fun BentoCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
-    val reduceTransparency = LocalReduceTransparency.current
-    val glass = isLiquidGlass && !reduceTransparency
-    val stereoElevation = if (elevation > 0.dp) maxOf(elevation, 10.dp) else 0.dp
-    val resolvedContainerColor = if (glass) {
-        Color.Transparent
-    } else {
-        containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
-    }
-    val surfaceModifier = if (glass) {
-        Modifier
-            .ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
-            .liquidGlassSurface(
-                shape = shape,
-                containerColor = containerColor,
-                spec = LiquidGlassPresets.GlassCard,
-            )
-    } else {
-        Modifier.ios3dSurfaceDepth(shape = shape, elevation = stereoElevation)
-    }
+    val appleElevation = if (elevation > 0.dp) 4.dp else 0.dp
+    val resolvedContainerColor = containerColor.opaqueCardColor(MaterialTheme.colorScheme.surface)
+    val surfaceModifier = Modifier.ios3dSurfaceDepth(shape = shape, elevation = appleElevation)
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
             modifier = modifier
-                .hyperSpringPress(interactionSource, pressedScale = 0.975f, shape = shape)
+                .hyperSpringPress(interactionSource, pressedScale = 0.98f, shape = shape)
                 .then(surfaceModifier),
             shape = shape,
             color = resolvedContainerColor,

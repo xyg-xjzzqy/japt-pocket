@@ -52,49 +52,40 @@ fun HyperSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(AppRadii.Control),
+    shape: Shape = RoundedCornerShape(AppRadii.Pill),
     containerColor: Color? = null,
     contentColor: Color? = null,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val glass = isLiquidGlass && !LocalReduceTransparency.current
     val interactionSource = remember { MutableInteractionSource() }
     val baseContainer = if (enabled) {
         containerColor ?: scheme.surfaceContainerLow
     } else {
         scheme.surfaceContainer
     }
-    val container = when {
-        glass && enabled -> Color.Transparent
-        enabled -> baseContainer.opaqueCardColor(scheme.surface)
-        else -> scheme.surfaceContainer
+    val container = if (enabled) {
+        baseContainer.opaqueCardColor(scheme.surface)
+    } else {
+        scheme.surfaceContainer
     }
-    val glassModifier = if (glass && enabled) {
-        Modifier
-            .ios3dSurfaceDepth(shape = shape, elevation = 6.dp)
-            .liquidGlassSurface(
-                shape = shape,
-                containerColor = baseContainer,
-                spec = LiquidGlassPresets.GlassControl,
-            )
-    } else if (enabled) {
-        Modifier.ios3dSurfaceDepth(shape = shape, elevation = 5.dp)
+    val surfaceMod = if (enabled) {
+        Modifier.ios3dSurfaceDepth(shape = shape, elevation = 3.dp)
     } else {
         Modifier
     }
     Surface(
         onClick = onClick,
         modifier = modifier
-            .let { if (enabled) it.hyperSpringPress(interactionSource, shape = shape) else it }
-            .then(glassModifier),
+            .let { if (enabled) it.hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = shape) else it }
+            .then(surfaceMod),
         enabled = enabled,
         shape = shape,
         color = container,
         contentColor = if (enabled) contentColor ?: scheme.primary else scheme.onSurface.copy(alpha = 0.38f),
         tonalElevation = 0.dp,
-        shadowElevation = if (enabled && !glass) AppElevation.Control else 0.dp,
+        shadowElevation = 0.dp,
         interactionSource = interactionSource,
     ) {
         ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
@@ -130,22 +121,11 @@ fun HyperInlineAction(
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val glass = isLiquidGlass && !LocalReduceTransparency.current
     val baseColor = containerColor ?: if (enabled) scheme.primaryContainer else scheme.surfaceContainer
     Surface(
-        modifier = modifier.then(
-            if (glass && enabled) {
-                Modifier.liquidGlassSurface(
-                    shape = shape,
-                    containerColor = baseColor,
-                    spec = LiquidGlassPresets.GlassControl,
-                )
-            } else {
-                Modifier
-            },
-        ),
+        modifier = modifier,
         shape = shape,
-        color = if (glass && enabled) Color.Transparent else baseColor,
+        color = baseColor,
         contentColor = if (enabled) {
             contentColor ?: scheme.onPrimaryContainer
         } else {
@@ -195,7 +175,7 @@ fun HyperTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
-    shape: Shape = ContinuousRoundedRectangle(14.dp),
+    shape: Shape = ContinuousRoundedRectangle(12.dp),
     textStyle: TextStyle = LocalTextStyle.current,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -205,12 +185,12 @@ fun HyperTextField(
     val targetContainer = when {
         isError -> scheme.errorContainer
         !enabled -> scheme.surfaceContainer
-        focused -> scheme.primaryContainer
-        else -> scheme.surfaceContainerLow
+        focused -> scheme.surfaceContainerLowest
+        else -> scheme.surfaceContainer
     }
     val container by animateColorAsState(
         targetValue = targetContainer,
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
         label = "field_container",
     )
     val content = when {
@@ -235,46 +215,35 @@ fun HyperTextField(
         cursorColor = scheme.primary,
         errorCursorColor = scheme.error,
     )
-    val glass = isLiquidGlass && !LocalReduceTransparency.current
-    val elevation by animateDpAsState(
-        targetValue = when {
-            glass -> 0.dp
-            !enabled -> 0.dp
-            focused -> AppElevation.ControlFocused
-            else -> AppElevation.Control
-        },
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
-        label = "field_elevation",
-    )
     val targetBorderColor = when {
         isError -> scheme.error
         focused -> scheme.primary
-        else -> scheme.outlineVariant
+        else -> Color.Transparent
     }
     val borderColor by animateColorAsState(
         targetValue = targetBorderColor,
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(160),
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
         label = "field_border",
     )
-    val glassModifier = if (glass) {
-        Modifier.liquidGlassInput(
-            shape = shape,
-            containerColor = container,
-            focused = focused,
-            isError = isError,
-            accentBorderColor = borderColor,
-            spec = LiquidGlassPresets.GlassInput,
-        )
-    } else {
-        Modifier
-    }
+    val borderWidth by animateDpAsState(
+        targetValue = if (focused || isError) 1.5.dp else 0.dp,
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
+        label = "field_border_width",
+    )
     Surface(
-        modifier = modifier.then(glassModifier),
+        modifier = modifier.then(
+            if (borderWidth > 0.dp) {
+                Modifier.ios3dSurfaceDepth(shape = shape, elevation = 2.dp)
+            } else {
+                Modifier
+            },
+        ),
         shape = shape,
-        color = if (glass) Color.Transparent else container,
+        color = container,
         contentColor = content,
+        border = if (borderWidth > 0.dp) androidx.compose.foundation.BorderStroke(borderWidth, borderColor) else null,
         tonalElevation = 0.dp,
-        shadowElevation = elevation,
+        shadowElevation = 0.dp,
     ) {
         TextField(
             value = value,

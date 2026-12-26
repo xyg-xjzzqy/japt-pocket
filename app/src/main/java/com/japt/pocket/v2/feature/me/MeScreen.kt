@@ -708,6 +708,7 @@ private fun ServiceTile(
                     size = 44.dp,
                     iconSize = 21.dp,
                     cornerRadius = 13.dp,
+                    interactionSource = tileInteraction,
                 )
                 MorphIcon(
                     icon = AppIcons.ChevronRight,

@@ -5,6 +5,7 @@ import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.ios3dCourseBlockGloss
+import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.opaqueCardColor
 import com.japt.pocket.v2.core.designsystem.copyPlainText
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
@@ -543,22 +544,27 @@ private fun HyperHeaderIconButton(
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    PrecisionSurface(
-        onClick = onClick,
-        shape = CircleShape,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        elevation = 0.dp,
-        interactionSource = interactionSource,
-        modifier = Modifier.size(36.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            MorphIcon(
-                icon = icon,
-                contentDescription = contentDescription,
-                size = 19.dp,
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = CircleShape)
+            .ios3dSurfaceDepth(shape = CircleShape, elevation = 3.dp)
+            .background(scheme.surfaceContainerLowest, CircleShape)
+            .clickable(
                 interactionSource = interactionSource,
-            )
-        }
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        MorphIcon(
+            icon = icon,
+            contentDescription = contentDescription,
+            tint = scheme.onSurface,
+            size = 18.dp,
+            interactionSource = interactionSource,
+        )
     }
 }
 
@@ -762,38 +768,29 @@ private fun WeekGridView(
                             val y = rowHeight * (block.rowStart - 1)
                             val h = rowHeight * block.rowSpan
 
-                            val accent = if (state.prefs.colorMode == CourseColorMode.COLORFUL) {
-                                Color(CoursePalette.colorArgbFor(block.session.course))
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                            val fillAlpha = (if (isDark) 0.26f else 0.18f) *
-                                state.prefs.blockAlpha.coerceIn(0.45f, 1.0f)
-                            val bgColor = accent.copy(alpha = fillAlpha)
-                                .opaqueCardColor(MaterialTheme.colorScheme.surface)
-                            val titleColor = if (isDark) {
-                                lerp(accent, Color.White, 0.72f)
-                            } else {
-                                lerp(accent, Color(0xFF0F172A), 0.52f)
-                            }
-                            val roomColor = if (isDark) {
-                                lerp(accent, Color.White, 0.54f).copy(alpha = 0.88f)
-                            } else {
-                                lerp(accent, Color(0xFF334155), 0.42f).copy(alpha = 0.86f)
-                            }
-
                             val isLive = state.prefs.liveOutlineEnabled &&
                                 block.session.date == today &&
                                 NextCourseResolver.isOngoing(block.session, nowTime)
+                            val scheme = MaterialTheme.colorScheme
+                            val accent = if (isLive) {
+                                scheme.primary
+                            } else if (state.prefs.colorMode == CourseColorMode.COLORFUL) {
+                                Color(CoursePalette.colorArgbFor(block.session.course))
+                            } else {
+                                scheme.primary
+                            }
+                            val bgColor = when {
+                                isLive -> scheme.primaryContainer
+                                state.prefs.colorMode == CourseColorMode.SINGLE -> scheme.surfaceContainerLowest
+                                else -> accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+                                    .opaqueCardColor(scheme.surfaceContainerLowest)
+                            }
+                            val titleColor = if (isLive) scheme.primary else scheme.onSurface
+                            val roomColor = scheme.onSurfaceVariant
+
                             val cornerDp = state.prefs.gridRoundness.coerceAtLeast(10).dp
                             val blockShape = ContinuousRoundedRectangle(cornerDp)
                             val blockInteraction = remember { MutableInteractionSource() }
-                            val topGloss = Color.White.copy(alpha = if (isDark) 0.16f else 0.52f)
-                            val rimBrush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (isDark) 0.34f else 0.85f),
-                                0.55f to accent.copy(alpha = if (isLive) 0.55f else 0.18f),
-                                1f to accent.copy(alpha = if (isLive) 0.72f else 0.28f),
-                            )
 
                             Surface(
                                 modifier = Modifier
@@ -801,14 +798,8 @@ private fun WeekGridView(
                                     .width(subWidth)
                                     .height(h)
                                     .padding(spacing / 2)
-                                    .hyperSpringPress(blockInteraction, pressedScale = 0.95f, shape = blockShape)
-                                    .shadow(
-                                        elevation = if (isLive) 10.dp else 4.dp,
-                                        shape = blockShape,
-                                        clip = false,
-                                        ambientColor = accent.copy(alpha = if (isLive) 0.38f else 0.18f),
-                                        spotColor = accent.copy(alpha = if (isLive) 0.52f else 0.28f),
-                                    ),
+                                    .hyperSpringPress(blockInteraction, pressedScale = 0.96f, shape = blockShape)
+                                    .ios3dSurfaceDepth(shape = blockShape, elevation = 3.dp),
                                 shape = blockShape,
                                 color = bgColor,
                                 contentColor = titleColor,
@@ -822,9 +813,10 @@ private fun WeekGridView(
                                         .fillMaxSize()
                                         .ios3dCourseBlockGloss(
                                             shape = blockShape,
-                                            topGloss = topGloss,
-                                            rimBrush = rimBrush,
+                                            topGloss = Color.Transparent,
+                                            rimBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
                                             isLive = isLive,
+                                            accentColor = scheme.primary,
                                         ),
                                 ) {
                                     Column(

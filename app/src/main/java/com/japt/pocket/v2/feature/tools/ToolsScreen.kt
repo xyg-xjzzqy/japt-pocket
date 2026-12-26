@@ -363,6 +363,7 @@ private fun ToolGridItem(
                 size = 48.dp,
                 iconSize = 23.dp,
                 cornerRadius = 14.dp,
+                interactionSource = interaction,
             )
             if (!entry.badge.isNullOrBlank()) {
                 Surface(

@@ -33,59 +33,59 @@ import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 
 /**
- * KernelSU 管理器 Miuix 风格设计令牌（基于 Material 3）：
- * 浅灰画布（#F7F7F7）/ 纯黑 OLED 深色（#000000）+ 轻阴影纯白大圆角卡片 + 柔和 Miuix 蓝（#3482FF）。
+ * Apple Style 极简设计令牌（严格遵循黑白灰 + Apple 蓝克制配色、无渐变、大留白）：
+ * Apple 灰画布（#F5F5F7）/ 纯黑深色（#000000）+ 纯白卡片（#FFFFFF）+ Apple 蓝（#0071E3）。
  */
 object MiuixColors {
-    val Blue = Color(0xFF3482FF)
-    val BlueDarkMode = Color(0xFF458EFF)
-    val HeroBlueBg = Color(0xFFE8F1FF)
-    val HeroBlueFg = Color(0xFF1449A8)
-    val HeroBlueBgDark = Color(0xFF16243A)
-    val HeroBlueFgDark = Color(0xFFD6E7FF)
+    val Blue = Color(0xFF0071E3)
+    val BlueDarkMode = Color(0xFF0A84FF)
+    val HeroBlueBg = Color(0xFFEAF3FF)
+    val HeroBlueFg = Color(0xFF0071E3)
+    val HeroBlueBgDark = Color(0xFF142338)
+    val HeroBlueFgDark = Color(0xFF64B5FF)
 
-    val CanvasLight = Color(0xFFF7F7F7)
+    val CanvasLight = Color(0xFFF5F5F7)
     val CardLight = Color(0xFFFFFFFF)
-    val InputLight = Color(0xFFF2F3F5)
-    val SurfaceHighLight = Color(0xFFEAECEF)
-    val TextPrimaryLight = Color(0xFF1A1C1E)
-    val TextMutedLight = Color(0xFF767B84)
-    val DividerLight = Color(0xFFE8EAEE)
+    val InputLight = Color(0xFFF5F5F7)
+    val SurfaceHighLight = Color(0xFFE8E8ED)
+    val TextPrimaryLight = Color(0xFF1D1D1F)
+    val TextMutedLight = Color(0xFF86868B)
+    val DividerLight = Color(0xFFE5E5EA)
 
-    val Green = Color(0xFF16A34A)
-    val GreenBgLight = Color(0xFFEAF9F0)
-    val GreenFgLight = Color(0xFF15803D)
-    val GreenDark = Color(0xFF34D399)
-    val GreenBgDark = Color(0xFF122D21)
-    val GreenFgDark = Color(0xFF86EFAC)
+    val Green = Color(0xFF34C759)
+    val GreenBgLight = Color(0xFFEBF9EF)
+    val GreenFgLight = Color(0xFF1D833A)
+    val GreenDark = Color(0xFF30D158)
+    val GreenBgDark = Color(0xFF112C1A)
+    val GreenFgDark = Color(0xFF7BE89A)
 
-    val ErrorLight = Color(0xFFEF4444)
-    val ErrorBgLight = Color(0xFFFDECEC)
-    val ErrorFgLight = Color(0xFFB91C1C)
-    val ErrorDark = Color(0xFFF87171)
-    val ErrorBgDark = Color(0xFF3A181A)
-    val ErrorFgDark = Color(0xFFFECACA)
+    val ErrorLight = Color(0xFFFF3B30)
+    val ErrorBgLight = Color(0xFFFFECEB)
+    val ErrorFgLight = Color(0xFFD70015)
+    val ErrorDark = Color(0xFFFF453A)
+    val ErrorBgDark = Color(0xFF3B1514)
+    val ErrorFgDark = Color(0xFFFFB4AE)
 
     val CanvasDark = Color(0xFF000000)
     val CardDark = Color(0xFF1C1C1E)
-    val InputDark = Color(0xFF262629)
-    val SurfaceHighDark = Color(0xFF2E2E32)
-    val TextPrimaryDark = Color(0xFFF2F2F5)
+    val InputDark = Color(0xFF2C2C2E)
+    val SurfaceHighDark = Color(0xFF3A3A3C)
+    val TextPrimaryDark = Color(0xFFF5F5F7)
     val TextMutedDark = Color(0xFF8E8E93)
-    val DividerDark = Color(0xFF2C2C2F)
+    val DividerDark = Color(0xFF2C2C2E)
 
-    // 液态玻璃主题画布与玻璃容器基色（保留真实明暗亮度，兼容所有对比度与亮度判定）
-    val GlassCanvasLight = Color(0xFFEEF3FA)
+    // 统一采用纯正 Apple 灰 / 纯黑 OLED 画布，严禁蓝紫染色底色
+    val GlassCanvasLight = Color(0xFFF5F5F7)
     val GlassCardLight = Color(0xFFFFFFFF)
-    val GlassInputLight = Color(0xFFE5EDF8)
-    val GlassSurfaceHighLight = Color(0xFFDCE7F6)
-    val GlassDividerLight = Color(0xFFD3DFEE)
+    val GlassInputLight = Color(0xFFEBEBF0)
+    val GlassSurfaceHighLight = Color(0xFFE5E5EA)
+    val GlassDividerLight = Color(0xFFE5E5EA)
 
-    val GlassCanvasDark = Color(0xFF070B14)
-    val GlassCardDark = Color(0xFF161F32)
-    val GlassInputDark = Color(0xFF1D2840)
-    val GlassSurfaceHighDark = Color(0xFF263450)
-    val GlassDividerDark = Color(0xFF25324B)
+    val GlassCanvasDark = Color(0xFF000000)
+    val GlassCardDark = Color(0xFF1C1C1E)
+    val GlassInputDark = Color(0xFF2C2C2E)
+    val GlassSurfaceHighDark = Color(0xFF3A3A3C)
+    val GlassDividerDark = Color(0xFF2C2C2E)
 }
 
 /**
@@ -112,13 +112,13 @@ object AppRadii {
         RoundedCornerShape(inner(outer, inset))
 }
 
-/** Apple 连续超椭圆圆角规范（Glasmio ContinuousRoundedRectangle）：卡片 22dp、Hero 26dp、按钮/输入框 14dp。 */
+/** Apple 精致圆角规范（ContinuousRoundedRectangle）：输入框 12dp、常规容器 16dp、卡片 20dp、Hero 24dp。 */
 val JaptShapes = Shapes(
     extraSmall = ContinuousRoundedRectangle(AppRadii.Badge),
-    small = ContinuousRoundedRectangle(14.dp),
-    medium = ContinuousRoundedRectangle(18.dp),
-    large = ContinuousRoundedRectangle(22.dp),
-    extraLarge = ContinuousRoundedRectangle(26.dp),
+    small = ContinuousRoundedRectangle(12.dp),
+    medium = ContinuousRoundedRectangle(16.dp),
+    large = ContinuousRoundedRectangle(20.dp),
+    extraLarge = ContinuousRoundedRectangle(24.dp),
 )
 
 /**
@@ -143,16 +143,16 @@ object AppElevation {
 fun Color.opaqueCardColor(surface: Color): Color =
     if (alpha >= 1f) this else compositeOver(surface)
 
-/** 全局统一留白与间距规范：留白充足、呼吸感一致。 */
+/** Apple Style 全局大留白与呼吸感间距规范。 */
 object AppSpacing {
-    val ScreenHorizontal = 16.dp
-    val PageTop = 10.dp
-    val PageBottom = 28.dp
-    val SectionGap = 16.dp
-    val ItemGap = 12.dp
-    val SectionLabelGap = 8.dp
-    val CardPadding = 18.dp
-    val HeroPadding = 20.dp
+    val ScreenHorizontal = 20.dp
+    val PageTop = 14.dp
+    val PageBottom = 36.dp
+    val SectionGap = 24.dp
+    val ItemGap = 14.dp
+    val SectionLabelGap = 10.dp
+    val CardPadding = 20.dp
+    val HeroPadding = 24.dp
     val CardRadius = AppRadii.Card
     val HeroRadius = AppRadii.Hero
     val ButtonRadius = AppRadii.Control
@@ -165,40 +165,41 @@ private val BalancedTitleBreak = LineBreak.Heading
 
 val JaptTypography = Typography(
     displaySmall = BaseTypography.displaySmall.copy(
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.5).sp,
-        fontWeight = FontWeight.Bold,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.6).sp,
+        fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
     ),
     headlineMedium = BaseTypography.headlineMedium.copy(
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.4).sp,
-        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.5).sp,
+        fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
     ),
     headlineSmall = BaseTypography.headlineSmall.copy(
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
     ),
     titleLarge = BaseTypography.titleLarge.copy(
         fontSize = 20.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp,
-        fontWeight = FontWeight.Bold,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp,
+        fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
     ),
     titleMedium = BaseTypography.titleMedium.copy(
-        fontSize = 16.sp,
+        fontSize = 17.sp,
         lineHeight = 23.sp,
+        letterSpacing = (-0.2).sp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
@@ -206,30 +207,31 @@ val JaptTypography = Typography(
     titleSmall = BaseTypography.titleSmall.copy(
         fontSize = 15.sp,
         lineHeight = 21.sp,
+        letterSpacing = (-0.1).sp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = TabularDigits,
         lineBreak = BalancedTitleBreak,
     ),
     bodyLarge = BaseTypography.bodyLarge.copy(
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
+        fontSize = 17.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.Normal,
         fontFeatureSettings = TabularDigits,
     ),
     bodyMedium = BaseTypography.bodyMedium.copy(
-        fontSize = 14.sp,
-        lineHeight = 21.sp,
+        fontSize = 15.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.Normal,
         fontFeatureSettings = TabularDigits,
     ),
     bodySmall = BaseTypography.bodySmall.copy(
         fontSize = 13.sp,
-        lineHeight = 19.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.Normal,
         fontFeatureSettings = TabularDigits,
     ),
     labelLarge = BaseTypography.labelLarge.copy(
-        fontSize = 14.sp,
+        fontSize = 15.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Medium,
         fontFeatureSettings = TabularDigits,
@@ -383,10 +385,10 @@ fun JaptPocketTheme(
     val glasmioShapes = remember {
         GlasmioShapes(
             extraSmall = ContinuousRoundedRectangle(AppRadii.Badge),
-            small = ContinuousRoundedRectangle(14.dp),
-            medium = ContinuousRoundedRectangle(18.dp),
-            large = ContinuousRoundedRectangle(22.dp),
-            extraLarge = ContinuousRoundedRectangle(26.dp),
+            small = ContinuousRoundedRectangle(12.dp),
+            medium = ContinuousRoundedRectangle(16.dp),
+            large = ContinuousRoundedRectangle(20.dp),
+            extraLarge = ContinuousRoundedRectangle(24.dp),
         )
     }
     val reduceMotion = observeReduceMotionSystemSetting()

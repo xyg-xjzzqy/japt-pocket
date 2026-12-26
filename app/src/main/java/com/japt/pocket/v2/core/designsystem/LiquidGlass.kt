@@ -403,130 +403,20 @@ object LiquidGlassPresets {
 }
 
 /**
- * 液态玻璃柔彩极光背板画布：
- * 相比平淡单色底板，刻意构建多层次柔和光晕与对角极光色带，让上方每一张玻璃卡片、按钮、
- * 输入框和悬浮底栏在滚动与静止时都能通过 Glasmio 折射着色器真实弯曲并映射底层光影。
+ * Apple Style 纯净画布：
+ * 严格遵循无渐变约束，浅色使用纯平 Apple 灰（#F5F5F7）、深色使用纯黑（#000000），
+ * 让纯白卡片、微妙投影与大留白成为视觉主角。
  */
 @Composable
 fun LiquidGlassAmbientCanvas(
     modifier: Modifier = Modifier,
     animate: Boolean = true,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val dark = scheme.background.luminance() < 0.5f
-    val clearMode = LocalGlassMaterialMode.current == GlassMaterialMode.CLEAR
-    val reduceMotion = rememberReduceMotion()
-    val phase = if (!animate || reduceMotion) {
-        0f
-    } else {
-        val infinite = rememberInfiniteTransition(label = "liquid_ambient")
-        val animated by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 18_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "liquid_ambient_phase",
-        )
-        animated
-    }
-
-    val intensityBoost = if (clearMode) 1.18f else 1.0f
-    val baseBg = scheme.background
-    val primaryGlow = scheme.primary.copy(alpha = ((if (dark) 0.44f else 0.30f) * intensityBoost).coerceAtMost(0.65f))
-    val cyanRibbon = Color(0xFF38BDF8).copy(alpha = ((if (dark) 0.30f else 0.24f) * intensityBoost).coerceAtMost(0.50f))
-    val violetAurora = Color(0xFF8B5CF6).copy(alpha = ((if (dark) 0.34f else 0.20f) * intensityBoost).coerceAtMost(0.52f))
-    val mintHighlight = scheme.tertiary.copy(alpha = ((if (dark) 0.24f else 0.18f) * intensityBoost).coerceAtMost(0.42f))
-    val pearlBeam = if (dark) {
-        Color(0xFF60A5FA).copy(alpha = 0.16f)
-    } else {
-        Color.White.copy(alpha = 0.58f)
-    }
-
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredAnimate = animate
+    val baseBg = MaterialTheme.colorScheme.background
     Canvas(modifier = modifier) {
         drawRect(color = baseBg)
-        val w = size.width
-        val h = size.height
-        val driftX = sin(phase) * w * 0.055f
-        val driftY = cos(phase) * h * 0.036f
-
-        // 1. 对角丝滑极光底带（赋予滚动列表上中下每一张卡片可见的边缘折射梯度）
-        drawRect(
-            brush = Brush.linearGradient(
-                0.0f to primaryGlow.copy(alpha = primaryGlow.alpha * 0.45f),
-                0.30f to cyanRibbon.copy(alpha = cyanRibbon.alpha * 0.42f),
-                0.62f to violetAurora.copy(alpha = violetAurora.alpha * 0.48f),
-                1.0f to primaryGlow.copy(alpha = primaryGlow.alpha * 0.38f),
-                start = Offset(0f, driftY),
-                end = Offset(w, h - driftY),
-            ),
-        )
-
-        // 2. 左上主题主光斑
-        val c1 = Offset(w * 0.12f + driftX, h * 0.10f + driftY)
-        val r1 = maxOf(w, h) * 0.56f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(primaryGlow, Color.Transparent),
-                center = c1,
-                radius = r1,
-            ),
-            radius = r1,
-            center = c1,
-        )
-
-        // 3. 右上偏中冰青折射光池
-        val c2 = Offset(w * 0.88f - driftX * 0.9f, h * 0.32f - driftY * 0.8f)
-        val r2 = maxOf(w, h) * 0.50f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(cyanRibbon, Color.Transparent),
-                center = c2,
-                radius = r2,
-            ),
-            radius = r2,
-            center = c2,
-        )
-
-        // 4. 左中偏下薰衣草极光池（为中部列表卡片边缘提供冷暖色散反差）
-        val c3 = Offset(w * 0.16f - driftX * 0.7f, h * 0.60f + driftY * 0.8f)
-        val r3 = maxOf(w, h) * 0.52f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(violetAurora, Color.Transparent),
-                center = c3,
-                radius = r3,
-            ),
-            radius = r3,
-            center = c3,
-        )
-
-        // 5. 右下清新薄荷-蓝光晕（承托悬浮底栏与底部卡片）
-        val c4 = Offset(w * 0.74f + driftX * 0.6f, h * 0.86f - driftY * 0.6f)
-        val r4 = maxOf(w, h) * 0.48f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(mintHighlight, Color.Transparent),
-                center = c4,
-                radius = r4,
-            ),
-            radius = r4,
-            center = c4,
-        )
-
-        // 6. 中央柔白高光丝带（在卡片超椭圆边缘折射出清晰玻璃厚度感）
-        val cBeam = Offset(w * 0.52f + driftX * 0.4f, h * 0.44f - driftY * 0.5f)
-        val rBeam = maxOf(w, h) * 0.38f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(pearlBeam, Color.Transparent),
-                center = cBeam,
-                radius = rBeam,
-            ),
-            radius = rBeam,
-            center = cBeam,
-        )
     }
 }
 

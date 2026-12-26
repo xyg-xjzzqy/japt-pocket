@@ -250,7 +250,7 @@ internal fun MeProfileAvatar(
         Surface(
             shape = CircleShape,
             color = Color.White,
-            shadowElevation = 8.dp,
+            shadowElevation = 4.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(
@@ -267,50 +267,21 @@ internal fun MeProfileAvatar(
                         modifier = Modifier.matchParentSize(),
                     )
                 } else {
-                    Canvas(modifier = Modifier.matchParentSize()) {
-                        val gradient = if (darkTheme) {
-                            listOf(Color(0xFF2E80D8), Color(0xFF169B91))
-                        } else {
-                            listOf(Color(0xFF4E9DF2), Color(0xFF32BFA8))
-                        }
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = gradient,
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height),
-                            ),
-                            size = size,
-                        )
-                        // 克制的两片扁平面高光，让首字头像在白色描边内更通透。
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.16f),
-                            radius = size.width * 0.48f,
-                            center = Offset(size.width * 0.22f, size.height * 0.16f),
-                        )
-                        drawCircle(
-                            color = Color(0xFF0D5D72).copy(alpha = 0.10f),
-                            radius = size.width * 0.42f,
-                            center = Offset(size.width * 0.92f, size.height * 0.94f),
-                        )
-                        drawArc(
-                            color = Color.White.copy(alpha = 0.22f),
-                            startAngle = -68f,
-                            sweepAngle = 138f,
-                            useCenter = false,
-                            topLeft = Offset(size.width * 0.10f, size.height * 0.10f),
-                            size = Size(size.width * 0.80f, size.height * 0.80f),
-                            style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round),
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(if (darkTheme) Color(0xFF2C2C2E) else Color(0xFF1D1D1F)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = initial,
+                            color = Color.White,
+                            fontSize = 32.sp,
+                            lineHeight = 36.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
                         )
                     }
-                    Text(
-                        text = initial,
-                        color = Color.White,
-                        fontSize = 32.sp,
-                        lineHeight = 36.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
                 }
             }
         }
@@ -341,17 +312,11 @@ internal fun MeCoverArtwork(
                 modifier = Modifier.matchParentSize(),
             )
         }
-        // 顶部与底部压暗，保证白色标题、按钮在照片不同明暗区域上始终清晰。
+        // 统一平涂轻遮罩（无渐变），保证顶部白色标题与胶囊按钮在任意明暗封面上清晰可读。
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color(0x99081722),
-                        0.45f to Color(0x26081722),
-                        1f to Color(0x73081722),
-                    ),
-                ),
+                .background(Color.Black.copy(alpha = 0.28f)),
         )
     }
 }

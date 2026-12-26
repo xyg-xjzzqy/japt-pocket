@@ -600,6 +600,7 @@ private fun QuickShortcutTile(
                     size = 44.dp,
                     iconSize = 21.dp,
                     cornerRadius = 13.dp,
+                    interactionSource = tileInteraction,
                 )
                 QuickEditBadge(
                     visible = editing,

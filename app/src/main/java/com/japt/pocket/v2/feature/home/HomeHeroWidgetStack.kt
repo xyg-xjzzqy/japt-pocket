@@ -572,13 +572,15 @@ private fun NextClassHeroCard(
     val roomLabel = course.course.room.ifBlank { "教室待定" }
     val courseName = course.course.name.ifBlank { "未命名课程" }
     val interaction = remember { MutableInteractionSource() }
-
-    val glass = isLiquidGlass
-    val heroShape = remember { ContinuousRoundedRectangle(26.dp) }
+    val heroShape = remember { ContinuousRoundedRectangle(24.dp) }
+    val stageBg = Color(0xFF1D1D1F)
+    val accentBlue = MaterialTheme.colorScheme.primary
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredPalette = palette
     Surface(
         onClick = onClick,
         shape = heroShape,
-        color = Color.Transparent,
+        color = stageBg,
         contentColor = Color.White,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -586,123 +588,96 @@ private fun NextClassHeroCard(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = HomeHeroCardMinHeight)
-            .hyperSpringPress(interaction, shape = heroShape)
-            .ios3dSurfaceDepth(
-                shape = heroShape,
-                elevation = 16.dp,
-                glowColor = palette.backgroundStart,
-            ),
+            .hyperSpringPress(interaction, pressedScale = 0.98f, shape = heroShape)
+            .ios3dSurfaceDepth(shape = heroShape, elevation = 4.dp),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .heightIn(min = HomeHeroCardMinHeight)
-                .then(
-                    if (glass) {
-                        Modifier.liquidGlassAmbientBackdrop(
-                            shape = heroShape,
-                            spec = LiquidGlassPresets.GlassHero,
-                            tintColor = palette.backgroundStart.copy(alpha = 0.72f),
-                        )
-                    } else {
-                        Modifier.background(
-                            Brush.linearGradient(
-                                colors = listOf(palette.backgroundStart, palette.backgroundEnd),
-                            ),
-                        )
-                    },
-                ),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // 右上柔和光晕只参与背景层次，不拦截点击也不进入语义树。
-            Canvas(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clearAndSetSemantics { },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (size.width <= 0f || size.height <= 0f) return@Canvas
-                // 光晕贴近右下角插画背后，避开右上倒计时胶囊，保证白色小字的对比度。
-                val center = Offset(size.width * 0.88f, size.height * 0.74f)
-                val radius = size.width * 0.45f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            palette.glow.copy(alpha = 0.22f),
-                            palette.glow.copy(alpha = 0.05f),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    MorphIcon(
+                        icon = AppIcons.Schedule,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.78f),
+                        size = 15.dp,
+                    )
+                    Text(
+                        text = "下一节",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = accentBlue,
+                    contentColor = Color.White,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color.White),
+                        )
+                        Text(
+                            text = countdownLabel,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .heightIn(min = HomeHeroCardMinHeight)
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .fillMaxWidth()
+                    .padding(top = 14.dp),
             ) {
+                Text(
+                    text = courseName,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    letterSpacing = (-0.4).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        MorphIcon(
-                            icon = AppIcons.Schedule,
-                            contentDescription = null,
-                            tint = Color.White,
-                            size = 15.dp,
-                        )
-                        Text(
-                            text = "下一节",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    CountdownCapsule(label = countdownLabel, palette = palette)
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = courseName,
-                            color = Color.White,
-                            fontSize = 21.sp,
-                            lineHeight = 27.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        NextClassMetaRow(icon = AppIcons.Schedule, text = timeLabel)
-                        Spacer(Modifier.height(6.dp))
-                        NextClassMetaRow(icon = AppIcons.LocationOn, text = roomLabel)
-                    }
-                    CampusClockTowerIllustration(
-                        palette = palette,
-                        modifier = Modifier
-                            .width(112.dp)
-                            .height(102.dp)
-                            .clearAndSetSemantics { },
-                    )
+                    NextClassMetaRow(icon = AppIcons.Schedule, text = timeLabel)
+                    NextClassMetaRow(icon = AppIcons.LocationOn, text = roomLabel)
                 }
             }
         }

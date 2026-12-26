@@ -63,8 +63,17 @@ object AppMotion {
     /** 附属信息：更缓的起步、更稳的收势，比主运动晚半拍却不抢戏。 */
     val FollowEase: Easing = CubicBezierEasing(0.18f, 0f, 0.22f, 1f)
 
+    /** Apple Style 丝滑减速曲线：cubic-bezier(0.25, 0.1, 0.25, 1.0)，克制优雅零浮夸回弹。 */
+    val AppleEase: Easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+
+    /** Apple Style 标准过渡补间（默认 500ms 丝滑减速，交互按压可用 260ms）。 */
+    fun <T> appleSpec(durationMillis: Int = 500): TweenSpec<T> = tween(
+        durationMillis = durationMillis.coerceAtLeast(0),
+        easing = AppleEase,
+    )
+
     /** Material 3 强调减速曲线：零反向回拉，起手即动、收势干脆，适合页面转场与面板展开。 */
-    val SmoothEase: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val SmoothEase: Easing = AppleEase
 
     /** 单峰克制回弹：快速接近目标，越过最多约 7%，再平滑收回到精确目标。 */
     val RestrainedReboundEase: Easing = Easing { progress -> restrainedRebound(progress) }

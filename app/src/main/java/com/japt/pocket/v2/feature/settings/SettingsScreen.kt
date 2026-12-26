@@ -285,12 +285,12 @@ fun SettingsScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "iOS 27 液态玻璃材质",
+                                text = "底栏材质",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Glasmio 原生光学折射引擎",
+                                text = "调节底部悬浮栏通透度",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -322,7 +322,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "改用高对比实体 3D 卡片，提升可读性",
+                                text = "使用实底底栏，增强文字可读性",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -460,11 +460,13 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            MorphIcon(
-                                AppIcons.CalendarMonthFilled,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                size = 22.dp,
+                            Ios3dIconTile(
+                                systemName = "calendar",
+                                startColor = Ios3dGradients.Blue.first,
+                                endColor = Ios3dGradients.Blue.second,
+                                size = 36.dp,
+                                iconSize = 18.dp,
+                                cornerRadius = 10.dp,
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("课表与作息设置", style = MaterialTheme.typography.titleSmall)
@@ -498,11 +500,13 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                MorphIcon(
-                                    AppIcons.AccountCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    size = 22.dp,
+                                Ios3dIconTile(
+                                    systemName = "person.crop.circle.fill",
+                                    startColor = Ios3dGradients.Blue.first,
+                                    endColor = Ios3dGradients.Blue.second,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 10.dp,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("账号中心", style = MaterialTheme.typography.titleSmall)
@@ -529,11 +533,13 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                MorphIcon(
-                                    AppIcons.Notifications,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    size = 22.dp,
+                                Ios3dIconTile(
+                                    systemName = "bell.fill",
+                                    startColor = Ios3dGradients.Blue.first,
+                                    endColor = Ios3dGradients.Blue.second,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 10.dp,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("通知与提醒", style = MaterialTheme.typography.titleSmall)
@@ -560,11 +566,13 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                MorphIcon(
-                                    AppIcons.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    size = 22.dp,
+                                Ios3dIconTile(
+                                    systemName = "lock.shield.fill",
+                                    startColor = Ios3dGradients.Blue.first,
+                                    endColor = Ios3dGradients.Blue.second,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 10.dp,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("账号安全与隐私", style = MaterialTheme.typography.titleSmall)

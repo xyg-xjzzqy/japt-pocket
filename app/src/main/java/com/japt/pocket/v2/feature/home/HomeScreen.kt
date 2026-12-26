@@ -689,10 +689,9 @@ private fun WeatherMiniPill(
 }
 
 /**
- * KernelSU 管理器 Miuix 风格顶部醒目状态 Hero 横幅：
- * 大圆角（20dp、无描边无阴影、留白充足），背景按本地时间在清爽晴空白昼与深蓝星夜之间
- * 平滑切换；状态图标、徽标与三端胶囊同步适配当前时段的前景对比度，登录过期等异常语义由
- * 警告图标与红色状态药丸保留。
+ * Apple Style 首页状态主卡：
+ * 纯白卡片（#FFFFFF / 深色 #1C1C1E）+ 微妙中性阴影 + 大留白；
+ * 严格遵循黑白灰 + Apple 蓝/绿/红语义克制规范，彻底去除彩色渐变背景。
  */
 @Composable
 internal fun CampusHeroStatusCard(
@@ -708,19 +707,18 @@ internal fun CampusHeroStatusCard(
     val connectedCount = listOf(casOk, zfOk, cardOk).count { it }
     val coreHealthy = casOk && zfOk
 
-    // 与首页时钟同步，每分钟按新的校园时间重新解析；过渡区间颜色连续变化，不整点硬切。
-    val banner = remember(state.clockTickMillis / 60_000L) { HomeTimeTheme.at(state.clockTickMillis) }
-    val palette = banner.palette
-    val contentColor = palette.content
+    val scheme = MaterialTheme.colorScheme
+    val contentColor = scheme.onSurface
     val badgeBg = when {
-        state.requiresCasLogin -> MaterialTheme.colorScheme.error
-        coreHealthy || connectedCount > 0 -> palette.accent
-        else -> palette.glassStrong
+        state.requiresCasLogin -> scheme.errorContainer
+        coreHealthy -> scheme.tertiaryContainer
+        else -> scheme.surfaceContainer
     }
     val badgeTint = when {
-        state.requiresCasLogin -> MaterialTheme.colorScheme.onError
-        coreHealthy || connectedCount > 0 -> palette.onAccent
-        else -> palette.content
+        state.requiresCasLogin -> scheme.error
+        coreHealthy -> scheme.tertiary
+        connectedCount > 0 -> scheme.primary
+        else -> scheme.onSurfaceVariant
     }
     val statusSfSymbol = when {
         state.requiresCasLogin -> "exclamationmark.triangle.fill"
@@ -776,36 +774,27 @@ internal fun CampusHeroStatusCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-    val heroShape = remember { ContinuousRoundedRectangle(26.dp) }
+    val heroShape = remember { ContinuousRoundedRectangle(24.dp) }
     Surface(
         onClick = heroAction,
         shape = heroShape,
-        color = Color.Transparent,
+        color = scheme.surfaceContainerLowest,
         contentColor = contentColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
-            .hyperSpringPress(interaction, shape = heroShape)
-            .ios3dSurfaceDepth(
-                shape = heroShape,
-                elevation = 16.dp,
-                glowColor = palette.accent,
-            ),
+            .hyperSpringPress(interaction, pressedScale = 0.98f, shape = heroShape)
+            .ios3dSurfaceDepth(shape = heroShape, elevation = 4.dp),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            HomeTimeBannerBackground(
-                visual = banner,
-                modifier = Modifier.matchParentSize(),
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .heightIn(min = HomeHeroCardMinHeight)
-                    .padding(AppSpacing.HeroPadding),
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-            ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .heightIn(min = HomeHeroCardMinHeight)
+                .padding(AppSpacing.HeroPadding),
+            verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -815,15 +804,15 @@ internal fun CampusHeroStatusCard(
                     shape = CircleShape,
                     color = badgeBg,
                     contentColor = badgeTint,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(46.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         SfIcon(
                             systemName = statusSfSymbol,
                             contentDescription = null,
                             tint = badgeTint,
-                            size = 22.dp,
-                            weight = FontWeight.SemiBold,
+                            size = 21.dp,
+                            weight = FontWeight.Medium,
                         )
                     }
                 }
@@ -831,16 +820,15 @@ internal fun CampusHeroStatusCard(
                     Text(
                         text = statusTitle,
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = primaryLine,
                         style = MaterialTheme.typography.bodySmall.tabular(),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        color = contentColor.copy(alpha = 0.84f),
+                        color = scheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -848,9 +836,7 @@ internal fun CampusHeroStatusCard(
                         Text(
                             text = secondaryLine,
                             style = MaterialTheme.typography.labelSmall.tabular(),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = contentColor.copy(alpha = 0.72f),
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -859,28 +845,28 @@ internal fun CampusHeroStatusCard(
                 when {
                     state.requiresCasLogin -> StatusPill(
                         text = "需重登",
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.error,
+                        containerColor = scheme.errorContainer,
+                        contentColor = scheme.error,
                         showDot = true,
-                        dotColor = MaterialTheme.colorScheme.error,
+                        dotColor = scheme.error,
                     )
                     coreHealthy -> StatusPill(
                         text = "正常",
-                        containerColor = palette.glassStrong,
-                        contentColor = palette.content,
+                        containerColor = scheme.tertiaryContainer,
+                        contentColor = scheme.onTertiaryContainer,
                         showDot = true,
-                        dotColor = palette.positive,
+                        dotColor = scheme.tertiary,
                     )
                     else -> MorphIcon(
                         icon = AppIcons.ChevronRight,
                         contentDescription = null,
-                        tint = contentColor.copy(alpha = 0.6f),
-                        size = 20.dp,
+                        tint = scheme.onSurfaceVariant,
+                        size = 18.dp,
                     )
                 }
             }
 
-            // 底部三端状态圆润轻块（12dp 圆角、无描边、清晰状态圆点）
+            // 底部三端状态极简胶囊（Apple 灰底 + Apple 绿/灰状态圆点）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -889,24 +875,20 @@ internal fun CampusHeroStatusCard(
                     label = "统一认证",
                     connected = casOk,
                     onClick = { if (!casOk) onOpenLogin(AuthKind.CAS) else onOpenAcademic() },
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
                     label = "教务",
                     connected = zfOk,
                     onClick = { if (!zfOk) onOpenLogin(AuthKind.ZF) else onOpenAcademic() },
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
                 HeroServiceChip(
                     label = "校园卡",
                     connected = cardOk,
                     onClick = onOpenCampusCard,
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                 )
-            }
             }
         }
     }
@@ -917,21 +899,23 @@ private fun HeroServiceChip(
     label: String,
     connected: Boolean,
     onClick: () -> Unit,
-    palette: HomeBannerPalette,
     modifier: Modifier = Modifier,
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(AppRadii.Control),
-        color = palette.glass,
-        contentColor = if (connected) palette.content else palette.content.copy(alpha = 0.74f),
+        shape = RoundedCornerShape(AppRadii.Pill),
+        color = scheme.surfaceContainer,
+        contentColor = if (connected) scheme.onSurface else scheme.onSurfaceVariant,
         tonalElevation = 0.dp,
-        // 这三个胶囊本身是半透明玻璃色；再叠投影会在胶囊下方透出一块暗色矩形。
-        // 它们位于大卡片内部，靠玻璃底色和状态圆点表达层级即可，不再单独投影。
         shadowElevation = 0.dp,
-        modifier = modifier.semantics {
-            stateDescription = if (connected) "已连接" else "未连接"
-        },
+        interactionSource = interaction,
+        modifier = modifier
+            .hyperSpringPress(interaction, pressedScale = 0.96f, shape = RoundedCornerShape(AppRadii.Pill))
+            .semantics {
+                stateDescription = if (connected) "已连接" else "未连接"
+            },
     ) {
         Row(
             modifier = Modifier
@@ -945,14 +929,14 @@ private fun HeroServiceChip(
                     .size(6.dp)
                     .clip(CircleShape)
                     .background(
-                        if (connected) palette.positive else palette.content.copy(alpha = 0.32f),
+                        if (connected) scheme.tertiary else scheme.onSurfaceVariant.copy(alpha = 0.35f),
                     ),
             )
             Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
