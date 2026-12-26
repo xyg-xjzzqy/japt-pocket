@@ -776,6 +776,27 @@ private fun ParcelAccountCard(
                                 color = colors.onErrorContainer,
                             )
                         }
+                        // 顺丰身份码基于永久静态段本地离线生成，即使列表会话过期也保留一键出示入口。
+                        if (state.platform == Platform.SF && state.supportsIdentityCode) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primary.copy(alpha = 0.12f))
+                                    .clickable(role = Role.Button, onClick = onShowIdentity)
+                                    .semantics { contentDescription = "${state.platform.label}取件身份码" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "身份码",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     } else {
                         Box(
                             modifier = Modifier

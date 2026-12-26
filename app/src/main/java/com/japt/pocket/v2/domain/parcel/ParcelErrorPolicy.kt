@@ -79,6 +79,7 @@ object ParcelErrorPolicy {
     )
 
     private val LOGIN_WORDS = listOf(
+        "100111", "用户信息失效", "请退出重新进入", "身份失效", "登录信息失效",
         "未登录", "请登录", "请先登录", "重新登录", "登录失效", "登录已失效", "登录已过期", "登录过期",
         "会话失效", "会话已失效", "notlogin", "needlogin", "nologin",
         "session_expired", "session expired", "sessionexpired",

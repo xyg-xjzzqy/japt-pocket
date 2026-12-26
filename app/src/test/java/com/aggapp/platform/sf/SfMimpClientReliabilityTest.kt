@@ -53,7 +53,30 @@ class SfMimpClientReliabilityTest {
         }
         assertTrue(SfMimpClient.classifyMimpFailure(unauth, "查询失败") is PlatformError.NeedRelogin)
 
+        // 顺丰 MIMP 真实线上失效信封（2026-12 实测）：100111 用户信息失效，请退出重新进入
+        val liveExpired = buildJsonObject {
+            put("success", false)
+            put("notSuccess", true)
+            put("errorCode", "100111")
+            put("errorMessage", "用户信息失效，请退出重新进入")
+        }
+        assertTrue(SfMimpClient.classifyMimpFailure(liveExpired, "查询顺丰待取件失败") is PlatformError.NeedRelogin)
+
         val silent = buildJsonObject { put("success", false) }
         assertTrue(SfMimpClient.classifyMimpFailure(silent, "查询失败") is PlatformError.NeedRelogin)
+    }
+
+    @Test
+    fun extractWaybillArray_acceptsDirectArrayAndWrappedObject() {
+        val wrapped = buildJsonObject {
+            put(
+                "list",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(buildJsonObject { put("pickUpCode", "1-2-3") })
+                },
+            )
+        }
+        assertEquals(1, SfMimpClient.extractWaybillArray(wrapped).size)
+        assertEquals(0, SfMimpClient.extractWaybillArray(null).size)
     }
 }

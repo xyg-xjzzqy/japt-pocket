@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -166,7 +167,7 @@ internal class SfMimpClient(private val http: OkHttpClient) {
         val res = exec(req)
         val updatedCookie = mergeCookieHeader(cookieHeader, res.setCookies)
         if (res.env.optBool("success") == true) {
-            (res.env["obj"] as? JsonArray ?: JsonArray(emptyList())) to updatedCookie
+            extractWaybillArray(res.env["obj"]) to updatedCookie
         } else {
             throw classifyMimpFailure(res.env, "查询顺丰待取件失败")
         }
@@ -293,8 +294,19 @@ internal class SfMimpClient(private val http: OkHttpClient) {
             return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
         }
 
+        internal fun extractWaybillArray(obj: JsonElement?): JsonArray = when (obj) {
+            is JsonArray -> obj
+            is JsonObject -> WAYBILL_ARRAY_KEYS.firstNotNullOfOrNull { key -> obj[key] as? JsonArray }
+                ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+
+        private val WAYBILL_ARRAY_KEYS = listOf("list", "records", "waybillList", "rows", "data")
+
         private val RATE_KEYWORDS = listOf("频繁", "限流", "太快", "rate", "limit", "too many", "frequent")
         private val AUTH_KEYWORDS = listOf(
+            "100111", "用户信息失效", "请退出重新进入", "请重新进入", "用户未登录",
+            "身份失效", "身份已失效", "登录信息失效", "登录状态失效", "凭证失效", "凭证已失效",
             "未登录", "请登录", "重新登录", "登录失效", "登录已失效", "登录过期", "登录已过期",
             "会话失效", "会话已失效", "会话过期", "session", "token", "unlogin", "nologin",
             "not login", "notlogin", "auth", "401", "403", "s0001", "a0001", "sso",
