@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.japt.pocket.v2.core.designsystem.DarkMode
+import com.japt.pocket.v2.core.designsystem.GlassMaterialMode
 import com.japt.pocket.v2.core.designsystem.LabeledEnum
 import com.japt.pocket.v2.core.designsystem.SchemeVariant
 import com.japt.pocket.v2.core.designsystem.ThemePreset
@@ -82,6 +83,11 @@ internal fun visualStyleOrDefault(raw: String?): VisualStyle = when (raw) {
     else -> VisualStyle.MIUIX
 }
 
+internal fun glassMaterialModeOrDefault(raw: String?): GlassMaterialMode = when (raw) {
+    GlassMaterialMode.CLEAR.name -> GlassMaterialMode.CLEAR
+    else -> GlassMaterialMode.REGULAR
+}
+
 data class UiPrefs(
     val themePreset: ThemePreset = ThemePreset.BLUE,
     val schemeVariant: SchemeVariant = SchemeVariant.TONAL_SPOT,
@@ -116,6 +122,7 @@ data class UiPrefs(
     val homeLayoutHidden: String? = null,
     val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
     val visualStyle: VisualStyle = VisualStyle.MIUIX,
+    val glassMaterialMode: GlassMaterialMode = GlassMaterialMode.REGULAR,
     /** 默认关闭，避免旧版本保存的 themePreset / schemeVariant 在升级后突然改变原有固定配色。 */
     val accentEnabled: Boolean = false,
     /** 校园聊天默认关闭；只有在设置中用聊天密码开启后才在工具页显示入口。 */
@@ -205,6 +212,7 @@ class UiPrefsStore @Inject constructor(
             homeLayoutHidden = p[KEY_HOME_LAYOUT_HIDDEN],
             navBarStyle = navBarStyleOrDefault(p[KEY_NAV_BAR_STYLE]),
             visualStyle = visualStyleOrDefault(p[KEY_VISUAL_STYLE]),
+            glassMaterialMode = glassMaterialModeOrDefault(p[KEY_GLASS_MATERIAL_MODE]),
             accentEnabled = p[KEY_ACCENT_ENABLED] ?: false,
             chatEnabled = p[KEY_CHAT_ENABLED] ?: false,
             screenPrivacyEnabled = p[KEY_SCREEN_PRIVACY] ?: false,
@@ -229,6 +237,7 @@ class UiPrefsStore @Inject constructor(
             prefs[KEY_NAV_BAR_STYLE] = NavBarStyle.FLOATING.name
         }
     }
+    suspend fun setGlassMaterialMode(v: GlassMaterialMode) = store.edit { it[KEY_GLASS_MATERIAL_MODE] = v.name }
     suspend fun setAccentEnabled(v: Boolean) = store.edit { it[KEY_ACCENT_ENABLED] = v }
     suspend fun setChatEnabled(v: Boolean) = store.edit { it[KEY_CHAT_ENABLED] = v }
     suspend fun setScreenPrivacyEnabled(v: Boolean) = store.edit { it[KEY_SCREEN_PRIVACY] = v }
@@ -289,6 +298,7 @@ class UiPrefsStore @Inject constructor(
         val KEY_START_TAB = stringPreferencesKey("start_tab")
         val KEY_NAV_BAR_STYLE = stringPreferencesKey("nav_bar_style")
         val KEY_VISUAL_STYLE = stringPreferencesKey("visual_style")
+        val KEY_GLASS_MATERIAL_MODE = stringPreferencesKey("glass_material_mode")
         val KEY_ACCENT_ENABLED = booleanPreferencesKey("accent_enabled")
         val KEY_CHAT_ENABLED = booleanPreferencesKey("chat_enabled")
         val KEY_SCREEN_PRIVACY = booleanPreferencesKey("screen_privacy_enabled")

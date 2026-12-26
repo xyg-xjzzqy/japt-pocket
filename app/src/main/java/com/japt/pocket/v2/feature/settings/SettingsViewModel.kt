@@ -16,6 +16,7 @@ import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
 import com.japt.pocket.v2.data.prefs.HomeLayoutEditCoordinator
+import com.japt.pocket.v2.core.designsystem.GlassMaterialMode
 import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.core.designsystem.VisualStyle
 import com.japt.pocket.v2.data.prefs.UiPrefs
@@ -164,6 +165,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setVisualStyle(style: VisualStyle) {
         viewModelScope.launch { uiPrefsStore.setVisualStyle(style) }
+    }
+
+    fun setGlassMaterialMode(mode: GlassMaterialMode) {
+        viewModelScope.launch { uiPrefsStore.setGlassMaterialMode(mode) }
     }
 
     fun setAccentEnabled(enabled: Boolean) {

@@ -347,6 +347,7 @@ fun JaptPocketTheme(
     variant: SchemeVariant = SchemeVariant.TONAL_SPOT,
     accentEnabled: Boolean = false,
     visualStyle: VisualStyle = VisualStyle.MIUIX,
+    glassMaterialMode: GlassMaterialMode = GlassMaterialMode.REGULAR,
     content: @Composable () -> Unit,
 ) {
     val dark = when (darkMode) {
@@ -365,6 +366,7 @@ fun JaptPocketTheme(
     CompositionLocalProvider(
         LocalReduceMotion provides reduceMotion,
         LocalVisualStyle provides visualStyle,
+        LocalGlassMaterialMode provides glassMaterialMode,
     ) {
         MaterialTheme(
             colorScheme = scheme,

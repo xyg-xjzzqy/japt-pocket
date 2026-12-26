@@ -45,6 +45,7 @@ keyPassword=***
 ## 开源致谢
 
 - [Kotlin](https://github.com/JetBrains/kotlin) / [Android Jetpack](https://developer.android.com/jetpack) / [Dagger Hilt](https://github.com/google/dagger) / [OkHttp](https://github.com/square/okhttp) / [MaterialKolor](https://github.com/jordond/MaterialKolor) / [ZXing](https://github.com/zxing/zxing)
+- 液态玻璃光学着色器与材质方程参考：[NEORUAA/Glasmio](https://github.com/NEORUAA/Glasmio)（Apache-2.0）
 - 校园生活协议参考：[Andtun02/school-charge-open](https://github.com/Andtun02/school-charge-open)、[zuwei522/perfect-campus_electricity-alert](https://github.com/zuwei522/perfect-campus_electricity-alert)、[yehu-imei/linyu](https://github.com/yehu-imei/linyu)
 - 闪开充电公开查询协议参考：[jasonmumiao/EndlessPower](https://github.com/jasonmumiao/EndlessPower)；应用内充值仅跳转官方小程序，不在应用内收集支付信息
 - 公交查询协议参考：[Lumorian/chelaile-open](https://github.com/Lumorian/chelaile-open)

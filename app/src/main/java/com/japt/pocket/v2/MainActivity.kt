@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
                 variant = prefs.schemeVariant,
                 accentEnabled = prefs.accentEnabled,
                 visualStyle = prefs.visualStyle,
+                glassMaterialMode = prefs.glassMaterialMode,
             ) {
                 AppNavHost(
                     startTab = prefs.startTab,

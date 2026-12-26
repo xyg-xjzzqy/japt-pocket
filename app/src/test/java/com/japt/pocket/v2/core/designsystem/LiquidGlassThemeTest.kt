@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.data.prefs.UiPrefs
+import com.japt.pocket.v2.data.prefs.glassMaterialModeOrDefault
 import com.japt.pocket.v2.data.prefs.visualStyleOrDefault
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -27,6 +28,38 @@ class LiquidGlassThemeTest {
         assertEquals(VisualStyle.MIUIX, visualStyleOrDefault("MIUIX"))
         assertEquals(VisualStyle.MIUIX, visualStyleOrDefault(null))
         assertEquals(VisualStyle.MIUIX, visualStyleOrDefault("LEGACY_OR_UNKNOWN"))
+
+        assertEquals(GlassMaterialMode.REGULAR, UiPrefs().glassMaterialMode)
+        assertEquals(
+            listOf(GlassMaterialMode.REGULAR, GlassMaterialMode.CLEAR),
+            GlassMaterialMode.entries,
+        )
+        assertEquals("标准 Regular", GlassMaterialMode.REGULAR.labelZh)
+        assertEquals("清透 Clear", GlassMaterialMode.CLEAR.labelZh)
+        assertEquals(GlassMaterialMode.CLEAR, glassMaterialModeOrDefault("CLEAR"))
+        assertEquals(GlassMaterialMode.REGULAR, glassMaterialModeOrDefault("REGULAR"))
+        assertEquals(GlassMaterialMode.REGULAR, glassMaterialModeOrDefault(null))
+    }
+
+    @Test
+    fun glasmioMaterialRecipesMatchQuartzCoreEndpoints() {
+        val regLight = GlasmioMaterialRecipe.resolve(isDark = false, mode = GlassMaterialMode.REGULAR)
+        val regDarkSmall = GlasmioMaterialRecipe.resolve(isDark = true, mode = GlassMaterialMode.REGULAR, isLargeSurface = false)
+        val regDarkLarge = GlasmioMaterialRecipe.resolve(isDark = true, mode = GlassMaterialMode.REGULAR, isLargeSurface = true)
+        val clearLight = GlasmioMaterialRecipe.resolve(isDark = false, mode = GlassMaterialMode.CLEAR)
+
+        assertEquals(1.20f, regLight.saturation, 0.001f)
+        assertEquals(0.40f, regLight.black, 0.001f)
+        assertEquals(0.20f, regLight.faceFillAlpha, 0.001f)
+        assertTrue(regLight.outerRefractionOpacity > 0f)
+
+        assertEquals(1.30f, regDarkSmall.saturation, 0.001f)
+        assertTrue(regDarkLarge.luminanceRollOff > regDarkSmall.luminanceRollOff)
+        assertEquals(0f, regDarkSmall.faceFillAlpha, 0.001f)
+
+        assertTrue(clearLight.isClear)
+        assertEquals(0f, clearLight.outerRefractionOpacity, 0.001f)
+        assertTrue(clearLight.blurScale < regLight.blurScale)
     }
 
     @Test
@@ -74,10 +107,13 @@ class LiquidGlassThemeTest {
         assertTrue(hero.blurRadius > 0.dp && hero.refractionAmount > 0.dp)
         assertTrue(topBar.blurRadius > 0.dp)
 
-        // 列表卡片与输入控件不走离屏模糊，保证长列表 120Hz 满帧滑动，同时保持高通透晶莹感。
+        // 列表卡片与控件采样已柔和化的根部极光背板：零离屏模糊开销保证 120Hz 滑动，同时具备真实 Glasmio 边缘折射与色散。
         assertEquals(0.dp, card.blurRadius)
         assertEquals(0.dp, control.blurRadius)
         assertEquals(0.dp, input.blurRadius)
+        assertTrue(card.refractionHeight > 0.dp && card.refractionAmount > 0.dp)
+        assertTrue(control.refractionHeight > 0.dp && control.refractionAmount > 0.dp)
+        assertTrue(input.refractionHeight > 0.dp && input.refractionAmount > 0.dp)
         assertTrue(card.lightTintAlpha <= 0.62f)
         assertTrue(input.lightTintAlpha <= 0.55f)
 
@@ -95,12 +131,21 @@ class LiquidGlassThemeTest {
             "uniform shader content;",
             "uniform float2 size;",
             "uniform float4 cornerRadii;",
+            "uniform float density;",
             "uniform float refractionHeight;",
             "uniform float refractionAmount;",
+            "uniform float outerHeight;",
+            "uniform float outerAmount;",
+            "uniform float outerOpacity;",
             "uniform float depthEffect;",
             "uniform float chromaticAberration;",
+            "uniform float4 faceParams;",
+            "uniform float luminanceRollOff;",
+            "uniform float isDark;",
+            "uniform float isClear;",
+            "uniform float4 tintOverlay;",
         ).forEach { decl ->
-            assertTrue("LIQUID_LENS_AGSL missing $decl", LIQUID_LENS_AGSL.contains(decl))
+            assertTrue("GLASMIO_MATERIAL_AGSL missing $decl", GLASMIO_MATERIAL_AGSL.contains(decl))
         }
 
         listOf(

@@ -86,6 +86,7 @@ import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
+import com.japt.pocket.v2.core.designsystem.GlassMaterialMode
 import com.japt.pocket.v2.core.designsystem.ThemePreset
 import com.japt.pocket.v2.core.designsystem.VisualStyle
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
@@ -283,6 +284,41 @@ fun SettingsScreen(
                                 onClick = { viewModel.setVisualStyle(style) },
                                 label = { Text(style.labelZh) },
                             )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = prefs.visualStyle == VisualStyle.LIQUID_GLASS,
+                        enter = expandVertically(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(),
+                        ) + fadeIn(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.navFadeInSpec(),
+                        ),
+                        exit = shrinkVertically(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                        ) + fadeOut(
+                            animationSpec = if (reduceMotion) snap() else AppMotion.exitSpec(),
+                        ),
+                    ) {
+                        Column(modifier = Modifier.padding(top = 8.dp)) {
+                            Text(
+                                text = "玻璃材质",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GlassMaterialMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = prefs.glassMaterialMode == mode,
+                                        onClick = { viewModel.setGlassMaterialMode(mode) },
+                                        label = { Text(mode.labelZh) },
+                                    )
+                                }
+                            }
                         }
                     }
 

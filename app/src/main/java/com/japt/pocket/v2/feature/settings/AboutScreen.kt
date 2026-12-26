@@ -78,6 +78,7 @@ private val OPEN_SOURCE_ITEMS = listOf(
     OpenSourceItem("Dagger Hilt", "Apache-2.0", "https://github.com/google/dagger"),
     OpenSourceItem("OkHttp", "Apache-2.0", "https://github.com/square/okhttp"),
     OpenSourceItem("MaterialKolor", "Apache-2.0", "https://github.com/jordond/MaterialKolor"),
+    OpenSourceItem("NEORUAA / Glasmio", "Apache-2.0", "https://github.com/NEORUAA/Glasmio"),
     OpenSourceItem("ZXing", "Apache-2.0", "https://github.com/zxing/zxing"),
     OpenSourceItem("Andtun02 / school-charge-open", "MIT", "https://github.com/Andtun02/school-charge-open"),
     OpenSourceItem("zuwei522 / perfect-campus_electricity-alert", "GitHub", "https://github.com/zuwei522/perfect-campus_electricity-alert"),

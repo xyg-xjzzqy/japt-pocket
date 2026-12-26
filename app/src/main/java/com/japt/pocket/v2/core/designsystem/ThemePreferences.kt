@@ -19,6 +19,11 @@ enum class VisualStyle(override val labelZh: String) : LabeledEnum {
     LIQUID_GLASS("液态玻璃"),
 }
 
+enum class GlassMaterialMode(override val labelZh: String) : LabeledEnum {
+    REGULAR("标准 Regular"),
+    CLEAR("清透 Clear"),
+}
+
 enum class ThemePreset(val seedArgb: Int?, override val labelZh: String) : LabeledEnum {
     DYNAMIC(null, "跟随壁纸"),
     BLUE(0xFF1A73E8.toInt(), "晴空蓝"),
