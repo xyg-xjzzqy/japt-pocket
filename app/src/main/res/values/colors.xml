@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background">#FFFBFE</color>
+    <color name="window_background">#F5F5F7</color>
+    <color name="widget_ios_surface">#FFFFFFFF</color>
+    <color name="widget_ios_tile">#FFF5F5F7</color>
+    <color name="widget_ios_border">#14000000</color>
+    <color name="widget_ios_divider">#12000000</color>
+    <color name="widget_ios_text_primary">#FF1D1D1F</color>
+    <color name="widget_ios_text_secondary">#FF6E6E73</color>
+    <color name="widget_ios_text_tertiary">#FF8E8E93</color>
+    <color name="widget_ios_accent">#FF0071E3</color>
+    <color name="widget_ios_accent_soft">#160071E3</color>
+    <color name="widget_ios_danger">#FFFF3B30</color>
+    <color name="widget_ios_danger_soft">#18FF3B30</color>
+    <color name="widget_ios_success">#FF34C759</color>
 </resources>

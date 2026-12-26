@@ -5,6 +5,7 @@ import com.japt.pocket.v2.data.chat.ChatClient
 import com.japt.pocket.v2.data.chat.ServerAnnouncementDto
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,8 +94,13 @@ class AppAnnouncementRepository @Inject constructor(
             refreshMutex.withLock {
                 val innerNow = System.currentTimeMillis()
                 if (!force && innerNow - lastFetchedAt < MIN_REFRESH_INTERVAL_MS) return@withLock
-                val remote = runCatching { chatClient.get().fetchActiveAnnouncements() }.getOrNull()
-                    ?: return@withLock
+                val remote = try {
+                    chatClient.get().fetchActiveAnnouncements()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                } ?: return@withLock
                 val mapped = remote.mapNotNull { it.toDomain() }
                 lastFetchedAt = System.currentTimeMillis()
                 _announcements.value = mapped

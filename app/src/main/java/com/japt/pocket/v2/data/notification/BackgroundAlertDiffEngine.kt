@@ -259,6 +259,9 @@ interface BackgroundPollPort {
 
     fun evaluateParcelSnapshotNow(waitingParcels: List<WaitingParcelSnapshot>)
 
+    /** 换号或退出登录时清空旧账号的差分基线，避免新账号首次巡检被旧基线污染。 */
+    fun clearStateForAccountChange() = Unit
+
     companion object {
         val NoOp: BackgroundPollPort = object : BackgroundPollPort {
             override fun syncSchedule(

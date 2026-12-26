@@ -127,12 +127,21 @@ class PrivacySecurityViewModel @Inject constructor(
 
     fun wipeAllLocalData(onDone: () -> Unit) {
         viewModelScope.launch {
-            runCatching { authSession.signOut(AuthKind.CAS) }
-            runCatching { authSession.signOut(AuthKind.ZF) }
-            runCatching { chatGateway.disable() }
-            runCatching { authSession.clearSavedCredentialsOnly() }
-            runCatching { authSession.clearAllEncryptedCache() }
-            runCatching { authSession.clearSessionAlert() }
+            suspend fun bestEffort(block: suspend () -> Unit) {
+                try {
+                    block()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // 尽力清理其余凭据与缓存，不因单个模块失败中断整体清理。
+                }
+            }
+            bestEffort { authSession.signOut(AuthKind.CAS) }
+            bestEffort { authSession.signOut(AuthKind.ZF) }
+            bestEffort { chatGateway.disable() }
+            bestEffort { authSession.clearSavedCredentialsOnly() }
+            bestEffort { authSession.clearAllEncryptedCache() }
+            bestEffort { authSession.clearSessionAlert() }
             onDone()
         }
     }
@@ -193,11 +202,15 @@ fun PrivacySecurityScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     val raw = context.contentResolver.openInputStream(uri)?.use {
                         it.bufferedReader(Charsets.UTF_8).readText()
                     } ?: error("无法读取备份文件")
-                    viewModel.importBackup(raw)
+                    Result.success(viewModel.importBackup(raw))
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    Result.failure(err)
                 }
             }
             result.onSuccess { imported ->

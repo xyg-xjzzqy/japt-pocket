@@ -300,13 +300,19 @@ fun CountdownScreen(
     }
     LaunchedEffect(syncState.notice) {
         val msg = syncState.notice ?: return@LaunchedEffect
-        viewModel.consumeNotice()
-        snackbar.showSnackbar(msg)
+        try {
+            snackbar.showSnackbar(msg)
+        } finally {
+            viewModel.consumeNotice()
+        }
     }
     LaunchedEffect(syncState.error) {
         val err = syncState.error ?: return@LaunchedEffect
-        viewModel.consumeError()
-        snackbar.showSnackbar(err)
+        try {
+            snackbar.showSnackbar(err)
+        } finally {
+            viewModel.consumeError()
+        }
     }
     LaunchedEffect(Unit) {
         while (isActive) {

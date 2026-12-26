@@ -52,6 +52,11 @@ data class NotificationPrefs(
     val backgroundPollIntervalMinutes: Int = DEFAULT_BG_POLL_INTERVAL_MINUTES,
     /** 是否仅在 Wi-Fi 下执行后台静默巡检（默认开启，减少移动流量与蜂窝唤醒耗电）。 */
     val backgroundPollWifiOnly: Boolean = true,
+    /** 状态栏胶囊与实时活动总开关（适配小米超级岛 / vivo 原子岛 / OPPO 流体云 / 荣耀灵动胶囊 / Android 16 实时胶囊）。 */
+    val capsuleEnabled: Boolean = true,
+    val capsuleClassEnabled: Boolean = true,
+    val capsuleExamEnabled: Boolean = true,
+    val capsuleParcelEnabled: Boolean = true,
     /** 消息聚合中心被用户置顶的重要条目稳定 ID。 */
     val pinnedItemIds: Set<String> = emptySet(),
 ) {
@@ -132,21 +137,56 @@ object NotificationPolicyMirror {
     private const val PREFS_NAME = "japt_notification_policy"
     private const val KEY_CLASS = "class_enabled"
     private const val KEY_EXAM = "exam_enabled"
+    private const val KEY_PARCEL = "parcel_enabled"
     private const val KEY_LOW_ELEC = "low_elec_threshold"
     private const val KEY_QUIET_ENABLED = "quiet_enabled"
     private const val KEY_QUIET_START = "quiet_start"
     private const val KEY_QUIET_END = "quiet_end"
+    private const val KEY_CAPSULE_ENABLED = "capsule_enabled"
+    private const val KEY_CAPSULE_CLASS = "capsule_class_enabled"
+    private const val KEY_CAPSULE_EXAM = "capsule_exam_enabled"
+    private const val KEY_CAPSULE_PARCEL = "capsule_parcel_enabled"
 
     fun sync(context: Context, prefs: NotificationPrefs) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_CLASS, prefs.classEnabled)
             .putBoolean(KEY_EXAM, prefs.examEnabled)
+            .putBoolean(KEY_PARCEL, prefs.parcelEnabled)
             .putInt(KEY_LOW_ELEC, prefs.lowElectricityThresholdKwh)
             .putBoolean(KEY_QUIET_ENABLED, prefs.quietHoursEnabled)
             .putInt(KEY_QUIET_START, prefs.quietStartMinutes)
             .putInt(KEY_QUIET_END, prefs.quietEndMinutes)
+            .putBoolean(KEY_CAPSULE_ENABLED, prefs.capsuleEnabled)
+            .putBoolean(KEY_CAPSULE_CLASS, prefs.capsuleClassEnabled)
+            .putBoolean(KEY_CAPSULE_EXAM, prefs.capsuleExamEnabled)
+            .putBoolean(KEY_CAPSULE_PARCEL, prefs.capsuleParcelEnabled)
             .apply()
+    }
+
+    fun shouldDeliverParcelReminder(context: Context, now: LocalTime): Boolean {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_PARCEL, true)) return false
+        val quietEnabled = sp.getBoolean(KEY_QUIET_ENABLED, false)
+        val start = sp.getInt(KEY_QUIET_START, 23 * 60)
+        val end = sp.getInt(KEY_QUIET_END, 7 * 60)
+        return !NotificationQuietPolicy.isQuietAt(
+            nowMinutes = now.hour * 60 + now.minute,
+            enabled = quietEnabled,
+            startMinutes = start,
+            endMinutes = end,
+        )
+    }
+
+    fun isCapsuleEnabledFor(context: Context, scenarioKey: String): Boolean {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_CAPSULE_ENABLED, true)) return false
+        return when (scenarioKey) {
+            "class" -> sp.getBoolean(KEY_CAPSULE_CLASS, true)
+            "exam" -> sp.getBoolean(KEY_CAPSULE_EXAM, true)
+            "parcel" -> sp.getBoolean(KEY_CAPSULE_PARCEL, true)
+            else -> false
+        }
     }
 
     fun shouldDeliverClassReminder(context: Context, now: LocalTime): Boolean {
@@ -209,6 +249,10 @@ class NotificationPrefsStore @Inject constructor(
                     p[KEY_BG_POLL_INTERVAL] ?: NotificationPrefs.DEFAULT_BG_POLL_INTERVAL_MINUTES,
                 ),
                 backgroundPollWifiOnly = p[KEY_BG_POLL_WIFI_ONLY] ?: true,
+                capsuleEnabled = p[KEY_CAPSULE_ENABLED] ?: true,
+                capsuleClassEnabled = p[KEY_CAPSULE_CLASS] ?: true,
+                capsuleExamEnabled = p[KEY_CAPSULE_EXAM] ?: true,
+                capsuleParcelEnabled = p[KEY_CAPSULE_PARCEL] ?: true,
                 pinnedItemIds = p[KEY_PINNED_IDS] ?: emptySet(),
             )
         }
@@ -249,6 +293,21 @@ class NotificationPrefsStore @Inject constructor(
         NotificationPolicyMirror.sync(context, mapPrefs(updated))
     }
 
+    suspend fun setCapsuleConfig(
+        enabled: Boolean? = null,
+        classEnabled: Boolean? = null,
+        examEnabled: Boolean? = null,
+        parcelEnabled: Boolean? = null,
+    ) {
+        val updated = store.edit { p ->
+            if (enabled != null) p[KEY_CAPSULE_ENABLED] = enabled
+            if (classEnabled != null) p[KEY_CAPSULE_CLASS] = classEnabled
+            if (examEnabled != null) p[KEY_CAPSULE_EXAM] = examEnabled
+            if (parcelEnabled != null) p[KEY_CAPSULE_PARCEL] = parcelEnabled
+        }
+        NotificationPolicyMirror.sync(context, mapPrefs(updated))
+    }
+
     suspend fun togglePinned(itemId: String) {
         val clean = itemId.trim()
         if (clean.isEmpty()) return
@@ -274,6 +333,10 @@ class NotificationPrefsStore @Inject constructor(
             p[KEY_LOW_ELEC_THRESHOLD] = prefs.lowElectricityThresholdKwh.coerceIn(5, 50)
             p[KEY_BG_POLL_INTERVAL] = NotificationPrefs.normalizePollIntervalMinutes(prefs.backgroundPollIntervalMinutes)
             p[KEY_BG_POLL_WIFI_ONLY] = prefs.backgroundPollWifiOnly
+            p[KEY_CAPSULE_ENABLED] = prefs.capsuleEnabled
+            p[KEY_CAPSULE_CLASS] = prefs.capsuleClassEnabled
+            p[KEY_CAPSULE_EXAM] = prefs.capsuleExamEnabled
+            p[KEY_CAPSULE_PARCEL] = prefs.capsuleParcelEnabled
             p[KEY_PINNED_IDS] = prefs.pinnedItemIds.take(80).toSet()
         }
         NotificationPolicyMirror.sync(context, mapPrefs(updated))
@@ -295,6 +358,10 @@ class NotificationPrefsStore @Inject constructor(
             p[KEY_BG_POLL_INTERVAL] ?: NotificationPrefs.DEFAULT_BG_POLL_INTERVAL_MINUTES,
         ),
         backgroundPollWifiOnly = p[KEY_BG_POLL_WIFI_ONLY] ?: true,
+        capsuleEnabled = p[KEY_CAPSULE_ENABLED] ?: true,
+        capsuleClassEnabled = p[KEY_CAPSULE_CLASS] ?: true,
+        capsuleExamEnabled = p[KEY_CAPSULE_EXAM] ?: true,
+        capsuleParcelEnabled = p[KEY_CAPSULE_PARCEL] ?: true,
         pinnedItemIds = p[KEY_PINNED_IDS] ?: emptySet(),
     )
 
@@ -322,6 +389,10 @@ class NotificationPrefsStore @Inject constructor(
         val KEY_LOW_ELEC_THRESHOLD = intPreferencesKey("low_electricity_threshold_kwh")
         val KEY_BG_POLL_INTERVAL = intPreferencesKey("bg_poll_interval_minutes")
         val KEY_BG_POLL_WIFI_ONLY = booleanPreferencesKey("bg_poll_wifi_only")
+        val KEY_CAPSULE_ENABLED = booleanPreferencesKey("capsule_enabled")
+        val KEY_CAPSULE_CLASS = booleanPreferencesKey("capsule_class_enabled")
+        val KEY_CAPSULE_EXAM = booleanPreferencesKey("capsule_exam_enabled")
+        val KEY_CAPSULE_PARCEL = booleanPreferencesKey("capsule_parcel_enabled")
         val KEY_PINNED_IDS = stringSetPreferencesKey("pinned_item_ids")
     }
 }

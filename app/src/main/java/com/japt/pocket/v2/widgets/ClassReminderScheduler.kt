@@ -34,48 +34,59 @@ class ClassReminderScheduler @Inject constructor(
             val activeCodes = LinkedHashSet<String>()
             val activeTickets = LinkedHashSet<String>()
             val planned = ClassReminderPlanner.plan(snapshot.sessions, System.currentTimeMillis())
-            for (reminder in planned) {
-                val pendingIntent = reminderPendingIntent(
-                    reminder.session,
-                    reminder.requestCode,
-                    snapshot.accountGeneration,
-                )
-                try {
-                    if (canUseExactAlarm(alarmManager)) {
-                        alarmManager.setExactAndAllowWhileIdle(
-                            AlarmManager.RTC_WAKEUP,
-                            reminder.triggerAtMs,
-                            pendingIntent,
-                        )
-                    } else {
-                        // 用户在系统里收回精确闹钟权限时仍尽量提醒，绝不为此崩溃或静默丢失。
-                        alarmManager.setAndAllowWhileIdle(
-                            AlarmManager.RTC_WAKEUP,
-                            reminder.triggerAtMs,
-                            pendingIntent,
-                        )
+            try {
+                for (reminder in planned) {
+                    val pendingIntent = reminderPendingIntent(
+                        reminder.session,
+                        reminder.requestCode,
+                        snapshot.accountGeneration,
+                    )
+                    val scheduled = try {
+                        if (canUseExactAlarm(alarmManager)) {
+                            alarmManager.setExactAndAllowWhileIdle(
+                                AlarmManager.RTC_WAKEUP,
+                                reminder.triggerAtMs,
+                                pendingIntent,
+                            )
+                        } else {
+                            // 用户在系统里收回精确闹钟权限时仍尽量提醒，绝不为此崩溃或静默丢失。
+                            alarmManager.setAndAllowWhileIdle(
+                                AlarmManager.RTC_WAKEUP,
+                                reminder.triggerAtMs,
+                                pendingIntent,
+                            )
+                        }
+                        true
+                    } catch (_: SecurityException) {
+                        // 权限可能在检查和设置之间被收回；降级为非精确提醒。
+                        runCatching {
+                            alarmManager.setAndAllowWhileIdle(
+                                AlarmManager.RTC_WAKEUP,
+                                reminder.triggerAtMs,
+                                pendingIntent,
+                            )
+                            true
+                        }.getOrDefault(false)
+                    } catch (_: IllegalStateException) {
+                        // 系统单 UID 闹钟配额已满，立即中止剩余排程并保留已排入的记录以供下次撤销。
+                        break
                     }
-                } catch (_: SecurityException) {
-                    // 权限可能在检查和设置之间被收回；降级为非精确提醒。
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        reminder.triggerAtMs,
-                        pendingIntent,
+                    if (!scheduled) continue
+                    activeCodes += reminder.requestCode.toString()
+                    activeTickets += WidgetReminderTicket.encode(
+                        requestCode = reminder.requestCode,
+                        generation = snapshot.accountGeneration,
+                        courseId = reminder.session.courseId,
+                        startMs = reminder.session.startEpochMs,
                     )
                 }
-                activeCodes += reminder.requestCode.toString()
-                activeTickets += WidgetReminderTicket.encode(
-                    requestCode = reminder.requestCode,
-                    generation = snapshot.accountGeneration,
-                    courseId = reminder.session.courseId,
-                    startMs = reminder.session.startEpochMs,
-                )
+            } finally {
+                // 无论中途是否遇到系统闹钟配额限制，都必须落盘已排入的请求码，绝不遗留孤儿闹钟。
+                prefs.edit()
+                    .putStringSet(KEY_REQUEST_CODES, activeCodes)
+                    .putStringSet(KEY_ACTIVE_TICKETS, activeTickets)
+                    .commit()
             }
-            // 新计划完整落盘后再替换旧集合：立即到达的旧广播即使先进入 receiver，也不会丢新闹钟。
-            prefs.edit()
-                .putStringSet(KEY_REQUEST_CODES, activeCodes)
-                .putStringSet(KEY_ACTIVE_TICKETS, activeTickets)
-                .commit()
         }
     }
 

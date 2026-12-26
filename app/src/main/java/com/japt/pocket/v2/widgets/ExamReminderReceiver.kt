@@ -7,6 +7,8 @@ import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
+import com.japt.pocket.v2.data.notification.CapsuleScenario
+import com.japt.pocket.v2.data.notification.StatusBarCapsuleSpec
 import com.japt.pocket.v2.data.prefs.NotificationCategory
 import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 
@@ -28,14 +30,38 @@ class ExamReminderReceiver : BroadcastReceiver() {
             return
         }
 
-        CampusNotificationDispatcher(context).sendDirectNotification(
-            category = NotificationCategory.EXAM,
-            title = title,
-            body = body,
-            targetRoute = NotificationRoute.COUNTDOWN,
-            smallIconRes = R.drawable.ic_stat_class,
-            notificationId = requestCode,
-        )
+        val dispatcher = CampusNotificationDispatcher(context)
+        if (NotificationPolicyMirror.isCapsuleEnabledFor(context, CapsuleScenario.EXAM.key)) {
+            dispatcher.sendCapsuleNotification(
+                category = NotificationCategory.EXAM,
+                spec = StatusBarCapsuleSpec(
+                    scenario = CapsuleScenario.EXAM,
+                    capsuleText = if (bypassQuiet) "即将开考" else "考试提醒",
+                    badgeText = if (bypassQuiet) "考前1h" else "倒计时",
+                    title = title,
+                    subtitle = body,
+                    targetRoute = NotificationRoute.COUNTDOWN,
+                    accentColor = if (bypassQuiet) {
+                        StatusBarCapsuleSpec.APPLE_RED_INT
+                    } else {
+                        StatusBarCapsuleSpec.APPLE_BLUE_INT
+                    },
+                    ongoing = bypassQuiet,
+                    timeoutMs = if (bypassQuiet) 90 * 60_000L else 45 * 60_000L,
+                ),
+                smallIconRes = R.drawable.ic_stat_class,
+                notificationId = requestCode,
+            )
+        } else {
+            dispatcher.sendDirectNotification(
+                category = NotificationCategory.EXAM,
+                title = title,
+                body = body,
+                targetRoute = NotificationRoute.COUNTDOWN,
+                smallIconRes = R.drawable.ic_stat_class,
+                notificationId = requestCode,
+            )
+        }
     }
 
     companion object {

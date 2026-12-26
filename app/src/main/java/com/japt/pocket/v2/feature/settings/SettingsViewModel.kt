@@ -31,8 +31,11 @@ import com.japt.pocket.v2.data.update.UpdateCheckResult
 import com.japt.pocket.v2.data.update.UpdateSourceConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -362,6 +365,8 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
     fun checkGithubUpdate() {
         // 用原子闸门而非先读 checking 再启动协程：连续点击或多线程调用只能发出一次检查。
         if (!updateCheckInFlight.compareAndSet(false, true)) return
@@ -370,7 +375,9 @@ class SettingsViewModel @Inject constructor(
                 _updateState.update { it.copy(checking = true, checkError = null) }
                 val result = updateRepository.checkGithubUpdate()
                 result.onSuccess { checked ->
-                    val cachedApk = updateRepository.findCachedApk(checked.release)
+                    val cachedApk = withContext(ioDispatcher) {
+                        updateRepository.findCachedApk(checked.release)
+                    }
                     _updateState.update { current ->
                         val nextDownload = when {
                             current.downloadState is ApkDownloadState.Downloading -> current.downloadState

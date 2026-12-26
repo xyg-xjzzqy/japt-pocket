@@ -23,12 +23,15 @@ import com.japt.pocket.v2.data.notification.BackgroundPollInfo
 import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.notification.BackgroundPollSummary
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
+import com.japt.pocket.v2.data.notification.CapsuleScenario
 import com.japt.pocket.v2.data.notification.ExamReminderTarget
+import com.japt.pocket.v2.data.notification.StatusBarCapsuleSpec
 import com.japt.pocket.v2.data.notification.WaitingParcelSnapshot
 import com.japt.pocket.v2.data.portal.AffairTab
 import com.japt.pocket.v2.data.portal.PortalAffairRepository
 import com.japt.pocket.v2.data.prefs.NetworkStatusChecker
 import com.japt.pocket.v2.data.prefs.NotificationCategory
+import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 import com.japt.pocket.v2.data.prefs.NotificationPrefs
 import com.japt.pocket.v2.data.prefs.NotificationPrefsStore
 import com.japt.pocket.v2.data.prefs.NotificationQuietPolicy
@@ -135,13 +138,7 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
     override fun evaluateParcelSnapshotNow(waitingParcels: List<WaitingParcelSnapshot>) {
         // 同步、轻量差分：快递页或桌面小组件刷新出新取件码时立即触发一次提醒检查。
         val nowTime = CampusTime.now().toLocalTime()
-        val sp = context.getSharedPreferences("japt_notification_policy", Context.MODE_PRIVATE)
-        val quiet = NotificationQuietPolicy.isQuietAt(
-            nowMinutes = nowTime.hour * 60 + nowTime.minute,
-            enabled = sp.getBoolean("quiet_enabled", false),
-            startMinutes = sp.getInt("quiet_start", 23 * 60),
-            endMinutes = sp.getInt("quiet_end", 7 * 60),
-        )
+        val canDeliver = NotificationPolicyMirror.shouldDeliverParcelReminder(context, nowTime)
         val decision = synchronized(stateLock) {
             val current = readAlertStateLocked()
             val evaluated = BackgroundAlertDiffEngine.evaluateParcelDiff(waitingParcels, current)
@@ -149,11 +146,42 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
             evaluated
         }
         val notif = decision.notification ?: return
-        if (quiet) return
-        notificationDispatcher.sendDirectNotification(
+        if (!canDeliver) return
+        dispatchParcelNotification(waitingParcels, notif.title, notif.body)
+    }
+
+    private fun dispatchParcelNotification(
+        waitingParcels: List<WaitingParcelSnapshot>,
+        title: String,
+        body: String,
+    ): Boolean {
+        if (NotificationPolicyMirror.isCapsuleEnabledFor(context, CapsuleScenario.PARCEL.key)) {
+            val firstCode = waitingParcels.firstOrNull { it.pickupCode.isNotBlank() }?.pickupCode.orEmpty()
+            val pill = if (firstCode.isNotBlank() && firstCode.length <= 8) {
+                firstCode
+            } else {
+                "${waitingParcels.size.coerceAtLeast(1)}件待取"
+            }
+            return notificationDispatcher.sendCapsuleNotification(
+                category = NotificationCategory.PARCEL,
+                spec = StatusBarCapsuleSpec(
+                    scenario = CapsuleScenario.PARCEL,
+                    capsuleText = pill,
+                    badgeText = "${waitingParcels.size.coerceAtLeast(1)}件待取",
+                    title = title,
+                    subtitle = body,
+                    targetRoute = NotificationRoute.PARCEL,
+                    ongoing = false,
+                    timeoutMs = 2 * 3600_000L,
+                ),
+                smallIconRes = R.drawable.ic_stat_class,
+                notificationId = NOTIF_ID_PARCEL,
+            )
+        }
+        return notificationDispatcher.sendDirectNotification(
             category = NotificationCategory.PARCEL,
-            title = notif.title,
-            body = notif.body,
+            title = title,
+            body = body,
             targetRoute = NotificationRoute.PARCEL,
             smallIconRes = R.drawable.ic_stat_class,
             notificationId = NOTIF_ID_PARCEL,
@@ -313,15 +341,7 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
                     d
                 }
                 decision.notification?.let { alert ->
-                    if (!inQuietHours && notificationDispatcher.sendDirectNotification(
-                            category = NotificationCategory.PARCEL,
-                            title = alert.title,
-                            body = alert.body,
-                            targetRoute = NotificationRoute.PARCEL,
-                            smallIconRes = R.drawable.ic_stat_class,
-                            notificationId = NOTIF_ID_PARCEL,
-                        )
-                    ) {
+                    if (!inQuietHours && dispatchParcelNotification(waiting, alert.title, alert.body)) {
                         sent++
                     }
                 }
@@ -363,6 +383,15 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         prefs.edit().putString(KEY_ALERT_STATE, encoded).apply()
     }
 
+    override fun clearStateForAccountChange() {
+        synchronized(stateLock) {
+            prefs.edit()
+                .remove(KEY_ALERT_STATE)
+                .remove(KEY_LAST_SUMMARY)
+                .commit()
+        }
+    }
+
     companion object {
         const val JOB_ID = 4201
         private const val PREFS_NAME = "japt_bg_alert_state"
@@ -370,8 +399,8 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         private const val KEY_LAST_RUN_AT = "last_run_at_v1"
         private const val KEY_LAST_SUMMARY = "last_summary_v1"
         private const val KEY_SCHEDULED_CONFIG = "scheduled_config_v1"
-        private const val NOTIF_ID_ELECTRICITY = 42_101
-        private const val NOTIF_ID_APPROVAL = 42_102
-        private const val NOTIF_ID_PARCEL = 42_103
+        private const val NOTIF_ID_ELECTRICITY = 85_101
+        private const val NOTIF_ID_APPROVAL = 85_102
+        private const val NOTIF_ID_PARCEL = 85_103
     }
 }

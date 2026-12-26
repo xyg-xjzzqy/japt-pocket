@@ -65,6 +65,8 @@ import com.japt.pocket.v2.data.notification.BackgroundPollInfo
 import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.notification.BackgroundPollSummary
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
+import com.japt.pocket.v2.data.notification.CapsuleScenario
+import com.japt.pocket.v2.data.notification.StatusBarCapsuleSpec
 import com.japt.pocket.v2.data.notification.SystemNotificationHealth
 import com.japt.pocket.v2.data.prefs.NotificationCategory
 import com.japt.pocket.v2.data.prefs.NotificationPrefs
@@ -126,6 +128,81 @@ class NotificationSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             prefsStore.setBackgroundPollConfig(intervalMinutes = intervalMinutes, wifiOnly = wifiOnly)
         }
+    }
+
+    fun setCapsuleConfig(
+        enabled: Boolean? = null,
+        classEnabled: Boolean? = null,
+        examEnabled: Boolean? = null,
+        parcelEnabled: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            prefsStore.setCapsuleConfig(
+                enabled = enabled,
+                classEnabled = classEnabled,
+                examEnabled = examEnabled,
+                parcelEnabled = parcelEnabled,
+            )
+        }
+    }
+
+    fun sendTestCapsule(scenario: CapsuleScenario): Boolean {
+        val now = System.currentTimeMillis()
+        val (category, spec) = when (scenario) {
+            CapsuleScenario.CLASS -> NotificationCategory.CLASS to StatusBarCapsuleSpec(
+                scenario = CapsuleScenario.CLASS,
+                capsuleText = "10分上课",
+                badgeText = "3栋204",
+                title = "10 分钟后上课 · 高等数学",
+                subtitle = "10:00–11:40 · 3栋204 · 3-4节",
+                targetRoute = NotificationRoute.SCHEDULE,
+                ongoing = true,
+                targetEpochMs = now + 10 * 60_000L,
+                useChronometer = true,
+                countDown = true,
+                timeoutMs = 10 * 60_000L,
+            )
+            CapsuleScenario.EXAM -> NotificationCategory.EXAM to StatusBarCapsuleSpec(
+                scenario = CapsuleScenario.EXAM,
+                capsuleText = "即将开考",
+                badgeText = "考前1h",
+                title = "期末考试倒计时 · 大学英语",
+                subtitle = "14:00 开考 · 实训楼 B301 · 请携带证件",
+                targetRoute = NotificationRoute.COUNTDOWN,
+                accentColor = StatusBarCapsuleSpec.APPLE_RED_INT,
+                ongoing = true,
+                targetEpochMs = now + 60 * 60_000L,
+                useChronometer = true,
+                countDown = true,
+                timeoutMs = 10 * 60_000L,
+            )
+            CapsuleScenario.PARCEL -> NotificationCategory.PARCEL to StatusBarCapsuleSpec(
+                scenario = CapsuleScenario.PARCEL,
+                capsuleText = "3-2-108",
+                badgeText = "2件待取",
+                title = "菜鸟驿站 · 2 件待取快递",
+                subtitle = "取件码 3-2-108 · 点击直达取快递页",
+                targetRoute = NotificationRoute.PARCEL,
+                ongoing = false,
+                timeoutMs = 10 * 60_000L,
+            )
+        }
+        return dispatcher.sendCapsuleNotification(
+            category = category,
+            spec = spec,
+            smallIconRes = R.drawable.ic_stat_class,
+            notificationId = TEST_CAPSULE_ID_BASE + scenario.ordinal,
+        )
+    }
+
+    fun clearTestCapsules() {
+        CapsuleScenario.entries.forEach { scenario ->
+            dispatcher.cancelNotification(TEST_CAPSULE_ID_BASE + scenario.ordinal)
+        }
+    }
+
+    private companion object {
+        const val TEST_CAPSULE_ID_BASE = 79_100
     }
 
     fun triggerPollNow(onDone: (BackgroundPollSummary) -> Unit) {
@@ -316,6 +393,117 @@ fun NotificationSettingsScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 1.5 厂商状态栏胶囊与实时活动 ─────────────────────────────────────
+            item(key = "notif_capsule") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
+                    SettingsSectionLabel("状态栏胶囊与实时活动")
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text("启用状态栏胶囊", style = MaterialTheme.typography.titleSmall)
+                                        StatusPill(
+                                            text = health.capsuleVendor.capsuleNameZh,
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    Text(
+                                        text = buildString {
+                                            append("已适配小米超级岛、vivo 原子岛、OPPO 流体云、荣耀灵动胶囊及 Android 16 实时胶囊")
+                                            if (health.nativePromotedSupported) append("（当前系统已就绪原生实时胶囊）")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.capsuleEnabled,
+                                    onCheckedChange = { viewModel.setCapsuleConfig(enabled = it) },
+                                )
+                            }
+
+                            if (prefs.capsuleEnabled) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                listOf(
+                                    Triple(CapsuleScenario.CLASS, prefs.capsuleClassEnabled) { v: Boolean ->
+                                        viewModel.setCapsuleConfig(classEnabled = v)
+                                    },
+                                    Triple(CapsuleScenario.EXAM, prefs.capsuleExamEnabled) { v: Boolean ->
+                                        viewModel.setCapsuleConfig(examEnabled = v)
+                                    },
+                                    Triple(CapsuleScenario.PARCEL, prefs.capsuleParcelEnabled) { v: Boolean ->
+                                        viewModel.setCapsuleConfig(parcelEnabled = v)
+                                    },
+                                ).forEachIndexed { idx, (scenario, enabled, onToggle) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(scenario.labelZh, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = scenario.summaryZh,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(checked = enabled, onCheckedChange = onToggle)
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CapsuleScenario.entries.forEach { scenario ->
+                                        val label = when (scenario) {
+                                            CapsuleScenario.CLASS -> "测试上课胶囊"
+                                            CapsuleScenario.EXAM -> "测试考试胶囊"
+                                            CapsuleScenario.PARCEL -> "测试取件胶囊"
+                                        }
+                                        HyperSecondaryButton(
+                                            onClick = {
+                                                val ok = viewModel.sendTestCapsule(scenario)
+                                                showTip(
+                                                    if (ok) {
+                                                        "已发送「${scenario.labelZh}」到 ${health.capsuleVendor.capsuleNameZh}"
+                                                    } else {
+                                                        "请先开启系统通知权限"
+                                                    },
+                                                )
+                                            },
+                                            shape = CorporateButtonShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        ) { Text(label) }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.clearTestCapsules()
+                                            showTip("已清除测试胶囊")
+                                        },
+                                    ) { Text("清除测试") }
                                 }
                             }
                         }

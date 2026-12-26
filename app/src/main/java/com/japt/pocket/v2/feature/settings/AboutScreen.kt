@@ -66,19 +66,16 @@ private data class OpenSourceItem(
     val url: String,
 )
 
-private val TECH_STACK_TAGS = listOf(
-    "Kotlin",
-    "Jetpack Compose",
-    "Material 3",
-    "Hilt",
-    "Navigation",
-    "Coroutines",
-    "OkHttp",
-    "Kotlinx Serialization",
-    "Room",
-    "DataStore",
-    "CameraX",
-    "ZXing",
+private data class TechStackRow(
+    val category: String,
+    val stack: String,
+)
+
+private val TECH_STACK_ROWS = listOf(
+    TechStackRow("语言与界面", "Kotlin · Jetpack Compose · Material 3"),
+    TechStackRow("液态玻璃", "Glasmio"),
+    TechStackRow("架构与网络", "Hilt · Coroutines · OkHttp"),
+    TechStackRow("存储与安全", "Room · DataStore · Keystore"),
 )
 
 private val OPEN_SOURCE_ITEMS = listOf(
@@ -287,7 +284,7 @@ fun AboutScreen(
                 }
             }
 
-            // ③ 技术栈
+            // ③ 技术栈（iOS 分组键值行，告别标签胶囊堆砌）
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                 AboutSectionLabel("技术栈")
 
@@ -296,19 +293,35 @@ fun AboutScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(AppSpacing.CardPadding),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TECH_STACK_TAGS.forEach { tag ->
-                            StatusPill(
-                                text = tag,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TECH_STACK_ROWS.forEachIndexed { idx, row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = row.category,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = row.stack,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (idx != TECH_STACK_ROWS.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = AppSpacing.CardPadding),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                )
+                            }
                         }
                     }
                 }

@@ -29,8 +29,8 @@ android {
         applicationId = "com.japt.pocket.v2"
         minSdk = 31
         targetSdk = 36
-        versionCode = 10
-        versionName = "2.4.2"
+        versionCode = 11
+        versionName = "2.4.3"
         ndk {
             // 仅打包现代安卓主流 arm64-v8a，消除 armeabi-v7a/x86/x86_64 冗余 .so 体积负担。
             abiFilters += listOf("arm64-v8a")

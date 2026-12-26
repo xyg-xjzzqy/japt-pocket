@@ -196,7 +196,7 @@ fun AppAnnouncementDialog(
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
-    val shape = remember { ContinuousRoundedRectangle(24.dp) }
+    val shape = remember { ContinuousRoundedRectangle(32.dp) }
     val safeUrl = remember(announcement.actionUrl) {
         announcement.actionUrl.trim().takeIf {
             it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)

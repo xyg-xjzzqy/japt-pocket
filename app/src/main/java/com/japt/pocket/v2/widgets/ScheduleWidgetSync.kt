@@ -56,6 +56,7 @@ class ScheduleWidgetSync @Inject constructor(
                         reminderScheduler.reschedule(snapshot)
                     }
                     ScheduleWidgetProvider.updateAll(context)
+                    CampusOverviewWidgetProvider.updateAll(context)
                 }
         }
     }

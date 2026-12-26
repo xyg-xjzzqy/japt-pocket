@@ -47,6 +47,7 @@ import com.japt.pocket.v2.data.update.CloudDriveLaunchResult
 import com.japt.pocket.v2.data.update.GithubReleaseInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -85,7 +87,9 @@ class StartupUpdateViewModel @Inject constructor(
             if (!updateRepository.consumeLaunchCheckSlot()) return@launch
             updateRepository.checkGithubUpdate().onSuccess { checked ->
                 if (!checked.hasNewVersion) return@onSuccess
-                val cachedApk = updateRepository.findCachedApk(checked.release)
+                val cachedApk = withContext(Dispatchers.IO) {
+                    updateRepository.findCachedApk(checked.release)
+                }
                 _state.value = StartupUpdateUiState(
                     visible = true,
                     release = checked.release,

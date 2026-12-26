@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -139,14 +141,20 @@ fun ChatScreen(
 
     LaunchedEffect(state.sendError) {
         val message = state.sendError ?: return@LaunchedEffect
-        viewModel.dismissSendError()
-        snackbar.showSnackbar(message)
+        try {
+            snackbar.showSnackbar(message)
+        } finally {
+            viewModel.dismissSendError()
+        }
     }
 
     LaunchedEffect(state.actionError) {
         val message = state.actionError ?: return@LaunchedEffect
-        viewModel.dismissActionError()
-        snackbar.showSnackbar(message)
+        try {
+            snackbar.showSnackbar(message)
+        } finally {
+            viewModel.dismissActionError()
+        }
     }
 
     LaunchedEffect(state.messages.isEmpty(), state.messages.size) {
@@ -172,9 +180,7 @@ fun ChatScreen(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
+        modifier = Modifier.fillMaxSize(),
         containerColor = appScaffoldContainerColor(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { AppleCenterHudHost(snackbar) },
@@ -666,7 +672,7 @@ private fun ChatComposer(
     ) {
         Column(
             modifier = Modifier
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
         ) {
             Row(

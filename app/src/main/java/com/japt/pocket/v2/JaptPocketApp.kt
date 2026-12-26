@@ -4,6 +4,7 @@ import android.app.Application
 import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
 import com.japt.pocket.v2.core.kernel.MicroKernel
 import com.japt.pocket.v2.data.auth.TokenStore
+import com.japt.pocket.v2.widgets.CampusWidgetSync
 import com.japt.pocket.v2.widgets.ClassReminderNotifier
 import com.japt.pocket.v2.widgets.ScheduleWidgetSync
 import dagger.Lazy
@@ -27,6 +28,9 @@ class JaptPocketApp : Application() {
     @Inject
     lateinit var scheduleWidgetSync: Lazy<ScheduleWidgetSync>
 
+    @Inject
+    lateinit var campusWidgetSync: Lazy<CampusWidgetSync>
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
@@ -43,8 +47,10 @@ class JaptPocketApp : Application() {
         appScope.launch {
             delay(STARTUP_BACKGROUND_WORK_DELAY_MS)
             runCatching { ClassReminderNotifier.ensureChannel(this@JaptPocketApp) }
-            val sync = runCatching { scheduleWidgetSync.get() }.getOrNull() ?: return@launch
-            runCatching { sync.start(appScope) }
+            val sync = runCatching { scheduleWidgetSync.get() }.getOrNull()
+            if (sync != null) runCatching { sync.start(appScope) }
+            val campusSync = runCatching { campusWidgetSync.get() }.getOrNull()
+            if (campusSync != null) runCatching { campusSync.start(appScope) }
         }
     }
 

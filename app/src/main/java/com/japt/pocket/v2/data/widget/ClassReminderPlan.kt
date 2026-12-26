@@ -19,8 +19,9 @@ data class PlannedClassReminder(
  */
 object ClassReminderPlanner {
     const val LEAD_TIME_MS = 10 * 60 * 1000L
+    /** 课前提醒专用请求码区间 [20_000, 29_999]；并限制单次最多排 120 条滚动闹钟，远离 Android 500 闹钟配额上限。 */
     private const val REQUEST_CODE_BASE = 20_000
-    private const val REQUEST_CODE_RANGE = 60_000
+    const val MAX_CONCURRENT_ALARMS = 120
 
     fun plan(
         sessions: List<ClassWidgetSession>,
@@ -40,7 +41,7 @@ object ClassReminderPlanner {
                     .thenBy { it.first.room }
                     .thenBy { it.first.sectionLabel },
             )
-            .take(REQUEST_CODE_RANGE)
+            .take(MAX_CONCURRENT_ALARMS)
             .toList()
         return sorted.mapIndexed { index, (session, triggerAtMs) ->
             PlannedClassReminder(

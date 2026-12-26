@@ -315,9 +315,6 @@ fun AppNavHost(
                                         slideInHorizontally(
                                             animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
                                             initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
-                                        ) + scaleIn(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
-                                            initialScale = 0.985f,
                                         ) + fadeIn(
                                             animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
                                         )
@@ -343,9 +340,6 @@ fun AppNavHost(
                                         slideOutHorizontally(
                                             animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
                                             targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
-                                        ) + scaleOut(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
-                                            targetScale = 0.985f,
                                         ) + fadeOut(
                                             animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
                                         )
@@ -355,15 +349,13 @@ fun AppNavHost(
                                         )
                                     }
                                 } else {
+                                    // 纯 iOS 视差横滑退场：不缩小页面比例，杜绝全幅封面页（如“我的”）顶部/底部在转场时漏白。
                                     slideOutHorizontally(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
                                         targetOffsetX = { -(it * 0.24f).toInt() },
-                                    ) + scaleOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(),
-                                        targetScale = 0.96f,
                                     ) + fadeOut(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
-                                        targetAlpha = 0.72f,
+                                        targetAlpha = 0.82f,
                                     )
                                 }
                             },
@@ -376,9 +368,6 @@ fun AppNavHost(
                                     slideInHorizontally(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
                                         initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
-                                    ) + scaleIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
-                                        initialScale = 0.985f,
                                     ) + fadeIn(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
                                     )
@@ -386,12 +375,9 @@ fun AppNavHost(
                                     slideInHorizontally(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
                                         initialOffsetX = { -(it * 0.24f).toInt() },
-                                    ) + scaleIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(),
-                                        initialScale = 0.96f,
                                     ) + fadeIn(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
-                                        initialAlpha = 0.72f,
+                                        initialAlpha = 0.82f,
                                     )
                                 }
                             },
@@ -403,9 +389,6 @@ fun AppNavHost(
                                     slideOutHorizontally(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
                                         targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
-                                    ) + scaleOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(),
-                                        targetScale = 0.985f,
                                     ) + fadeOut(
                                         animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
                                     )

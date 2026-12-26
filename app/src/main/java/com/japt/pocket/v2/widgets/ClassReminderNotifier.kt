@@ -12,6 +12,10 @@ import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
+import com.japt.pocket.v2.data.notification.CapsuleScenario
+import com.japt.pocket.v2.data.notification.StatusBarCapsuleProtocol
+import com.japt.pocket.v2.data.notification.StatusBarCapsuleSpec
+import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
@@ -56,9 +60,9 @@ object ClassReminderNotifier {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_class)
-            .setColor(0xFF2563EB.toInt())
+            .setColor(StatusBarCapsuleSpec.APPLE_BLUE_INT)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
@@ -66,8 +70,26 @@ object ClassReminderNotifier {
             .setCategory(Notification.CATEGORY_EVENT)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
-            .build()
+        if (NotificationPolicyMirror.isCapsuleEnabledFor(context, CapsuleScenario.CLASS.key)) {
+            val nowMs = System.currentTimeMillis()
+            val remainingMin = ((startMs - nowMs).coerceAtLeast(0L) / 60_000L).coerceAtLeast(1L)
+            val durationMs = (endMs - nowMs).coerceIn(15 * 60_000L, 120 * 60_000L)
+            val capsuleSpec = StatusBarCapsuleSpec(
+                scenario = CapsuleScenario.CLASS,
+                capsuleText = "${remainingMin}分上课",
+                badgeText = location.take(8),
+                title = title,
+                subtitle = "$timeText · $location · $sectionLabel",
+                targetRoute = NotificationRoute.SCHEDULE,
+                ongoing = true,
+                targetEpochMs = startMs,
+                useChronometer = startMs > nowMs,
+                countDown = startMs > nowMs,
+                timeoutMs = durationMs,
+            )
+            StatusBarCapsuleProtocol.applyToBuilder(builder, capsuleSpec)
+        }
         context.getSystemService(NotificationManager::class.java)
-            ?.notify(notificationId, notification)
+            ?.notify(notificationId, builder.build())
     }
 }

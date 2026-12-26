@@ -25,6 +25,8 @@ data class SystemNotificationHealth(
     val ignoringBatteryOptimizations: Boolean,
     val manufacturerName: String,
     val oemKeepAliveSteps: List<String>,
+    val capsuleVendor: CapsuleVendor = CapsuleVendor.ANDROID_NATIVE,
+    val nativePromotedSupported: Boolean = false,
 )
 
 /**
@@ -53,12 +55,18 @@ class CampusNotificationDispatcher @Inject constructor(
         val pm = context.getSystemService(PowerManager::class.java)
         val batteryIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         val brand = "${Build.MANUFACTURER.orEmpty()} ${Build.BRAND.orEmpty()}".trim()
+        val vendor = StatusBarCapsuleProtocol.detectVendor(Build.MANUFACTURER.orEmpty(), Build.BRAND.orEmpty())
+        val nativePromoted = Build.VERSION.SDK_INT >= 36 && runCatching {
+            nm?.javaClass?.getMethod("canPostPromotedNotifications")?.invoke(nm) as? Boolean
+        }.getOrNull() ?: (Build.VERSION.SDK_INT >= 36)
         return SystemNotificationHealth(
             notificationsEnabled = notifEnabled,
             exactAlarmAllowed = exactAlarm,
             ignoringBatteryOptimizations = batteryIgnored,
             manufacturerName = Build.MANUFACTURER.orEmpty().ifBlank { "Android" },
             oemKeepAliveSteps = oemGuidanceFor(brand),
+            capsuleVendor = vendor,
+            nativePromotedSupported = nativePromoted,
         )
     }
 
@@ -112,7 +120,7 @@ class CampusNotificationDispatcher @Inject constructor(
         body: String,
         targetRoute: String,
         smallIconRes: Int = context.applicationInfo.icon,
-        notificationId: Int = (category.ordinal + 1) * 10001,
+        notificationId: Int = 80_000 + (category.ordinal + 1) * 101,
     ): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -148,6 +156,54 @@ class CampusNotificationDispatcher @Inject constructor(
             .build()
         context.getSystemService(NotificationManager::class.java)?.notify(notificationId, notification)
         return true
+    }
+
+    /** 发送适配小米超级岛 / vivo 原子岛 / OPPO 流体云 / 荣耀灵动胶囊 / Android 16 实时活动的胶囊通知。 */
+    @Suppress("MissingPermission")
+    fun sendCapsuleNotification(
+        category: NotificationCategory,
+        spec: StatusBarCapsuleSpec,
+        smallIconRes: Int = context.applicationInfo.icon,
+        notificationId: Int = 70_100 + spec.scenario.ordinal,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        ensureAllChannels(context)
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                setPackage(context.packageName)
+            }
+        launch.apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(NotificationRoute.EXTRA_TARGET_ROUTE, spec.targetRoute)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val iconId = smallIconRes.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+        val builder = Notification.Builder(context, category.channelId)
+            .setSmallIcon(iconId)
+            .setContentTitle(spec.title)
+            .setContentText(spec.subtitle)
+            .setStyle(Notification.BigTextStyle().bigText(spec.subtitle))
+            .setSubText("吉通 · ${spec.scenario.labelZh}")
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setAutoCancel(!spec.ongoing)
+            .setContentIntent(pi)
+        StatusBarCapsuleProtocol.applyToBuilder(builder, spec)
+        context.getSystemService(NotificationManager::class.java)?.notify(notificationId, builder.build())
+        return true
+    }
+
+    fun cancelNotification(notificationId: Int) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
     }
 
     companion object {

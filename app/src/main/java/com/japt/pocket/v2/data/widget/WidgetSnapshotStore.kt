@@ -67,6 +67,35 @@ data class ParcelWidgetSnapshot(
     val accountGeneration: Long = 0L,
 )
 
+/** 校园概览桌面小组件脱敏快照：仅存余额、剩余电量与房间简称，不存卡号/学号/账号凭据。 */
+@Serializable
+data class CampusOverviewWidgetSnapshot(
+    val updatedAtMs: Long = 0L,
+    val cardBalanceYuan: Double? = null,
+    val electricityKwh: Double? = null,
+    val electricityRoom: String = "",
+    val accountGeneration: Long = 0L,
+)
+
+/** 考试与 DDL 倒计时小组件条目。 */
+@Serializable
+data class CountdownWidgetItem(
+    val id: String,
+    val title: String,
+    val categoryLabel: String = "考试",
+    val date: String,
+    val time: String = "",
+    val location: String = "",
+    val pinned: Boolean = false,
+)
+
+@Serializable
+data class CountdownWidgetSnapshot(
+    val updatedAtMs: Long = 0L,
+    val items: List<CountdownWidgetItem> = emptyList(),
+    val accountGeneration: Long = 0L,
+)
+
 /**
  * 未来 21 天的实际开课记录（已按教学周、单双周、作息时间表展开），供小组件和课前提醒共用。
  * 纯计算，方便单测；当前学期之外的日期不会生成条目。
@@ -159,6 +188,29 @@ class WidgetSnapshotStore @Inject constructor(
             prefs.edit().putString(KEY_PARCELS, json.encodeToString(snapshot)).commit()
         }
 
+    fun readCampusOverview(): CampusOverviewWidgetSnapshot = WidgetSessionState.withLock {
+        val snapshot = decode(KEY_CAMPUS_OVERVIEW, CampusOverviewWidgetSnapshot())
+        if (snapshot.accountGeneration == currentGenerationLocked()) snapshot else CampusOverviewWidgetSnapshot()
+    }
+
+    fun saveCampusOverviewIfCurrent(snapshot: CampusOverviewWidgetSnapshot, expectedGeneration: Long): Boolean =
+        WidgetSessionState.withLock {
+            if (snapshot.accountGeneration != expectedGeneration ||
+                currentGenerationLocked() != expectedGeneration
+            ) {
+                return@withLock false
+            }
+            prefs.edit().putString(KEY_CAMPUS_OVERVIEW, json.encodeToString(snapshot)).commit()
+        }
+
+    fun readCountdowns(): CountdownWidgetSnapshot = WidgetSessionState.withLock {
+        decode(KEY_COUNTDOWNS, CountdownWidgetSnapshot())
+    }
+
+    fun saveCountdowns(snapshot: CountdownWidgetSnapshot): Boolean = WidgetSessionState.withLock {
+        prefs.edit().putString(KEY_COUNTDOWNS, json.encodeToString(snapshot)).commit()
+    }
+
     /** 调用方必须处于 [WidgetSessionState] 的锁内；先推进代次，再删掉旧快照。 */
     internal fun clearForAccountChangeLocked(): Long {
         val next = currentGenerationLocked() + 1L
@@ -166,6 +218,7 @@ class WidgetSnapshotStore @Inject constructor(
             .putLong(KEY_ACCOUNT_GENERATION, next)
             .remove(KEY_SCHEDULE)
             .remove(KEY_PARCELS)
+            .remove(KEY_CAMPUS_OVERVIEW)
             .commit()
         return next
     }
@@ -179,6 +232,8 @@ class WidgetSnapshotStore @Inject constructor(
         private const val PREFS_NAME = "japt_widget_snapshots"
         private const val KEY_SCHEDULE = "schedule_v1"
         private const val KEY_PARCELS = "parcels_v1"
+        private const val KEY_CAMPUS_OVERVIEW = "campus_overview_v1"
+        private const val KEY_COUNTDOWNS = "countdowns_v1"
         private const val KEY_ACCOUNT_GENERATION = "account_generation_v1"
 
         /** 小组件/提醒 Receiver 不是 Hilt 入口，直接以 application context 读取同一份私有存储。 */

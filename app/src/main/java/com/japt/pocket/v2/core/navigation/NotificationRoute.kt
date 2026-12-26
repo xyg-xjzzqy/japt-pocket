@@ -8,7 +8,9 @@ package com.japt.pocket.v2.core.navigation
 object NotificationRoute {
     const val EXTRA_TARGET_ROUTE = "com.japt.pocket.v2.extra.TARGET_ROUTE"
 
+    const val HOME = "home"
     const val SCHEDULE = "schedule"
+    const val CAMPUS_CARD = "campus_card"
     const val COUNTDOWN = "countdown"
     const val MESSAGE_CENTER = "message_center"
     const val PARCEL = "parcel"
@@ -20,7 +22,9 @@ object NotificationRoute {
     const val NOTIFICATION_SETTINGS = "notification_settings"
 
     fun resolve(raw: String?): AppDestination? = when (raw?.trim()) {
+        HOME -> AppDestination.Home
         SCHEDULE -> AppDestination.Schedule
+        CAMPUS_CARD -> AppDestination.CampusCard
         COUNTDOWN -> AppDestination.Countdown
         MESSAGE_CENTER -> AppDestination.MessageCenter
         PARCEL -> AppDestination.Parcel

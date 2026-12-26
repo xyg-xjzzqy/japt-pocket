@@ -93,8 +93,8 @@ fun FirstLaunchDisclaimerDialog(
     onDismissReadOnly: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = remember { ContinuousRoundedRectangle(24.dp) }
-    val innerShape = remember { ContinuousRoundedRectangle(16.dp) }
+    val shape = remember { ContinuousRoundedRectangle(32.dp) }
+    val innerShape = remember { ContinuousRoundedRectangle(20.dp) }
     var checked by remember { mutableStateOf(false) }
 
     Dialog(

@@ -60,7 +60,7 @@ class SettingsViewModelUpdateCheckTest {
             chatRepository = mockk<ChatGateway>(relaxed = true).also {
                 every { it.currentSession() } returns null
             },
-        )
+        ).also { it.ioDispatcher = dispatcher }
     }
 
     @After

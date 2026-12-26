@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class ClassReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -17,31 +21,43 @@ class ClassReminderReceiver : BroadcastReceiver() {
             .takeIf { it != Int.MIN_VALUE } ?: return
         val generation = intent.getLongExtra("account_generation", Long.MIN_VALUE)
         val courseId = intent.getLongExtra("course_id", 0L)
-        // 必须先消费有效票据再通知：换号清除后遗留的广播或重复投递不能弹出旧账号课程。
-        if (!ClassReminderScheduler(context).consumeIfActive(requestCode, generation, courseId, startMs)) {
-            return
+        val room = intent.getStringExtra("room").orEmpty()
+        val sectionLabel = intent.getStringExtra("section_label").orEmpty()
+        val explicitTitle = intent.getStringExtra("notification_title")
+            ?.takeIf { it.isNotBlank() }
+            ?: ClassReminderNotifier.titleFor(courseName)
+
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        RECEIVER_SCOPE.launch {
+            try {
+                // 必须先消费有效票据再通知：换号清除后遗留的广播或重复投递不能弹出旧账号课程。
+                if (!ClassReminderScheduler(appContext).consumeIfActive(requestCode, generation, courseId, startMs)) {
+                    return@launch
+                }
+                // 尊重用户在「通知与提醒」里关闭上课提醒或开启免打扰时段的选择。
+                if (!NotificationPolicyMirror.shouldDeliverClassReminder(appContext, CampusTime.now().toLocalTime())) {
+                    return@launch
+                }
+                ClassReminderNotifier.show(
+                    context = appContext,
+                    courseId = courseId,
+                    courseName = courseName,
+                    room = room,
+                    sectionLabel = sectionLabel,
+                    startMs = startMs,
+                    endMs = endMs,
+                    title = explicitTitle,
+                    notificationId = requestCode,
+                )
+            } finally {
+                pendingResult.finish()
+            }
         }
-        // 尊重用户在「通知与提醒」里关闭上课提醒或开启免打扰时段的选择。
-        if (!NotificationPolicyMirror.shouldDeliverClassReminder(context, CampusTime.now().toLocalTime())) {
-            return
-        }
-        ClassReminderNotifier.show(
-            context = context,
-            courseId = courseId,
-            courseName = courseName,
-            room = intent.getStringExtra("room").orEmpty(),
-            sectionLabel = intent.getStringExtra("section_label").orEmpty(),
-            startMs = startMs,
-            endMs = endMs,
-            // 标题与请求码由排程时写死，系统延迟触发后不因时区/文案变化而发成过期提醒。
-            title = intent.getStringExtra("notification_title")
-                ?.takeIf { it.isNotBlank() }
-                ?: ClassReminderNotifier.titleFor(courseName),
-            notificationId = requestCode,
-        )
     }
 
     companion object {
         const val ACTION_CLASS_REMINDER = "com.japt.pocket.v2.action.CLASS_REMINDER"
+        private val RECEIVER_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

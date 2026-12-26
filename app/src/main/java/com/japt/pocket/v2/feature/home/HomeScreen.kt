@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
@@ -383,7 +384,7 @@ fun HomeScreen(
                                     zfDegraded != null -> zfDegraded.category
                                     else -> SyncFailureCategory.UNKNOWN
                                 }
-                                val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+                                val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                                 val isSevere = category == SyncFailureCategory.SESSION_EXPIRED ||
                                     (!state.overview.hasAnyData && !state.isOffline)
                                 val bannerContainer = when {

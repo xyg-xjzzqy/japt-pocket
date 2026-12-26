@@ -202,7 +202,6 @@ fun ScheduleScreen(
                     modifier = Modifier
                         .weight(1f)
                         .hyperSpringPress(weekBtnInteraction, pressedScale = 0.97f)
-                        .clip(RoundedCornerShape(AppRadii.Nested))
                         .clickable(
                             interactionSource = weekBtnInteraction,
                             indication = null,
