@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.leave
 
 import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
 import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
+import com.japt.pocket.v2.core.designsystem.HyperInputSurface
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
@@ -1537,8 +1538,13 @@ private fun NativeBpmFieldControl(
 
     when (field.kind) {
         BpmFieldKind.TEXT -> {
-            val isPhone = field.label.contains("电话") || field.label.contains("手机") ||
-                field.label.contains("联系") || field.key.lowercase().let { it.contains("phone") || it.contains("tel") || it.contains("dh") }
+            val role = classifyLeaveTextFieldRole(field.label, field.key)
+            val isPhone = role == LeaveTextFieldRole.PHONE
+            val leadingIcon = when (role) {
+                LeaveTextFieldRole.PHONE -> AppIcons.Call
+                LeaveTextFieldRole.CONTACT_NAME -> AppIcons.PersonOutline
+                LeaveTextFieldRole.GENERAL -> null
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = labelWithMark,
@@ -1556,7 +1562,7 @@ private fun NativeBpmFieldControl(
                             else -> "请填写"
                         }
                     },
-                    leadingIcon = if (isPhone) AppIcons.Call else null,
+                    leadingIcon = leadingIcon,
                     singleLine = true,
                     isError = isError,
                     keyboardOptions = KeyboardOptions(
@@ -2069,41 +2075,19 @@ private fun HyperCompactTextField(
 ) {
     var focused by remember { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotion()
-    // 聚焦/错误态的背景色与投影属于即时反馈，统一走 ≤90ms 的 feedbackSpec。
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isError -> MaterialTheme.colorScheme.errorContainer
-            focused -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        },
-        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
-        label = "compact_input_bg",
-    )
-    val lift by animateDpAsState(
-        targetValue = when {
-            isError || focused -> AppElevation.ControlFocused
-            else -> AppElevation.Card
-        },
-        animationSpec = if (reduceMotion) snap() else AppMotion.feedbackSpec(),
-        label = "compact_input_lift",
-    )
 
-    // Miuix 柔灰圆润输入框：用集合色与动态投影表达聚焦/错误，不绘制描边。
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            // 输入内容撑高布局属于常规入场变化，保留原布局行为，仅统一时长与曲线。
-            .animateContentSize(animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec()),
+    // Apple 极简圆润输入框：复用设计系统 HyperInputSurface（纯白底 + 1.5dp 苹果蓝聚焦边，零外溢裁切阴影）。
+    HyperInputSurface(
+        focused = focused,
+        isError = isError,
         shape = RoundedCornerShape(AppRadii.Control),
-        color = bgColor,
-        contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 0.dp,
-        shadowElevation = lift,
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 44.dp)
+                .animateContentSize(animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec())
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
         ) {
@@ -2182,15 +2166,10 @@ private fun PickerFieldBox(
             color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(6.dp))
-        Surface(
+        HyperInputSurface(
+            focused = false,
+            isError = isError,
             shape = RoundedCornerShape(AppRadii.Control),
-            color = if (isError) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainer
-            },
-            tonalElevation = 0.dp,
-            shadowElevation = if (isError) AppElevation.ControlFocused else AppElevation.Card,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(AppRadii.Control))

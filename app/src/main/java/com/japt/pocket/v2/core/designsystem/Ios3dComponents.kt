@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -225,24 +226,26 @@ fun Ios3dCard(
 
     if (onClick != null) {
         val interaction = remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            modifier = modifier
-                .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
-                .ios3dSurfaceDepth(shape = shape, elevation = elevation, glowColor = glowColor),
-            shape = shape,
-            color = resolvedFill,
-            contentColor = contentColor,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            interactionSource = interaction,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(AppSpacing.CardPadding),
-                content = content,
-            )
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                onClick = onClick,
+                modifier = modifier
+                    .hyperSpringPress(interaction, pressedScale = 0.98f, shape = shape)
+                    .ios3dSurfaceDepth(shape = shape, elevation = elevation, glowColor = glowColor),
+                shape = shape,
+                color = resolvedFill,
+                contentColor = contentColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                interactionSource = interaction,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(AppSpacing.CardPadding),
+                    content = content,
+                )
+            }
         }
     } else {
         Surface(

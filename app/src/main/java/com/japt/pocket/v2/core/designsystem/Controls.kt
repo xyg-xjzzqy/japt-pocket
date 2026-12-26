@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
@@ -27,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +41,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.delay
@@ -75,31 +78,34 @@ fun HyperSecondaryButton(
     } else {
         Modifier
     }
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .let { if (enabled) it.hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = shape) else it }
-            .then(surfaceMod),
-        enabled = enabled,
-        shape = shape,
-        color = container,
-        contentColor = if (enabled) contentColor ?: scheme.primary else scheme.onSurface.copy(alpha = 0.38f),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        interactionSource = interactionSource,
-    ) {
-        ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
-            Row(
-                modifier = Modifier
-                    .defaultMinSize(
-                        minWidth = ButtonDefaults.MinWidth,
-                        minHeight = ButtonDefaults.MinHeight,
-                    )
-                    .padding(contentPadding),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                content = content,
-            )
+    // 禁止 Material 3 把 40dp 按钮外扩成 48dp 触控框，彻底消除外圈“双层套框/断边”瑕疵。
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier
+                .let { if (enabled) it.hyperSpringPress(interactionSource, pressedScale = 0.96f, shape = shape) else it }
+                .then(surfaceMod),
+            enabled = enabled,
+            shape = shape,
+            color = container,
+            contentColor = if (enabled) contentColor ?: scheme.primary else scheme.onSurface.copy(alpha = 0.38f),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            interactionSource = interactionSource,
+        ) {
+            ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = ButtonDefaults.MinWidth,
+                            minHeight = ButtonDefaults.MinHeight,
+                        )
+                        .padding(contentPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -152,8 +158,64 @@ fun HyperInlineAction(
 }
 
 /**
- * 全应用统一的输入控件：无描边、无底部指示线，使用柔和表面和浮起阴影。
- * 聚焦时以 primaryContainer 着色并提高投影，错误时切换 errorContainer；
+ * Apple 极简圆润输入容器（供全站自定义紧凑输入与选择器复用）：
+ * 未聚焦时柔灰无描边，聚焦时平滑切纯白底 + 1.5dp 苹果蓝边框，错误时切错误红边框；
+ * 零外溢阴影，杜绝在圆角卡片或 animateContentSize 容器内出现阴影裁切。
+ */
+@Composable
+fun HyperInputSurface(
+    focused: Boolean,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    shape: Shape = ContinuousRoundedRectangle(AppRadii.Control),
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val reduceMotion = rememberReduceMotion()
+    val container by animateColorAsState(
+        targetValue = when {
+            isError -> scheme.errorContainer
+            !enabled -> scheme.surfaceContainer
+            focused -> scheme.surfaceContainerLowest
+            else -> scheme.surfaceContainer
+        },
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
+        label = "input_surface_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isError -> scheme.error
+            focused -> scheme.primary
+            else -> Color.Transparent
+        },
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
+        label = "input_surface_border",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (focused || isError) 1.5.dp else 0.dp,
+        animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
+        label = "input_surface_border_width",
+    )
+    val contentColor = when {
+        isError -> scheme.onErrorContainer
+        enabled -> scheme.onSurface
+        else -> scheme.onSurface.copy(alpha = 0.38f)
+    }
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = container,
+        contentColor = contentColor,
+        border = if (borderWidth > 0.dp) androidx.compose.foundation.BorderStroke(borderWidth, borderColor) else null,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        content = content,
+    )
+}
+
+/**
+ * 全应用统一的输入控件：未聚焦柔灰无描边，聚焦切换纯白底 + 1.5dp 苹果蓝边框。
  * 浮动标签、占位符、辅助文案和键盘语义仍由 Material 3 完整提供。
  */
 @Composable
@@ -230,14 +292,9 @@ fun HyperTextField(
         animationSpec = if (reduceMotion) snap() else AppMotion.appleSpec(220),
         label = "field_border_width",
     )
+    // Apple 极简聚焦态：未聚焦柔灰无边框，聚焦时平滑切纯白底 + 1.5dp 苹果蓝边框，无易被裁切的外溢阴影。
     Surface(
-        modifier = modifier.then(
-            if (borderWidth > 0.dp) {
-                Modifier.ios3dSurfaceDepth(shape = shape, elevation = 2.dp)
-            } else {
-                Modifier
-            },
-        ),
+        modifier = modifier,
         shape = shape,
         color = container,
         contentColor = content,

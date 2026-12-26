@@ -535,22 +535,24 @@ fun BentoCard(
     val surfaceModifier = Modifier.ios3dSurfaceDepth(shape = shape, elevation = appleElevation)
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            modifier = modifier
-                .hyperSpringPress(interactionSource, pressedScale = 0.98f, shape = shape)
-                .then(surfaceModifier),
-            shape = shape,
-            color = resolvedContainerColor,
-            contentColor = contentColor,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            interactionSource = interactionSource,
-        ) {
-            Column(
-                modifier = Modifier.padding(AppSpacing.CardPadding),
-                content = content,
-            )
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                onClick = onClick,
+                modifier = modifier
+                    .hyperSpringPress(interactionSource, pressedScale = 0.98f, shape = shape)
+                    .then(surfaceModifier),
+                shape = shape,
+                color = resolvedContainerColor,
+                contentColor = contentColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                interactionSource = interactionSource,
+            ) {
+                Column(
+                    modifier = Modifier.padding(AppSpacing.CardPadding),
+                    content = content,
+                )
+            }
         }
     } else {
         Surface(
