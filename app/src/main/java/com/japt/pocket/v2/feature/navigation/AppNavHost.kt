@@ -1,7 +1,6 @@
 package com.japt.pocket.v2.feature.navigation
 
 import android.app.Activity
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.VisibilityThreshold
@@ -66,9 +65,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.GlobalCenterHudHost
 import com.japt.pocket.v2.core.designsystem.LocalPageGlassBackdrop
 import com.japt.pocket.v2.core.legal.DisclaimerStore
 import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
@@ -232,7 +233,7 @@ fun AppNavHost(
             (context as? Activity)?.finish()
         } else {
             lastBackPressedAt = now
-            Toast.makeText(context, "再按一次退出吉通", Toast.LENGTH_SHORT).show()
+            AppCenterHudBus.show("再按一次退出吉通")
         }
     }
 
@@ -792,6 +793,7 @@ fun AppNavHost(
         StartupAnnouncementHost()
         StartupUpdateHost()
     }
+    GlobalCenterHudHost()
 }
 
 private const val STARTUP_UPDATE_MOUNT_DELAY_MS = 1_500L

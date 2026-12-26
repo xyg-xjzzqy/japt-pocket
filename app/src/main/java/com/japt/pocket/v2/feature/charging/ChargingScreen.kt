@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.charging
 
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
@@ -1430,7 +1431,7 @@ private fun openStationInMap(context: Context, station: ChargingStation) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, fallback).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "没有找到可用的地图应用", Toast.LENGTH_SHORT).show()
+            AppCenterHudBus.show("没有找到可用的地图应用")
         }
     }
 }

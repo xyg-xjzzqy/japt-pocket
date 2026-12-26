@@ -15,11 +15,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,13 +50,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -466,9 +480,84 @@ internal fun classifyAppleHudTone(message: String): AppleHudTone {
 }
 
 /**
+ * 底部表单统一安全内边距：合并导航栏与软键盘（`navigationBars union ime`），
+ * 彻底消除 `.imePadding().navigationBarsPadding()` 在弹键盘时双重叠加底部留白的问题。
+ */
+@Composable
+fun Modifier.sheetImeAndNavBarsPadding(): Modifier =
+    this.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+
+/**
+ * 全局居中提示总线：供非 Scaffold 作用域（如返回键退出、启动更新弹窗、工具函数复制提示等）直接触发
+ * 屏幕正中央 Apple HUD，彻底取代系统底部 Toast。
+ */
+object AppCenterHudBus {
+    private val _messages = MutableSharedFlow<String>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    internal val messages = _messages.asSharedFlow()
+
+    fun show(message: String) {
+        val clean = message.trim()
+        if (clean.isNotEmpty()) {
+            _messages.tryEmit(clean)
+        }
+    }
+}
+
+/** 挂载于根宿主（AppNavHost）的全局居中 HUD 接收器。 */
+@Composable
+fun GlobalCenterHudHost() {
+    val hostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        AppCenterHudBus.messages.collect { msg ->
+            hostState.currentSnackbarData?.dismiss()
+            hostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+    AppleCenterHudHost(hostState)
+}
+
+/**
+ * 纯几何居中坐标计算：忽略 Scaffold.snackbarHost 等位于屏幕底部的父锚点，
+ * 始终在当前窗口可见区域（软键盘弹出时自动扣除键盘高度）的几何正中央显示 HUD。
+ */
+internal fun computeScreenCenterPopupOffset(
+    windowWidth: Int,
+    windowHeight: Int,
+    popupWidth: Int,
+    popupHeight: Int,
+    imeBottomPx: Int = 0,
+): IntOffset {
+    val visibleHeight = (windowHeight - imeBottomPx.coerceAtLeast(0)).coerceAtLeast(popupHeight)
+    val x = ((windowWidth - popupWidth) / 2).coerceAtLeast(0)
+    val y = ((visibleHeight - popupHeight) / 2).coerceAtLeast(0)
+    return IntOffset(x, y)
+}
+
+private class ScreenCenterPopupPositionProvider(
+    private val imeBottomPx: Int,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset = computeScreenCenterPopupOffset(
+        windowWidth = windowSize.width,
+        windowHeight = windowSize.height,
+        popupWidth = popupContentSize.width,
+        popupHeight = popupContentSize.height,
+        imeBottomPx = imeBottomPx,
+    )
+}
+
+/**
  * 屏幕正中央 Apple 液态玻璃提示 HUD：
  * 传入原 [SnackbarHostState] 即可零侵入替换全应用所有底部 Snackbar。
- * 借助非聚焦 [Popup] 居中悬浮于任意页面与底部导航栏上方，短提示约 1.8 秒自动丝滑消失，不拦截外部点击。
+ * 通过自定义 [ScreenCenterPopupPositionProvider] 直接按窗口可见区域正中央定位
+ * （彻底修复此前受 Scaffold.snackbarHost 底部锚点拖累而落到屏幕底端的问题），不拦截外部点击。
  */
 @Composable
 fun AppleCenterHudHost(
@@ -479,10 +568,15 @@ fun AppleCenterHudHost(
     val ignoredModifier = modifier
     val data = hostState.currentSnackbarData ?: return
 
-    // 短提示（无操作按钮）在 1.8 秒后自动关闭，贴合 iOS 居中 HUD 的轻盈节奏。
+    // 无操作按钮的提示自动丝滑收起（短提示 1.8 秒，长提示 2.6 秒），贴合 iOS 居中 HUD 节奏。
     LaunchedEffect(data) {
-        if (data.visuals.actionLabel == null && data.visuals.duration == SnackbarDuration.Short) {
-            delay(1800L)
+        if (data.visuals.actionLabel == null) {
+            val holdMs = when (data.visuals.duration) {
+                SnackbarDuration.Short -> 1800L
+                SnackbarDuration.Long -> 2600L
+                SnackbarDuration.Indefinite -> return@LaunchedEffect
+            }
+            delay(holdMs)
             data.dismiss()
         }
     }
@@ -493,6 +587,9 @@ fun AppleCenterHudHost(
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.luminance() < 0.5f
     val reduceMotion = rememberReduceMotion()
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val positionProvider = remember(imeBottomPx) { ScreenCenterPopupPositionProvider(imeBottomPx) }
 
     val iconName = when (tone) {
         AppleHudTone.SUCCESS -> "checkmark.circle.fill"
@@ -523,7 +620,7 @@ fun AppleCenterHudHost(
     val hudBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f)
 
     Popup(
-        alignment = Alignment.Center,
+        popupPositionProvider = positionProvider,
         properties = PopupProperties(
             focusable = false,
             dismissOnBackPress = false,

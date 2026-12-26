@@ -119,7 +119,7 @@ val JaptShapes = Shapes(
     small = ContinuousRoundedRectangle(12.dp),
     medium = ContinuousRoundedRectangle(16.dp),
     large = ContinuousRoundedRectangle(20.dp),
-    extraLarge = ContinuousRoundedRectangle(24.dp),
+    extraLarge = ContinuousRoundedRectangle(32.dp),
 )
 
 /**
@@ -389,7 +389,7 @@ fun JaptPocketTheme(
             small = ContinuousRoundedRectangle(12.dp),
             medium = ContinuousRoundedRectangle(16.dp),
             large = ContinuousRoundedRectangle(20.dp),
-            extraLarge = ContinuousRoundedRectangle(24.dp),
+            extraLarge = ContinuousRoundedRectangle(32.dp),
         )
     }
     val reduceMotion = observeReduceMotionSystemSetting()

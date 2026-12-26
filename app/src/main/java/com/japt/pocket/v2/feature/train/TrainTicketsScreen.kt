@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import com.japt.pocket.v2.core.designsystem.sheetImeAndNavBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -862,8 +863,7 @@ private fun StationPickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f)
-                .imePadding()
-                .navigationBarsPadding()
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 16.dp),
         ) {
             Text(

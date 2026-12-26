@@ -1,7 +1,6 @@
 package com.japt.pocket.v2.feature.settings
 
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,9 +36,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.BuildConfig
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.kyant.capsule.ContinuousRoundedRectangle
 import com.japt.pocket.v2.data.update.ApkDownloadState
 import com.japt.pocket.v2.data.update.ApkInstallLaunchResult
 import com.japt.pocket.v2.data.update.AppUpdateProtocol
@@ -213,6 +215,9 @@ fun StartupUpdateHost(
     val release = state.release
     if (state.visible && release != null) {
         AlertDialog(
+            shape = ContinuousRoundedRectangle(32.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            tonalElevation = 0.dp,
             onDismissRequest = {
                 if (state.downloadState !is ApkDownloadState.Downloading) {
                     viewModel.dismiss()
@@ -324,10 +329,11 @@ fun StartupUpdateHost(
                                         ApkInstallLaunchResult.Launched -> Unit
                                         ApkInstallLaunchResult.PermissionRequired -> showPermissionDialog = true
                                         is ApkInstallLaunchResult.Failed -> {
-                                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                            AppCenterHudBus.show(res.message)
                                         }
                                     }
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("立即安装更新")
@@ -343,6 +349,7 @@ fun StartupUpdateHost(
                                         viewModel.openExternalUrl(context, release.htmlUrl)
                                     }
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 MorphIcon(AppIcons.CloudDownload, contentDescription = null, size = 17.dp)
@@ -361,16 +368,17 @@ fun StartupUpdateHost(
                                     } else {
                                         "正在打开${viewModel.cloudDriveName}"
                                     }
-                                    Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+                                    AppCenterHudBus.show(hint)
                                 }
                                 CloudDriveLaunchResult.NotConfigured -> {
-                                    Toast.makeText(context, "网盘更新链接暂未配置", Toast.LENGTH_SHORT).show()
+                                    AppCenterHudBus.show("网盘更新链接暂未配置")
                                 }
                                 is CloudDriveLaunchResult.Failed -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                    AppCenterHudBus.show(res.message)
                                 }
                             }
                         },
+                        shape = CircleShape,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         MorphIcon(AppIcons.Cloud, contentDescription = null, size = 17.dp)
@@ -395,7 +403,7 @@ fun StartupUpdateHost(
             onOpenSettings = {
                 showPermissionDialog = false
                 if (!viewModel.openUnknownSourcesSettings(context)) {
-                    Toast.makeText(context, "无法打开系统授权页", Toast.LENGTH_SHORT).show()
+                    AppCenterHudBus.show("无法打开系统授权页")
                 }
             },
         )

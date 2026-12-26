@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.parcel.auth
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.sheetImeAndNavBarsPadding
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -39,6 +41,8 @@ import androidx.compose.material3.ModalBottomSheet
 import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -168,16 +172,25 @@ private fun ParcelLoginSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetHudHost = remember { SnackbarHostState() }
+    LaunchedEffect(state.message) {
+        val msg = state.message?.trim().orEmpty()
+        if (msg.isNotEmpty()) {
+            sheetHudHost.currentSnackbarData?.dismiss()
+            sheetHudHost.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = { if (!state.busy) onDismiss() },
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
+        AppleCenterHudHost(sheetHudHost)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .imePadding()
-                .navigationBarsPadding()
+                .sheetImeAndNavBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
             Row(

@@ -48,6 +48,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppElevation
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
@@ -300,11 +301,7 @@ fun ToolsScreen(
                                                     if (entry.enabled && destination != null) {
                                                         onOpenDestination(destination)
                                                     } else {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "公交查询正在准备中，敬请期待",
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
+                                                        AppCenterHudBus.show("公交查询正在准备中，敬请期待")
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f),

@@ -74,6 +74,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.domain.charging.ChargingGateway
@@ -882,14 +883,14 @@ internal fun copyOfficialChargingMiniProgramName(context: Context): Boolean = ru
 internal fun openWeChatForOfficialRecharge(context: Context): Boolean {
     val launchIntent = context.packageManager.getLaunchIntentForPackage(WECHAT_PACKAGE_NAME)
     if (launchIntent == null) {
-        Toast.makeText(context, "未找到微信，请先安装微信后再搜索闪开官方小程序", Toast.LENGTH_LONG).show()
+        AppCenterHudBus.show("未找到微信，请先安装微信后再搜索闪开官方小程序")
         return false
     }
     return try {
         context.startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "暂时无法打开微信，请手动打开微信搜索闪开官方小程序", Toast.LENGTH_LONG).show()
+        AppCenterHudBus.show("暂时无法打开微信，请手动打开微信搜索闪开官方小程序")
         false
     }
 }
