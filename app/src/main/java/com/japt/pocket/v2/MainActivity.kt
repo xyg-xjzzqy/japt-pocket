@@ -16,6 +16,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.japt.pocket.v2.core.designsystem.JaptPocketTheme
@@ -30,6 +31,7 @@ import com.japt.pocket.v2.data.prefs.NotificationPrefsStore
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.feature.navigation.AppNavHost
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -48,10 +50,10 @@ class MainActivity : ComponentActivity() {
     lateinit var notificationPrefsStore: NotificationPrefsStore
 
     @Inject
-    lateinit var backgroundPollPort: BackgroundPollPort
+    lateinit var backgroundPollPort: Lazy<BackgroundPollPort>
 
     @Inject
-    lateinit var campusCodeRepository: CampusCodeRepository
+    lateinit var campusCodeRepository: Lazy<CampusCodeRepository>
 
     private val pendingNotificationRoute = MutableStateFlow<String?>(null)
 
@@ -69,15 +71,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         captureDeepLinkRoute(intent)
-        CampusNotificationDispatcher.ensureAllChannels(this)
+        ensureNotificationChannelsAsync()
         requestNotificationPermissionOnceAsync()
         prewarmCampusCodeSessionAsync()
 
+        val initialUiPrefs = uiPrefsStore.readStartupPrefsSync()
         setContent {
-            // 必须等 DataStore 首次读出再创建 NavHost：否则 remember 会把默认 HOME 当作初始路由，
-            // 用户设置的“启动页=课表”在冷启动时会被永久忽略。
-            val loadedPrefs by uiPrefsStore.flow.collectAsStateWithLifecycle(initialValue = null)
-            val prefs = loadedPrefs ?: return@setContent
+            // 使用启动轻量镜像作为首帧初始值，零白屏秒出首屏；同时持续订阅 DataStore 实时更新。
+            val prefs by uiPrefsStore.flow.collectAsStateWithLifecycle(initialValue = initialUiPrefs)
             val notifPrefs by notificationPrefsStore.flow.collectAsStateWithLifecycle(initialValue = NotificationPrefs())
             val targetRoute by pendingNotificationRoute.collectAsStateWithLifecycle()
             LaunchedEffect(
@@ -85,17 +86,20 @@ class MainActivity : ComponentActivity() {
                 prefs.backgroundSyncEnabled,
                 notifPrefs,
             ) {
-                NotificationPolicyMirror.sync(this@MainActivity, notifPrefs)
-                val anyPollEnabled = notifPrefs.campusAlertEnabled ||
-                    notifPrefs.approvalEnabled ||
-                    notifPrefs.parcelEnabled
-                backgroundPollPort.syncSchedule(
-                    strategy = prefs.syncRefreshStrategy,
-                    backgroundSyncEnabled = prefs.backgroundSyncEnabled,
-                    anyPollEnabled = anyPollEnabled,
-                    intervalMinutes = notifPrefs.backgroundPollIntervalMinutes,
-                    wifiOnly = notifPrefs.backgroundPollWifiOnly,
-                )
+                delay(600L)
+                withContext(Dispatchers.IO) {
+                    NotificationPolicyMirror.sync(this@MainActivity, notifPrefs)
+                    val anyPollEnabled = notifPrefs.campusAlertEnabled ||
+                        notifPrefs.approvalEnabled ||
+                        notifPrefs.parcelEnabled
+                    backgroundPollPort.get().syncSchedule(
+                        strategy = prefs.syncRefreshStrategy,
+                        backgroundSyncEnabled = prefs.backgroundSyncEnabled,
+                        anyPollEnabled = anyPollEnabled,
+                        intervalMinutes = notifPrefs.backgroundPollIntervalMinutes,
+                        wifiOnly = notifPrefs.backgroundPollWifiOnly,
+                    )
+                }
             }
             val systemDark = isSystemInDarkTheme()
             val dark = when (prefs.darkMode) {
@@ -178,15 +182,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun ensureNotificationChannelsAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            delay(450L)
+            val prefs = getSharedPreferences(NOTIFICATION_STATE_PREFS, MODE_PRIVATE)
+            if (prefs.getInt(KEY_CHANNELS_VERSION, 0) != BuildConfig.VERSION_CODE) {
+                runCatching { CampusNotificationDispatcher.ensureAllChannels(this@MainActivity) }
+                prefs.edit().putInt(KEY_CHANNELS_VERSION, BuildConfig.VERSION_CODE).apply()
+            }
+        }
+    }
+
     private fun prewarmCampusCodeSessionAsync() {
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             delay(CAMPUS_CODE_PREWARM_DELAY_MS)
-            campusCodeRepository.prewarmSessionIfConnected()
+            campusCodeRepository.get().prewarmSessionIfConnected()
         }
     }
 
     private companion object {
         const val KEY_NOTIFICATION_PROMPTED = "notification_permission_requested_v1"
+        const val KEY_CHANNELS_VERSION = "notification_channels_version_code"
         const val NOTIFICATION_STATE_PREFS = "japt_notification_state"
         const val LEGACY_WIDGET_PREFS = "japt_widget_snapshots"
         const val NOTIFICATION_PROMPT_DELAY_MS = 700L

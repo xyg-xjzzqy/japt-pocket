@@ -31,6 +31,7 @@ import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.GlasmioShapes
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.defaultGlassColors
+import io.github.neoruaa.glasmio.icons.LocalGlasmioIconResolver
 
 /**
  * Apple Style 极简设计令牌（严格遵循黑白灰 + Apple 蓝克制配色、无渐变、大留白）：
@@ -405,6 +406,7 @@ fun JaptPocketTheme(
             LocalVisualStyle provides effectiveVisualStyle,
             LocalGlassMaterialMode provides glassMaterialMode,
             LocalReduceTransparency provides reduceTransparency,
+            LocalGlasmioIconResolver provides JaptAppleIconResolver,
             content = content,
         )
     }

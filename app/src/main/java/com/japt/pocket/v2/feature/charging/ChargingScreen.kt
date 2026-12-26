@@ -83,10 +83,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.japt.pocket.v2.core.designsystem.AppElevation
-import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.isLiquidGlass
-import com.japt.pocket.v2.core.designsystem.liquidGlassSurface
+import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.HyperInlineAction
 import com.japt.pocket.v2.core.designsystem.MorphIcon
@@ -634,34 +633,19 @@ private fun ChargingHero(
     onLocate: () -> Unit,
     onBackToCampus: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val gradient = if (dark) {
-        listOf(Color(0xFF115E59), Color(0xFF075985), Color(0xFF1E3A8A))
-    } else {
-        listOf(Color(0xFF0D9488), Color(0xFF0EA5E9), Color(0xFF2563EB))
-    }
-    val glass = isLiquidGlass
-    val heroShape = RoundedCornerShape(AppRadii.Sheet)
+    val heroShape = RoundedCornerShape(AppRadii.Modal)
+    val stageBg = if (total > 0) Color(0xFF0071E3) else Color(0xFF1D1D1F)
     Surface(
         shape = heroShape,
-        color = Color.Transparent,
-        shadowElevation = if (glass) 0.dp else AppElevation.Hero,
-        modifier = Modifier.fillMaxWidth(),
+        color = stageBg,
+        contentColor = Color.White,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .ios3dSurfaceDepth(shape = heroShape, elevation = 4.dp),
     ) {
         Box(
-            modifier = Modifier
-                .then(
-                    if (glass) {
-                        Modifier.liquidGlassSurface(
-                            shape = heroShape,
-                            containerColor = gradient.first().copy(alpha = 0.78f),
-                            spec = LiquidGlassPresets.GlassHero,
-                        )
-                    } else {
-                        Modifier.background(Brush.linearGradient(gradient))
-                    },
-                )
-                .padding(20.dp),
+            modifier = Modifier.padding(20.dp),
         ) {
             MorphIcon(
                 icon = AppIcons.Bolt,

@@ -19,7 +19,7 @@ import javax.inject.Inject
 class JaptPocketApp : Application() {
 
     @Inject
-    lateinit var tokenStore: TokenStore
+    lateinit var tokenStore: Lazy<TokenStore>
 
     @Inject
     lateinit var kernel: MicroKernel
@@ -31,13 +31,16 @@ class JaptPocketApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Hilt 的微内核提供者已完成启动；此处幂等调用明确宿主对内核生命周期的所有权。
+        // 主线程零磁盘 I/O：仅完成内存微内核标志位就绪，日志初始化、加密凭据预热与小组件全部后置到后台线程。
         kernel.boot()
-        AppDiagnosticLog.initialize(this)
-        AppDiagnosticLog.info("App", "应用启动")
-        tokenStore.prewarmAsync()
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                AppDiagnosticLog.initialize(this@JaptPocketApp)
+                AppDiagnosticLog.info("App", "应用启动")
+            }
+            runCatching { tokenStore.get().prewarmAsync() }
+        }
         appScope.launch {
-            // 首帧和首屏布局优先；通知渠道、小组件依赖图、偏好 XML 读取及 90 天提醒重建错峰执行。
             delay(STARTUP_BACKGROUND_WORK_DELAY_MS)
             runCatching { ClassReminderNotifier.ensureChannel(this@JaptPocketApp) }
             val sync = runCatching { scheduleWidgetSync.get() }.getOrNull() ?: return@launch

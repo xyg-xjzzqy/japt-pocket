@@ -31,10 +31,16 @@ android {
         targetSdk = 36
         versionCode = 10
         versionName = "2.4.2"
+        ndk {
+            // 仅打包现代安卓主流 arm64-v8a，消除 armeabi-v7a/x86/x86_64 冗余 .so 体积负担。
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     androidResources {
         localeFilters += listOf("zh", "zh-rCN", "en")
+        // 剥离 glasmio-icons 传递携带的 71.27 MB 全量 sfcompose 矢量分片，运行时由零 I/O 的 JaptAppleIconResolver 解析。
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:*.sfc:<dir>sfcompose"
     }
 
     signingConfigs {
@@ -104,6 +110,15 @@ tasks.configureEach {
         doFirst {
             if (!hasReleaseSigning) {
                 throw GradleException("缺少发布签名材料：请在项目根目录配置 keystore.properties 与对应 .jks 文件")
+            }
+        }
+    }
+    // 兜底清除合并后的 assets/glasmio/sfcompose 71MB 离线矢量包（AGP mergeAssets 对 AAR 资产可能绕过 ignoreAssetsPattern）。
+    if (name == "mergeDebugAssets" || name == "mergeReleaseAssets") {
+        doLast {
+            outputs.files.forEach { dir ->
+                val sfDir = File(dir, "glasmio/sfcompose")
+                if (sfDir.exists()) sfDir.deleteRecursively()
             }
         }
     }

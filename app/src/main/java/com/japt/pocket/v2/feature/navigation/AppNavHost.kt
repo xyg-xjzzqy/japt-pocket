@@ -68,18 +68,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.japt.pocket.v2.core.designsystem.AppMotion
 import com.japt.pocket.v2.core.designsystem.AppIcons
-import com.japt.pocket.v2.core.designsystem.LiquidGlassAmbientCanvas
-import com.japt.pocket.v2.core.designsystem.LiquidGlassPresets
-import com.japt.pocket.v2.core.designsystem.LocalLiquidAmbientBackdrop
-import com.japt.pocket.v2.core.designsystem.LocalLiquidBackdropHost
 import com.japt.pocket.v2.core.designsystem.LocalPageGlassBackdrop
-import com.japt.pocket.v2.core.designsystem.LocalReduceTransparency
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
-import com.japt.pocket.v2.core.designsystem.MorphIcon
-import com.japt.pocket.v2.core.designsystem.isLiquidGlass
-import com.japt.pocket.v2.core.designsystem.liquidBackdropSource
-import com.japt.pocket.v2.core.designsystem.liquidGlassBackdrop
-import com.japt.pocket.v2.core.designsystem.rememberLiquidBackdropState
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -176,37 +166,20 @@ private fun topLevelTabOf(destination: NavDestination?): TopLevelTab? =
  * 液态玻璃下自带静态氛围底板，简约模式下自带实底，保证推入/退出过渡时完全遮盖下层页面，
  * 彻底杜绝“我的”顶部封面图等底层内容在转场期间透过顶栏或卡片缝隙闪现。
  */
+private val BottomBarOverlayHeight = 92.dp
+
 @Composable
 private fun SecondaryPageHost(content: @Composable () -> Unit) {
-    val reduceTransparency = LocalReduceTransparency.current
-    val secondaryAmbient = rememberLiquidBackdropState()
     GlasmioBackdropHost(
+        sampledColor = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize(),
-        sampledContent = {
-            if (!reduceTransparency) {
-                LiquidGlassAmbientCanvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .liquidBackdropSource(secondaryAmbient, enabled = true),
-                    animate = false,
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
-                )
-            }
-        },
-        overlayContent = { secondaryBackdrop ->
-            CompositionLocalProvider(
-                LocalLiquidAmbientBackdrop provides if (!reduceTransparency) secondaryAmbient else null,
-                LocalPageGlassBackdrop provides secondaryBackdrop,
-            ) {
-                content()
-            }
-        },
-    )
+    ) { secondaryBackdrop ->
+        CompositionLocalProvider(
+            LocalPageGlassBackdrop provides secondaryBackdrop,
+        ) {
+            content()
+        }
+    }
 }
 
 private inline fun <reified T : Any> NavGraphBuilder.secondaryScreen(
@@ -293,11 +266,7 @@ fun AppNavHost(
         }
     }
 
-    val reduceTransparency = LocalReduceTransparency.current
-    val glass = isLiquidGlass && !reduceTransparency
-    val backdropState = rememberLiquidBackdropState()
-    val ambientBackdropState = rememberLiquidBackdropState()
-    val bottomContentInset = if (showBottomBar) NonClassicBottomBarOverlayHeight else 0.dp
+    val bottomContentInset = if (showBottomBar) BottomBarOverlayHeight else 0.dp
     val topLevelRoutes = remember { TopLevelTab.entries.map { it.destination::class } }
     fun isTopLevel(dest: NavDestination?): Boolean =
         topLevelRoutes.any { cls -> dest?.hasRoute(cls) == true }
@@ -313,35 +282,22 @@ fun AppNavHost(
     val selectedTopTab = topLevelTabOf(currentDest) ?: TopLevelTab.HOME
     val navCompactProgress = remember { mutableFloatStateOf(0f) }
 
-    CompositionLocalProvider(
-        LocalLiquidBackdropHost provides backdropState,
-        LocalLiquidAmbientBackdrop provides if (glass) ambientBackdropState else null,
-    ) {
-        GlasmioBackdropHost(
-            modifier = Modifier.fillMaxSize(),
-            sampledContent = {
-                GlasmioBackdropHost(
-                    sampledColor = MaterialTheme.colorScheme.background,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .liquidBackdropSource(backdropState, enabled = glass && showBottomBar),
-                ) { pageBackdrop ->
-                    if (glass) {
-                        LiquidGlassAmbientCanvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .liquidBackdropSource(ambientBackdropState, enabled = true),
-                        )
-                    }
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    ) { innerPadding ->
-                        CompositionLocalProvider(
-                            LocalBottomBarOverlayPadding provides bottomContentInset,
-                            LocalPageGlassBackdrop provides pageBackdrop,
-                        ) {
-                            NavHost(
+    GlasmioBackdropHost(
+        modifier = Modifier.fillMaxSize(),
+        sampledContent = {
+            GlasmioBackdropHost(
+                sampledColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            ) { pageBackdrop ->
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                ) { innerPadding ->
+                    CompositionLocalProvider(
+                        LocalBottomBarOverlayPadding provides bottomContentInset,
+                        LocalPageGlassBackdrop provides pageBackdrop,
+                    ) {
+                        NavHost(
                                 navController = navController,
                                 startDestination = initialRoute,
                                 modifier = Modifier.padding(innerPadding),
@@ -820,7 +776,6 @@ fun AppNavHost(
                 }
             },
         )
-    }
 
     var mountStartupUpdate by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {

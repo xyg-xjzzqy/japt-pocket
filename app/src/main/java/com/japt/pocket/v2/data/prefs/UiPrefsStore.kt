@@ -178,6 +178,39 @@ class UiPrefsStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
     private val store = context.uiPrefsDataStore
+    private val startupMirror = context.getSharedPreferences(STARTUP_MIRROR_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * 首帧零阻塞同步读取核心启动外观配置（仅 ~150 字节 SharedPreferences 镜像），
+     * 避免 MainActivity 首帧白屏空等 DataStore 异步读盘。
+     */
+    fun readStartupPrefsSync(): UiPrefs = UiPrefs(
+        themePreset = enumOrDefault(startupMirror.getString(MIRROR_THEME_PRESET, null), ThemePreset.BLUE),
+        schemeVariant = enumOrDefault(startupMirror.getString(MIRROR_SCHEME_VARIANT, null), SchemeVariant.TONAL_SPOT),
+        darkMode = enumOrDefault(startupMirror.getString(MIRROR_DARK_MODE, null), DarkMode.LIGHT),
+        startTab = enumOrDefault(startupMirror.getString(MIRROR_START_TAB, null), StartTabPref.HOME),
+        navBarStyle = navBarStyleOrDefault(startupMirror.getString(MIRROR_NAV_BAR_STYLE, null)),
+        visualStyle = visualStyleOrDefault(startupMirror.getString(MIRROR_VISUAL_STYLE, null)),
+        glassMaterialMode = glassMaterialModeOrDefault(startupMirror.getString(MIRROR_GLASS_MATERIAL_MODE, null)),
+        reduceTransparency = startupMirror.getBoolean(MIRROR_REDUCE_TRANSPARENCY, false),
+        accentEnabled = startupMirror.getBoolean(MIRROR_ACCENT_ENABLED, false),
+        screenPrivacyEnabled = startupMirror.getBoolean(MIRROR_SCREEN_PRIVACY, false),
+    )
+
+    private fun mirrorStartupPrefs(prefs: UiPrefs) {
+        startupMirror.edit()
+            .putString(MIRROR_THEME_PRESET, prefs.themePreset.name)
+            .putString(MIRROR_SCHEME_VARIANT, prefs.schemeVariant.name)
+            .putString(MIRROR_DARK_MODE, prefs.darkMode.name)
+            .putString(MIRROR_START_TAB, prefs.startTab.name)
+            .putString(MIRROR_NAV_BAR_STYLE, prefs.navBarStyle.name)
+            .putString(MIRROR_VISUAL_STYLE, prefs.visualStyle.name)
+            .putString(MIRROR_GLASS_MATERIAL_MODE, prefs.glassMaterialMode.name)
+            .putBoolean(MIRROR_REDUCE_TRANSPARENCY, prefs.reduceTransparency)
+            .putBoolean(MIRROR_ACCENT_ENABLED, prefs.accentEnabled)
+            .putBoolean(MIRROR_SCREEN_PRIVACY, prefs.screenPrivacyEnabled)
+            .apply()
+    }
 
     val flow: Flow<UiPrefs> = store.data
         // 主界面等首个配置才能构图；单个损坏/不可读的偏好文件不应让应用永远白屏。
@@ -222,7 +255,7 @@ class UiPrefsStore @Inject constructor(
             campusCardModuleEnabled = p[KEY_CAMPUS_CARD_MODULE] ?: true,
             syncRefreshStrategy = enumOrDefault(p[KEY_SYNC_STRATEGY], SyncRefreshStrategy.AUTO_SMART),
             backgroundSyncEnabled = p[KEY_BACKGROUND_SYNC] ?: true,
-        )
+        ).also(::mirrorStartupPrefs)
     }
 
     suspend fun setThemePreset(v: ThemePreset) = store.edit { it[KEY_THEME_PRESET] = v.name }
@@ -332,5 +365,17 @@ class UiPrefsStore @Inject constructor(
         val KEY_HOME_QUICK_ACTIONS_EXPANDED = booleanPreferencesKey("home_quick_actions_expanded_v2")
         val KEY_HOME_LAYOUT_ORDER = stringPreferencesKey("home_layout_order")
         val KEY_HOME_LAYOUT_HIDDEN = stringPreferencesKey("home_layout_hidden")
+
+        const val STARTUP_MIRROR_PREFS = "japt_startup_ui_mirror_v1"
+        const val MIRROR_THEME_PRESET = "theme_preset"
+        const val MIRROR_SCHEME_VARIANT = "scheme_variant"
+        const val MIRROR_DARK_MODE = "dark_mode"
+        const val MIRROR_START_TAB = "start_tab"
+        const val MIRROR_NAV_BAR_STYLE = "nav_bar_style"
+        const val MIRROR_VISUAL_STYLE = "visual_style"
+        const val MIRROR_GLASS_MATERIAL_MODE = "glass_material_mode"
+        const val MIRROR_REDUCE_TRANSPARENCY = "reduce_transparency"
+        const val MIRROR_ACCENT_ENABLED = "accent_enabled"
+        const val MIRROR_SCREEN_PRIVACY = "screen_privacy"
     }
 }

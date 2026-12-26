@@ -90,9 +90,7 @@ import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
 import com.japt.pocket.v2.core.designsystem.AppleGlassIconButton
 import com.japt.pocket.v2.core.designsystem.AppleGlassPillButton
-import com.japt.pocket.v2.core.designsystem.isLiquidGlass
 import com.japt.pocket.v2.core.designsystem.ios3dSurfaceDepth
-import com.japt.pocket.v2.core.designsystem.liquidGlassOverlayRim
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.icons.SfIcon
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
