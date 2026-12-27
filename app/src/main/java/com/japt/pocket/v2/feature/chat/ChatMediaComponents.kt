@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -78,6 +79,36 @@ internal val TELEGRAM_EMOJI_STICKERS = listOf(
     "😡", "🥺", "🙏", "👍", "👎", "❤️",
     "🔥", "🎉", "✨", "💯", "☕", "🚀",
 )
+
+/**
+ * 依据原图宽高与最大/最小盒子尺寸，算出严格满足边界约束的精确展示宽高（Dp）。
+ * 彻底避免 widthIn/heightIn + aspectRatio 约束冲突导致的测量溢出与行间重叠。
+ */
+internal fun computeChatMediaBoxSize(
+    mediaWidth: Int,
+    mediaHeight: Int,
+    maxWidthDp: Float,
+    maxHeightDp: Float,
+    minWidthDp: Float = 88f,
+    minHeightDp: Float = 88f,
+    defaultRatio: Float = 4f / 3f,
+): Pair<Dp, Dp> {
+    val rawRatio = if (mediaWidth > 0 && mediaHeight > 0) {
+        mediaWidth.toFloat() / mediaHeight.toFloat()
+    } else {
+        defaultRatio
+    }
+    val minRatio = (minWidthDp / maxHeightDp).coerceAtLeast(0.5f)
+    val maxRatio = (maxWidthDp / minHeightDp).coerceAtMost(2.2f)
+    val ratio = rawRatio.coerceIn(minRatio, maxRatio)
+    val widthFromHeight = maxHeightDp * ratio
+    val (w, h) = if (widthFromHeight <= maxWidthDp) {
+        widthFromHeight to maxHeightDp
+    } else {
+        maxWidthDp to (maxWidthDp / ratio)
+    }
+    return w.coerceIn(minWidthDp, maxWidthDp).dp to h.coerceIn(minHeightDp, maxHeightDp).dp
+}
 
 private sealed interface DecodedChatVisual {
     data object Loading : DecodedChatVisual
@@ -178,8 +209,13 @@ private fun ChatDecodedVisualBox(
     fitCenter: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val showPlaceholderBg = visual is DecodedChatVisual.Loading || visual is DecodedChatVisual.Unavailable
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)),
+        modifier = if (showPlaceholderBg) {
+            modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+        } else {
+            modifier
+        },
         contentAlignment = Alignment.Center,
     ) {
         when (visual) {
@@ -224,6 +260,7 @@ private fun ChatDecodedVisualBox(
                         ImageView(ctx).apply {
                             scaleType = if (fitCenter) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
                             adjustViewBounds = false
+                            clipToOutline = true
                         }
                     },
                     update = { view ->
@@ -468,14 +505,7 @@ internal fun TelegramImageLightbox(
                 contentScale = ContentScale.Fit,
                 fitCenter = true,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(
-                        if (message.mediaWidth > 0 && message.mediaHeight > 0) {
-                            (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.4f, 2.4f)
-                        } else {
-                            1f
-                        },
-                    )
+                    .fillMaxSize()
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale

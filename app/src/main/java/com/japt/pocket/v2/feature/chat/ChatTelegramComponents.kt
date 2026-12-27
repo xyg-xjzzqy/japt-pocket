@@ -535,7 +535,7 @@ internal fun TelegramComposerContextStrip(
         val isEdit = editingMessage != null
         val title = if (isEdit) "编辑消息" else "回复 ${replyingTo?.senderName.orEmpty()}"
         val preview = if (isEdit) {
-            editingMessage?.text.orEmpty()
+            editingMessage.text
         } else {
             when (replyingTo?.msgType) {
                 "image" -> if (replyingTo.text.isNotBlank()) "[图片] ${replyingTo.text}" else "[图片]"

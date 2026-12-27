@@ -29,11 +29,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -1013,6 +1011,7 @@ private fun TelegramMessageRow(
     val topSpacing = when {
         showDatePill -> 8.dp
         isFirstInGroup -> 8.dp
+        message.isMedia || message.isEmojiSticker -> 6.dp
         else -> 2.dp
     }
 
@@ -1250,13 +1249,17 @@ private fun TelegramMessageRow(
                                 }
                             }
                         }
-                        // 2. 自定义表情包（静图 / GIF 动图）：Telegram 简洁无气泡卡片
+                        // 2. 自定义表情包（静图 / GIF 动图）：精准按原图比例显示、无背景框、零溢出
                         message.msgType == "sticker" && !message.mediaId.isNullOrBlank() -> {
-                            val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
-                                (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.6f, 1.7f)
-                            } else {
-                                1f
-                            }
+                            val (stkW, stkH) = computeChatMediaBoxSize(
+                                mediaWidth = message.mediaWidth,
+                                mediaHeight = message.mediaHeight,
+                                maxWidthDp = 156f,
+                                maxHeightDp = 172f,
+                                minWidthDp = 88f,
+                                minHeightDp = 88f,
+                                defaultRatio = 1f,
+                            )
                             Column(
                                 horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1281,9 +1284,7 @@ private fun TelegramMessageRow(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .widthIn(min = 108.dp, max = 160.dp)
-                                        .heightIn(min = 96.dp, max = 160.dp)
-                                        .aspectRatio(ratio)
+                                        .size(width = stkW, height = stkH)
                                         .clip(RoundedCornerShape(AppRadii.Card))
                                         .combinedClickable(onClick = onTap, onLongClick = onLongPress),
                                 ) {
@@ -1313,54 +1314,31 @@ private fun TelegramMessageRow(
                                 }
                             }
                         }
-                        // 3. 图片消息（静态图 / GIF 动图，可选附带文字说明）
+                        // 3. 图片消息（静态图 / GIF 动图）：纯图片无边框直出圆角图，按原图比例精准缩放
                         message.msgType == "image" && !message.mediaId.isNullOrBlank() -> {
-                            val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
-                                (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.65f, 1.75f)
-                            } else {
-                                4f / 3f
-                            }
-                            Surface(
-                                shape = bubbleShape,
-                                color = bubbleBg,
-                                contentColor = bubbleFg,
-                                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-                                modifier = Modifier
-                                    .clip(bubbleShape)
-                                    .combinedClickable(onClick = onTap, onLongClick = onLongPress),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                            val (imgW, imgH) = computeChatMediaBoxSize(
+                                mediaWidth = message.mediaWidth,
+                                mediaHeight = message.mediaHeight,
+                                maxWidthDp = 236f,
+                                maxHeightDp = 280f,
+                                minWidthDp = 120f,
+                                minHeightDp = 120f,
+                                defaultRatio = 4f / 3f,
+                            )
+                            val hasWrapperChrome = message.text.isNotBlank() ||
+                                message.replyTo != null ||
+                                (!message.outgoing && isFirstInGroup)
+                            if (!hasWrapperChrome) {
+                                Surface(
+                                    shape = bubbleShape,
+                                    color = Color.Transparent,
+                                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                                    modifier = Modifier
+                                        .size(width = imgW, height = imgH)
+                                        .clip(bubbleShape)
+                                        .combinedClickable(onClick = onTap, onLongClick = onLongPress),
                                 ) {
-                                    if (!message.outgoing && isFirstInGroup) {
-                                        Text(
-                                            text = message.senderName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.senderNameColor(message.senderId),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                    message.replyTo?.let { reply ->
-                                        Box(modifier = Modifier.padding(horizontal = 4.dp)) {
-                                            TelegramReplyQuoteBox(
-                                                reply = reply,
-                                                outgoing = message.outgoing,
-                                                colors = colors,
-                                                onClick = { onReplyQuoteClick(reply.id) },
-                                            )
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(236.dp)
-                                            .heightIn(min = 120.dp, max = 280.dp)
-                                            .aspectRatio(ratio)
-                                            .clip(RoundedCornerShape(AppRadii.Container)),
-                                    ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
                                         ChatRemoteMediaView(
                                             mediaId = message.mediaId,
                                             mediaMime = message.mediaMime,
@@ -1369,43 +1347,106 @@ private fun TelegramMessageRow(
                                             fitCenter = false,
                                             modifier = Modifier.fillMaxSize(),
                                         )
-                                        if (message.text.isBlank()) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color.Black.copy(alpha = 0.50f),
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(6.dp),
-                                            ) {
-                                                MessageMetaInlineRow(
-                                                    message = message,
-                                                    recalling = recalling,
-                                                    metaFg = Color.White,
-                                                    errorColor = scheme.error,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (message.text.isNotBlank()) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.50f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp),
                                         ) {
-                                            Text(
-                                                text = message.text,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontSize = 15.sp,
-                                                    lineHeight = 21.sp,
-                                                ),
-                                            )
                                             MessageMetaInlineRow(
                                                 message = message,
                                                 recalling = recalling,
-                                                metaFg = metaFg,
+                                                metaFg = Color.White,
                                                 errorColor = scheme.error,
-                                                modifier = Modifier.align(Alignment.End),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = bubbleShape,
+                                    color = bubbleBg,
+                                    contentColor = bubbleFg,
+                                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                                    modifier = Modifier
+                                        .width(imgW)
+                                        .clip(bubbleShape)
+                                        .combinedClickable(onClick = onTap, onLongClick = onLongPress),
+                                ) {
+                                    Column {
+                                        if (!message.outgoing && isFirstInGroup) {
+                                            Text(
+                                                text = message.senderName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.senderNameColor(message.senderId),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
+                                            )
+                                        }
+                                        message.replyTo?.let { reply ->
+                                            Box(modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)) {
+                                                TelegramReplyQuoteBox(
+                                                    reply = reply,
+                                                    outgoing = message.outgoing,
+                                                    colors = colors,
+                                                    onClick = { onReplyQuoteClick(reply.id) },
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = imgW, height = imgH),
+                                        ) {
+                                            ChatRemoteMediaView(
+                                                mediaId = message.mediaId,
+                                                mediaMime = message.mediaMime,
+                                                loadMedia = loadMedia,
+                                                contentScale = ContentScale.Crop,
+                                                fitCenter = false,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            if (message.text.isBlank()) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color.Black.copy(alpha = 0.50f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(6.dp),
+                                                ) {
+                                                    MessageMetaInlineRow(
+                                                        message = message,
+                                                        recalling = recalling,
+                                                        metaFg = Color.White,
+                                                        errorColor = scheme.error,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (message.text.isNotBlank()) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Text(
+                                                    text = message.text,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = 15.sp,
+                                                        lineHeight = 21.sp,
+                                                    ),
+                                                )
+                                                MessageMetaInlineRow(
+                                                    message = message,
+                                                    recalling = recalling,
+                                                    metaFg = metaFg,
+                                                    errorColor = scheme.error,
+                                                    modifier = Modifier.align(Alignment.End),
+                                                )
+                                            }
                                         }
                                     }
                                 }

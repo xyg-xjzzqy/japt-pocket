@@ -606,4 +606,26 @@ class ChatViewModelTest {
         viewModel.stopPolling()
         viewModel.viewModelScope.cancel()
     }
+
+    @Test
+    fun computeChatMediaBoxSizeStrictlyRespectsBoundsWithoutOverflow() {
+        val portraitSticker = computeChatMediaBoxSize(512, 900, maxWidthDp = 156f, maxHeightDp = 172f, minWidthDp = 88f, minHeightDp = 88f, defaultRatio = 1f)
+        assertTrue(portraitSticker.first.value in 88f..156f)
+        assertTrue(portraitSticker.second.value in 88f..172f)
+        assertEquals(172f, portraitSticker.second.value, 0.5f)
+
+        val portraitPhoto = computeChatMediaBoxSize(720, 1100, maxWidthDp = 236f, maxHeightDp = 280f, minWidthDp = 120f, minHeightDp = 120f)
+        assertTrue(portraitPhoto.first.value in 120f..236f)
+        assertTrue(portraitPhoto.second.value in 120f..280f)
+        assertEquals(280f, portraitPhoto.second.value, 0.5f)
+        assertEquals(280f * (720f / 1100f), portraitPhoto.first.value, 1.0f)
+
+        val landscapePhoto = computeChatMediaBoxSize(1600, 900, maxWidthDp = 236f, maxHeightDp = 280f, minWidthDp = 120f, minHeightDp = 120f)
+        assertEquals(236f, landscapePhoto.first.value, 0.5f)
+        assertTrue(landscapePhoto.second.value in 120f..280f)
+
+        val unknownDims = computeChatMediaBoxSize(0, 0, maxWidthDp = 156f, maxHeightDp = 172f, minWidthDp = 88f, minHeightDp = 88f, defaultRatio = 1f)
+        assertEquals(156f, unknownDims.first.value, 0.5f)
+        assertEquals(156f, unknownDims.second.value, 0.5f)
+    }
 }
