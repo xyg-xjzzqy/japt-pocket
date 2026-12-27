@@ -25,13 +25,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +62,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -528,7 +534,15 @@ internal fun TelegramComposerContextStrip(
     ) {
         val isEdit = editingMessage != null
         val title = if (isEdit) "编辑消息" else "回复 ${replyingTo?.senderName.orEmpty()}"
-        val preview = if (isEdit) editingMessage?.text.orEmpty() else replyingTo?.text.orEmpty()
+        val preview = if (isEdit) {
+            editingMessage?.text.orEmpty()
+        } else {
+            when (replyingTo?.msgType) {
+                "image" -> if (replyingTo.text.isNotBlank()) "[图片] ${replyingTo.text}" else "[图片]"
+                "sticker" -> if (replyingTo.text.isNotBlank()) "[表情包] ${replyingTo.text}" else "[表情包]"
+                else -> replyingTo?.text.orEmpty()
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -623,9 +637,11 @@ internal fun TelegramScrollToBottomFab(
 internal fun TelegramMessageContextOverlay(
     message: ChatUiMessage,
     colors: TelegramChatColors,
+    loadMedia: suspend (String) -> Pair<ByteArray, String>?,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
     onCopy: () -> Unit,
+    onSaveAsSticker: () -> Unit,
     onMention: () -> Unit,
     onEdit: () -> Unit,
     onMultiSelect: () -> Unit,
@@ -634,9 +650,16 @@ internal fun TelegramMessageContextOverlay(
 ) {
     BackHandler(onBack = onDismiss)
     val haptics = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val reduceMotion = rememberReduceMotion()
     var shown by remember(message.clientId) { mutableStateOf(reduceMotion) }
-    LaunchedEffect(message.clientId) { shown = true }
+    LaunchedEffect(message.clientId) {
+        // 打开长按功能菜单时立即收起输入法并清除焦点，避免键盘遮挡菜单
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+        shown = true
+    }
     val anim by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else AppMotion.enterSpec(),
@@ -656,13 +679,17 @@ internal fun TelegramMessageContextOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
-            ),
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp)
                 .graphicsLayer {
                     alpha = anim
                     val s = 0.92f + 0.08f * anim
@@ -713,38 +740,72 @@ internal fun TelegramMessageContextOverlay(
                 }
             }
 
-            // 2. 聚焦高亮的原消息气泡预览
-            Surface(
-                shape = telegramBubbleShape(outgoing = message.outgoing, isFirstInGroup = true, isLastInGroup = true),
-                color = if (message.outgoing) colors.outgoingBubble else colors.incomingBubble,
-                contentColor = if (message.outgoing) colors.outgoingText else colors.incomingText,
-                shadowElevation = AppElevation.Floating,
-                modifier = Modifier
-                    .widthIn(max = 286.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                    if (!message.outgoing) {
-                        Text(
-                            text = message.senderName,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.senderNameColor(message.senderId),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                    }
+            // 2. 聚焦高亮的原消息预览（区分文本 / 大表情 / 图片与表情包）
+            when {
+                message.isEmojiSticker -> {
                     Text(
                         text = message.text,
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 56.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
+                }
+                message.isMedia && !message.mediaId.isNullOrBlank() -> {
+                    Surface(
+                        shape = RoundedCornerShape(AppRadii.Card),
+                        color = Color.Transparent,
+                        shadowElevation = AppElevation.Floating,
+                        modifier = Modifier
+                            .size(148.dp)
+                            .clip(RoundedCornerShape(AppRadii.Card))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    ) {
+                        ChatRemoteMediaView(
+                            mediaId = message.mediaId,
+                            mediaMime = message.mediaMime,
+                            loadMedia = loadMedia,
+                            fitCenter = message.msgType == "sticker",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                else -> {
+                    Surface(
+                        shape = telegramBubbleShape(outgoing = message.outgoing, isFirstInGroup = true, isLastInGroup = true),
+                        color = if (message.outgoing) colors.outgoingBubble else colors.incomingBubble,
+                        contentColor = if (message.outgoing) colors.outgoingText else colors.incomingText,
+                        shadowElevation = AppElevation.Floating,
+                        modifier = Modifier
+                            .widthIn(max = 286.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                            if (!message.outgoing) {
+                                Text(
+                                    text = message.senderName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.senderNameColor(message.senderId),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                            }
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -772,14 +833,26 @@ internal fun TelegramMessageContextOverlay(
                             },
                         )
                     }
-                    TelegramMenuActionRow(
-                        icon = AppIcons.ContentCopy,
-                        label = "复制",
-                        onClick = {
-                            onDismiss()
-                            onCopy()
-                        },
-                    )
+                    if (message.isMedia) {
+                        TelegramMenuActionRow(
+                            icon = AppIcons.Star,
+                            label = "存为表情包",
+                            onClick = {
+                                onDismiss()
+                                onSaveAsSticker()
+                            },
+                        )
+                    }
+                    if (message.text.isNotBlank()) {
+                        TelegramMenuActionRow(
+                            icon = AppIcons.ContentCopy,
+                            label = "复制",
+                            onClick = {
+                                onDismiss()
+                                onCopy()
+                            },
+                        )
+                    }
                     if (!message.outgoing) {
                         TelegramMenuActionRow(
                             icon = AppIcons.PersonOutline,
@@ -790,7 +863,7 @@ internal fun TelegramMessageContextOverlay(
                             },
                         )
                     }
-                    if (canEditOrRecall) {
+                    if (canEditOrRecall && message.isText) {
                         TelegramMenuActionRow(
                             icon = AppIcons.Edit,
                             label = "编辑",

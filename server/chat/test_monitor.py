@@ -777,6 +777,11 @@ class MonitorServerTests(unittest.TestCase):
             "replyTo",
             "editedAt",
             "reactions",
+            "msgType",
+            "mediaId",
+            "mediaMime",
+            "mediaWidth",
+            "mediaHeight",
         }
 
         def search(params: dict) -> dict:

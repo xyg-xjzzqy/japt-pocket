@@ -11,6 +11,7 @@ import com.japt.pocket.v2.domain.chat.ChatReaction
 import com.japt.pocket.v2.domain.chat.ChatReplyPreview
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
+import com.japt.pocket.v2.domain.chat.ChatUploadedMedia
 import com.japt.pocket.v2.domain.chat.ChatUser
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -493,6 +494,114 @@ class ChatViewModelTest {
 
         viewModel.mentionUser("小红")
         assertEquals("@小红 ", viewModel.state.value.input)
+
+        viewModel.stopPolling()
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun sendEmojiStickerAndMediaUploadCommitCorrectMessageTypes() = runTest(dispatcher) {
+        val viewModel = ChatViewModel(repository)
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = emptyList(),
+            serverTime = 1_000L,
+        )
+        coEvery {
+            repository.sendMessage(
+                text = "🎉",
+                clientId = any(),
+                expectedToken = session.token,
+                replyToId = null,
+                msgType = "emoji_sticker",
+                mediaId = null,
+            )
+        } returns ChatMessage(
+            id = 21L,
+            senderId = "u_me",
+            senderName = "小明",
+            text = "🎉",
+            sentAt = 2_000L,
+            revision = 1L,
+            msgType = "emoji_sticker",
+        )
+        coEvery {
+            repository.uploadMedia(any(), "image/jpeg", 640, 480, "image", session.token)
+        } returns ChatUploadedMedia(
+            id = "m_1234567890abcdef12345678",
+            mime = "image/jpeg",
+            width = 640,
+            height = 480,
+            kind = "image",
+        )
+        coEvery {
+            repository.sendMessage(
+                text = "",
+                clientId = any(),
+                expectedToken = session.token,
+                replyToId = null,
+                msgType = "image",
+                mediaId = "m_1234567890abcdef12345678",
+            )
+        } returns ChatMessage(
+            id = 22L,
+            senderId = "u_me",
+            senderName = "小明",
+            text = "",
+            sentAt = 3_000L,
+            revision = 2L,
+            msgType = "image",
+            mediaId = "m_1234567890abcdef12345678",
+            mediaMime = "image/jpeg",
+            mediaWidth = 640,
+            mediaHeight = 480,
+        )
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+
+        viewModel.sendEmojiSticker("🎉")
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, viewModel.state.value.messages.size)
+        assertEquals("emoji_sticker", viewModel.state.value.messages.first().msgType)
+        assertEquals("🎉", viewModel.state.value.messages.first().text)
+
+        var uploadedId: String? = null
+        viewModel.sendMediaBytes(
+            bytes = byteArrayOf(1, 2, 3, 4),
+            mime = "image/jpeg",
+            width = 640,
+            height = 480,
+            kind = "image",
+            onUploadedMediaId = { uploadedId = it },
+        )
+        dispatcher.scheduler.runCurrent()
+        assertEquals("m_1234567890abcdef12345678", uploadedId)
+        val imgMsg = viewModel.state.value.messages.last()
+        assertEquals("image", imgMsg.msgType)
+        assertEquals("m_1234567890abcdef12345678", imgMsg.mediaId)
+        assertEquals(640, imgMsg.mediaWidth)
+        assertEquals(480, imgMsg.mediaHeight)
+
+        // 撤回图片消息时清理本地媒体元数据，防止墓碑继续渲染原图
+        val mergedAfterRecall = mergeChatMessages(
+            existing = viewModel.state.value.messages,
+            incoming = listOf(
+                ChatMessage(
+                    id = 22L,
+                    senderId = "u_me",
+                    senderName = "小明",
+                    text = "",
+                    sentAt = 3_000L,
+                    revision = 3L,
+                    recalled = true,
+                    recalledAt = 4_000L,
+                ),
+            ),
+            userId = "u_me",
+        )
+        val recalledImg = mergedAfterRecall.first { it.serverId == 22L }
+        assertTrue(recalledImg.recalled)
+        assertNull(recalledImg.mediaId)
 
         viewModel.stopPolling()
         viewModel.viewModelScope.cancel()

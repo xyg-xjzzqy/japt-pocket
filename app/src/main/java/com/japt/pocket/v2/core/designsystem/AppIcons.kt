@@ -319,6 +319,13 @@ object AppIcons {
         circle(9f, 9f, 2f),
         p("M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21"),
     )
+    val Smile = glyph(
+        "Smile",
+        circle(12f, 12f, 10f, fillable = true),
+        p("M8 14s1.5 2 4 2 4-2 4-2"),
+        dot(9f, 9.5f),
+        dot(15f, 9.5f),
+    )
     val Shower = glyph(
         "Shower",
         p("M4 4l2.5 2.5"),
@@ -723,7 +730,7 @@ object AppIcons {
             Delete, DeleteSweep, Edit, Send, Call, LocationOn, Star, Lock,
             AccountCircle, Smartphone, ContentCopy, OpenInNew,
             Visibility, VisibilityOff, FlashOn, FlashOff,
-            QrCodeScanner, QrCode, Bluetooth, PhotoLibrary, Shower, LocalLaundry, Key,
+            QrCodeScanner, QrCode, Bluetooth, PhotoLibrary, Smile, Shower, LocalLaundry, Key,
             Schedule, Timer, Shield, CloudDownload, SystemUpdate, Code,
             ColorLens, Shuffle, AttachFile,
             School, Grade, MeetingRoom, AccountBalanceWallet, CreditCard, AddCard,

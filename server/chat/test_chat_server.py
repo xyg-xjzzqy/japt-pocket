@@ -523,6 +523,7 @@ class ChatServerTests(unittest.TestCase):
                 "id", "senderId", "senderName", "text", "sentAt",
                 "revision", "recalled", "recalledAt", "recalledBy",
                 "replyTo", "editedAt", "reactions",
+                "msgType", "mediaId", "mediaMime", "mediaWidth", "mediaHeight",
             },
         )
         self.assertFalse(first["recalled"])
@@ -812,6 +813,7 @@ class ChatServerTests(unittest.TestCase):
                 "id", "sender_id", "client_id", "text", "sent_at", "recalled_at",
                 "recalled_by", "revision", "reply_to_id", "reply_preview_sender",
                 "reply_preview_text", "edited_at",
+                "msg_type", "media_id", "media_mime", "media_width", "media_height",
             },
         )
         self.assertEqual(legacy_user["nickname"], "吉职同学4821")
@@ -990,6 +992,48 @@ class ChatServerTests(unittest.TestCase):
         self.assertEqual(recalled["message"]["reactions"], [])
         status, page_after_recall, _ = self.request("GET", "/api/v1/chat/messages", token=token_a)
         self.assertIsNone(page_after_recall["pinnedMessage"])
+
+    def test_media_upload_download_and_sticker_messages(self):
+        _, login_a, _ = self.login(nickname="青柠")
+        token_a = login_a["token"]
+        fake_gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+        # Direct binary upload via store + HTTP download check
+        uploaded = self.store.save_media(login_a["user"]["id"], fake_gif, "image/gif", 120, 120, kind="sticker")
+        self.assertTrue(uploaded["id"].startswith("m_"))
+        loaded = self.store.load_media(uploaded["id"])
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded[0], fake_gif)
+        self.assertEqual(loaded[1], "image/gif")
+
+        # Send sticker message referencing uploaded media
+        status, sent, _ = self.request(
+            "POST", "/api/v1/chat/messages",
+            {"msgType": "sticker", "mediaId": uploaded["id"], "text": "", "clientId": "tg-sticker-0001"},
+            token_a,
+        )
+        self.assertEqual(status, 200)
+        msg = sent["message"]
+        self.assertEqual(msg["msgType"], "sticker")
+        self.assertEqual(msg["mediaId"], uploaded["id"])
+        self.assertEqual(msg["mediaMime"], "image/gif")
+        self.assertEqual(msg["mediaWidth"], 120)
+
+        # Cannot edit a sticker message
+        status, _, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg['id']}/edit",
+            {"text": "尝试修改表情包"}, token_a,
+        )
+        self.assertEqual(status, 400)
+
+        # Send emoji_sticker message
+        status, sent_emoji, _ = self.request(
+            "POST", "/api/v1/chat/messages",
+            {"msgType": "emoji_sticker", "text": "🔥", "clientId": "tg-emoji-0001"},
+            token_a,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(sent_emoji["message"]["msgType"], "emoji_sticker")
+        self.assertEqual(sent_emoji["message"]["text"], "🔥")
 
     def test_stalled_tls_handshake_does_not_block_other_clients(self):
         # Regression: wrapping the listening socket made accept() wait for a

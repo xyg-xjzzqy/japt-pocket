@@ -4,6 +4,8 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,9 +29,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -75,6 +80,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -84,7 +90,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,8 +121,10 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,7 +137,10 @@ fun ChatScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -136,11 +149,124 @@ fun ChatScreen(
 
     var initialPositioned by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<ChatUiMessage?>(null) }
+    var lightboxTarget by remember { mutableStateOf<ChatUiMessage?>(null) }
     var recallConfirmTarget by remember { mutableStateOf<ChatUiMessage?>(null) }
+    var deleteStickerTarget by remember { mutableStateOf<FavoriteSticker?>(null) }
     var confirmBatchRecall by remember { mutableStateOf(false) }
+    var stickerPanelOpen by remember { mutableStateOf(false) }
+    var favoriteStickers by remember { mutableStateOf<List<FavoriteSticker>>(emptyList()) }
     var unseenIncomingCount by remember { mutableIntStateOf(0) }
     var lastSeenMessageCount by remember { mutableIntStateOf(0) }
     var searchMatchCursor by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        favoriteStickers = withContext(Dispatchers.IO) {
+            ChatFavoriteStickerStore.loadAll(context)
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val encoded = runCatching {
+                withContext(Dispatchers.IO) {
+                    encodeChatMedia(context.contentResolver, uri, forSticker = false)
+                }
+            }
+            encoded.fold(
+                onSuccess = { media ->
+                    viewModel.sendMediaBytes(
+                        bytes = media.bytes,
+                        mime = media.mime,
+                        width = media.width,
+                        height = media.height,
+                        kind = "image",
+                        onUploadedMediaId = { mediaId ->
+                            scope.launch(Dispatchers.IO) {
+                                ChatMediaCache.put(context, mediaId, media.bytes, media.mime)
+                            }
+                        },
+                    )
+                },
+                onFailure = { err ->
+                    AppCenterHudBus.show(err.message ?: "无法读取所选图片")
+                },
+            )
+        }
+    }
+
+    val stickerImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = runCatching {
+                withContext(Dispatchers.IO) {
+                    val media = encodeChatMedia(context.contentResolver, uri, forSticker = true)
+                    ChatFavoriteStickerStore.addFromBytes(
+                        context = context,
+                        bytes = media.bytes,
+                        mime = media.mime,
+                        width = media.width,
+                        height = media.height,
+                    )
+                    ChatFavoriteStickerStore.loadAll(context)
+                }
+            }
+            imported.fold(
+                onSuccess = { updated ->
+                    favoriteStickers = updated
+                    AppCenterHudBus.show("已添加到我的表情包")
+                },
+                onFailure = { err ->
+                    AppCenterHudBus.show(err.message ?: "导入表情包失败")
+                },
+            )
+        }
+    }
+
+    fun openContextMenu(message: ChatUiMessage) {
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+        stickerPanelOpen = false
+        contextMenuTarget = message
+    }
+
+    fun saveMessageAsSticker(message: ChatUiMessage) {
+        val mediaId = message.mediaId ?: return
+        scope.launch {
+            val saved = runCatching {
+                val cached = ChatMediaCache.getMemory(mediaId)
+                    ?: withContext(Dispatchers.IO) { ChatMediaCache.get(context, mediaId) }
+                    ?: viewModel.loadMedia(mediaId)?.also { (b, m) ->
+                        withContext(Dispatchers.IO) { ChatMediaCache.put(context, mediaId, b, m) }
+                    }
+                    ?: error("图片尚未加载完成，请稍后重试")
+                withContext(Dispatchers.IO) {
+                    ChatFavoriteStickerStore.addFromBytes(
+                        context = context,
+                        bytes = cached.first,
+                        mime = cached.second,
+                        width = message.mediaWidth,
+                        height = message.mediaHeight,
+                        mediaId = mediaId,
+                    )
+                    ChatFavoriteStickerStore.loadAll(context)
+                }
+            }
+            saved.fold(
+                onSuccess = { updated ->
+                    favoriteStickers = updated
+                    AppCenterHudBus.show("已存为表情包")
+                },
+                onFailure = { err ->
+                    AppCenterHudBus.show(err.message ?: "保存表情包失败")
+                },
+            )
+        }
+    }
 
     val entranceTracker = remember { ChatEntranceTracker() }
     val entranceOrders = entranceTracker.resolve(state.messages)
@@ -189,8 +315,36 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = state.selectionMode || state.searchActive || state.editingMessage != null) {
+    // ── 修复 Bug 1：输入法、表情面板、回复条或多行输入导致列表视口缩小时，同步上移同等像素，避免遮挡最新消息 ──
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val viewportHeight by remember { derivedStateOf { listState.layoutInfo.viewportSize.height } }
+    var prevViewportHeight by remember { mutableIntStateOf(0) }
+    var stickToBottomForIme by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isNearBottom, imeBottomPx, stickerPanelOpen) {
+        if (imeBottomPx == 0 && !stickerPanelOpen) {
+            stickToBottomForIme = isNearBottom
+        }
+    }
+
+    LaunchedEffect(viewportHeight) {
+        if (prevViewportHeight > 0 && viewportHeight in 1 until prevViewportHeight && state.messages.isNotEmpty()) {
+            val delta = (prevViewportHeight - viewportHeight).toFloat()
+            listState.scrollBy(delta)
+            if (stickToBottomForIme) {
+                val total = listState.layoutInfo.totalItemsCount
+                if (total > 0) {
+                    listState.scrollToItem(total - 1)
+                    listState.scrollBy(10_000f)
+                }
+            }
+        }
+        prevViewportHeight = viewportHeight
+    }
+
+    BackHandler(enabled = stickerPanelOpen || state.selectionMode || state.searchActive || state.editingMessage != null) {
         when {
+            stickerPanelOpen -> stickerPanelOpen = false
             state.selectionMode -> viewModel.clearSelection()
             state.searchActive -> viewModel.closeSearch()
             state.editingMessage != null -> viewModel.cancelEdit()
@@ -247,6 +401,7 @@ fun ChatScreen(
         if (!initialPositioned) {
             val count = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             listState.scrollToItem(count - 1)
+            listState.scrollBy(10_000f)
             initialPositioned = true
             lastSeenMessageCount = state.messages.size
             unseenIncomingCount = 0
@@ -259,6 +414,7 @@ fun ChatScreen(
         if (isNearBottom || state.messages.lastOrNull()?.outgoing == true) {
             unseenIncomingCount = 0
             listState.animateScrollToItem(count - 1)
+            listState.scrollBy(10_000f)
         } else if (delta > 0) {
             unseenIncomingCount += delta
         }
@@ -358,8 +514,23 @@ fun ChatScreen(
                             value = state.input,
                             replyingTo = state.replyingTo,
                             editingMessage = state.editingMessage,
+                            uploadingMedia = state.uploadingMedia,
+                            stickerPanelOpen = stickerPanelOpen,
                             colors = tgColors,
                             onValueChange = viewModel::onInputChange,
+                            onInputFocused = { stickerPanelOpen = false },
+                            onToggleStickerPanel = {
+                                val next = !stickerPanelOpen
+                                if (next) {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                }
+                                stickerPanelOpen = next
+                            },
+                            onPickPhoto = {
+                                stickerPanelOpen = false
+                                photoPickerLauncher.launch("image/*")
+                            },
                             onCancelContext = {
                                 if (state.editingMessage != null) viewModel.cancelEdit()
                                 else viewModel.cancelReply()
@@ -368,6 +539,46 @@ fun ChatScreen(
                             enabled = !state.muted,
                             muted = state.muted,
                         )
+                        AnimatedVisibility(
+                            visible = stickerPanelOpen && !state.muted,
+                            enter = fadeIn(if (reduceMotion) snap() else AppMotion.enterSpec()) +
+                                expandVertically(if (reduceMotion) snap() else AppMotion.enterSpec<IntSize>()),
+                            exit = fadeOut(if (reduceMotion) snap() else AppMotion.exitSpec()) +
+                                shrinkVertically(if (reduceMotion) snap() else AppMotion.exitSpec<IntSize>()),
+                        ) {
+                            TelegramStickerPanel(
+                                favoriteStickers = favoriteStickers,
+                                colors = tgColors,
+                                onSendEmojiSticker = { emoji ->
+                                    viewModel.sendEmojiSticker(emoji)
+                                },
+                                onSendFavoriteSticker = { sticker ->
+                                    viewModel.sendFavoriteSticker(
+                                        existingMediaId = sticker.mediaId,
+                                        bytesProvider = { ChatFavoriteStickerStore.readBytes(context, sticker) },
+                                        mime = sticker.mime,
+                                        width = sticker.width,
+                                        height = sticker.height,
+                                        onMediaIdReady = { newMediaId ->
+                                            scope.launch(Dispatchers.IO) {
+                                                ChatFavoriteStickerStore.updateMediaId(context, sticker.id, newMediaId)
+                                                ChatFavoriteStickerStore.readBytes(context, sticker)?.let { b ->
+                                                    ChatMediaCache.put(context, newMediaId, b, sticker.mime)
+                                                }
+                                                val refreshed = ChatFavoriteStickerStore.loadAll(context)
+                                                withContext(Dispatchers.Main) { favoriteStickers = refreshed }
+                                            }
+                                        },
+                                    )
+                                },
+                                onImportSticker = {
+                                    stickerImportLauncher.launch("image/*")
+                                },
+                                onDeleteFavoriteSticker = { sticker ->
+                                    deleteStickerTarget = sticker
+                                },
+                            )
+                        }
                     }
                 }
             },
@@ -454,13 +665,20 @@ fun ChatScreen(
                                             selected = message.clientId in state.selectedClientIds,
                                             highlighted = message.serverId != null && message.serverId == state.highlightedServerId,
                                             recalling = message.serverId in state.recallingIds,
+                                            loadMedia = viewModel::loadMedia,
                                             onTap = {
                                                 when {
                                                     state.selectionMode -> viewModel.toggleSelect(message.clientId)
                                                     message.delivery == ChatDelivery.Failed -> viewModel.retryMessage(message.clientId)
+                                                    !message.recalled && message.isMedia -> {
+                                                        keyboardController?.hide()
+                                                        focusManager.clearFocus(force = true)
+                                                        stickerPanelOpen = false
+                                                        lightboxTarget = message
+                                                    }
                                                     !message.recalled -> {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        contextMenuTarget = message
+                                                        openContextMenu(message)
                                                     }
                                                 }
                                             },
@@ -470,7 +688,7 @@ fun ChatScreen(
                                                     if (state.selectionMode) {
                                                         viewModel.toggleSelect(message.clientId)
                                                     } else {
-                                                        contextMenuTarget = message
+                                                        openContextMenu(message)
                                                     }
                                                 }
                                             },
@@ -509,6 +727,21 @@ fun ChatScreen(
             }
         }
 
+        // 全屏图片 / 表情包灯箱预览
+        lightboxTarget?.let { target ->
+            val liveMessage = state.messages.firstOrNull { it.clientId == target.clientId } ?: target
+            if (liveMessage.recalled || !liveMessage.isMedia) {
+                lightboxTarget = null
+            } else {
+                TelegramImageLightbox(
+                    message = liveMessage,
+                    loadMedia = viewModel::loadMedia,
+                    onSaveAsSticker = { saveMessageAsSticker(liveMessage) },
+                    onDismiss = { lightboxTarget = null },
+                )
+            }
+        }
+
         // Telegram 标志性长按消息浮层（快捷表情回应条 + 聚焦气泡 + 功能菜单）
         contextMenuTarget?.let { target ->
             val liveMessage = state.messages.firstOrNull { it.clientId == target.clientId } ?: target
@@ -518,12 +751,14 @@ fun ChatScreen(
                 TelegramMessageContextOverlay(
                     message = liveMessage,
                     colors = tgColors,
+                    loadMedia = viewModel::loadMedia,
                     onReact = { emoji -> viewModel.toggleReaction(liveMessage.clientId, emoji) },
                     onReply = { viewModel.startReply(liveMessage) },
                     onCopy = {
                         context.copyPlainText("chat_message", liveMessage.text)
                         AppCenterHudBus.show("已复制消息内容")
                     },
+                    onSaveAsSticker = { saveMessageAsSticker(liveMessage) },
                     onMention = { viewModel.mentionUser(liveMessage.senderName) },
                     onEdit = { viewModel.startEdit(liveMessage) },
                     onMultiSelect = { viewModel.enterMultiSelect(liveMessage.clientId) },
@@ -531,6 +766,31 @@ fun ChatScreen(
                     onDismiss = { contextMenuTarget = null },
                 )
             }
+        }
+
+        deleteStickerTarget?.let { sticker ->
+            AlertDialog(
+                onDismissRequest = { deleteStickerTarget = null },
+                title = { Text("移除这个表情包？") },
+                text = { Text("仅会从你的「我的表情包」列表中移除，不影响聊天记录中已发出的表情。") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            deleteStickerTarget = null
+                            scope.launch {
+                                val next = withContext(Dispatchers.IO) {
+                                    ChatFavoriteStickerStore.remove(context, sticker.id)
+                                }
+                                favoriteStickers = next
+                                AppCenterHudBus.show("已移除表情包")
+                            }
+                        },
+                    ) { Text("确认移除") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteStickerTarget = null }) { Text("取消") }
+                },
+            )
         }
 
         recallConfirmTarget?.let { target ->
@@ -713,6 +973,7 @@ private fun TelegramMessageRow(
     selected: Boolean,
     highlighted: Boolean,
     recalling: Boolean,
+    loadMedia: suspend (String) -> Pair<ByteArray, String>?,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     onSwipeReply: () -> Unit,
@@ -941,98 +1202,268 @@ private fun TelegramMessageRow(
                         else -> colors.incomingMeta
                     }
 
-                    Surface(
-                        shape = bubbleShape,
-                        color = bubbleBg,
-                        contentColor = bubbleFg,
-                        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .combinedClickable(
-                                onClick = onTap,
-                                onLongClick = onLongPress,
-                            ),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (!message.outgoing && isFirstInGroup) {
-                                Text(
-                                    text = message.senderName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.senderNameColor(message.senderId),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            message.replyTo?.let { reply ->
-                                TelegramReplyQuoteBox(
-                                    reply = reply,
-                                    outgoing = message.outgoing,
-                                    colors = colors,
-                                    onClick = { onReplyQuoteClick(reply.id) },
-                                )
-                            }
-
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 15.sp,
-                                    lineHeight = 21.sp,
-                                ),
-                            )
-
-                            // Telegram 标志性气泡右下角内嵌元数据：已编辑 + 时间 + 发送双勾
-                            Row(
-                                modifier = Modifier.align(Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    when {
+                        // 1. 大表情贴纸：Telegram 无气泡大号展示 + 紧凑底部时间胶囊
+                        message.isEmojiSticker -> {
+                            Column(
+                                horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(AppRadii.Card))
+                                    .combinedClickable(onClick = onTap, onLongClick = onLongPress)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                if (recalling) {
+                                if (!message.outgoing && isFirstInGroup) {
                                     Text(
-                                        text = "撤回中…",
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        color = metaFg,
+                                        text = message.senderName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.senderNameColor(message.senderId),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                } else if (message.editedAt != null) {
-                                    Text(
-                                        text = "已编辑",
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        color = metaFg,
+                                }
+                                message.replyTo?.let { reply ->
+                                    TelegramReplyQuoteBox(
+                                        reply = reply,
+                                        outgoing = message.outgoing,
+                                        colors = colors,
+                                        onClick = { onReplyQuoteClick(reply.id) },
                                     )
                                 }
                                 Text(
-                                    text = formatTelegramClock(message.sentAt),
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    color = metaFg,
+                                    text = message.text,
+                                    fontSize = 56.sp,
+                                    lineHeight = 62.sp,
                                 )
-                                if (message.outgoing) {
-                                    when (message.delivery) {
-                                        ChatDelivery.Sending -> MorphIcon(
-                                            AppIcons.Refresh,
-                                            contentDescription = "发送中",
-                                            tint = metaFg,
-                                            size = 12.dp,
-                                        )
-                                        ChatDelivery.Sent -> MorphIcon(
-                                            AppIcons.DoneAll,
-                                            contentDescription = "已送达",
-                                            tint = metaFg,
-                                            size = 13.dp,
-                                        )
-                                        ChatDelivery.Failed -> MorphIcon(
-                                            AppIcons.Warning,
-                                            contentDescription = "发送失败，点击重试",
-                                            tint = scheme.error,
-                                            size = 13.dp,
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.datePillBg,
+                                ) {
+                                    MessageMetaInlineRow(
+                                        message = message,
+                                        recalling = recalling,
+                                        metaFg = colors.datePillText,
+                                        errorColor = scheme.error,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        // 2. 自定义表情包（静图 / GIF 动图）：Telegram 简洁无气泡卡片
+                        message.msgType == "sticker" && !message.mediaId.isNullOrBlank() -> {
+                            val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
+                                (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.6f, 1.7f)
+                            } else {
+                                1f
+                            }
+                            Column(
+                                horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (!message.outgoing && isFirstInGroup) {
+                                    Text(
+                                        text = message.senderName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.senderNameColor(message.senderId),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                message.replyTo?.let { reply ->
+                                    TelegramReplyQuoteBox(
+                                        reply = reply,
+                                        outgoing = message.outgoing,
+                                        colors = colors,
+                                        onClick = { onReplyQuoteClick(reply.id) },
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(min = 108.dp, max = 160.dp)
+                                        .heightIn(min = 96.dp, max = 160.dp)
+                                        .aspectRatio(ratio)
+                                        .clip(RoundedCornerShape(AppRadii.Card))
+                                        .combinedClickable(onClick = onTap, onLongClick = onLongPress),
+                                ) {
+                                    ChatRemoteMediaView(
+                                        mediaId = message.mediaId,
+                                        mediaMime = message.mediaMime,
+                                        loadMedia = loadMedia,
+                                        contentScale = ContentScale.Fit,
+                                        fitCenter = true,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.48f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(6.dp),
+                                    ) {
+                                        MessageMetaInlineRow(
+                                            message = message,
+                                            recalling = recalling,
+                                            metaFg = Color.White,
+                                            errorColor = scheme.error,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
+                                }
+                            }
+                        }
+                        // 3. 图片消息（静态图 / GIF 动图，可选附带文字说明）
+                        message.msgType == "image" && !message.mediaId.isNullOrBlank() -> {
+                            val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
+                                (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.65f, 1.75f)
+                            } else {
+                                4f / 3f
+                            }
+                            Surface(
+                                shape = bubbleShape,
+                                color = bubbleBg,
+                                contentColor = bubbleFg,
+                                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                                modifier = Modifier
+                                    .clip(bubbleShape)
+                                    .combinedClickable(onClick = onTap, onLongClick = onLongPress),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (!message.outgoing && isFirstInGroup) {
+                                        Text(
+                                            text = message.senderName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.senderNameColor(message.senderId),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    message.replyTo?.let { reply ->
+                                        Box(modifier = Modifier.padding(horizontal = 4.dp)) {
+                                            TelegramReplyQuoteBox(
+                                                reply = reply,
+                                                outgoing = message.outgoing,
+                                                colors = colors,
+                                                onClick = { onReplyQuoteClick(reply.id) },
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(236.dp)
+                                            .heightIn(min = 120.dp, max = 280.dp)
+                                            .aspectRatio(ratio)
+                                            .clip(RoundedCornerShape(AppRadii.Container)),
+                                    ) {
+                                        ChatRemoteMediaView(
+                                            mediaId = message.mediaId,
+                                            mediaMime = message.mediaMime,
+                                            loadMedia = loadMedia,
+                                            contentScale = ContentScale.Crop,
+                                            fitCenter = false,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (message.text.isBlank()) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.50f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp),
+                                            ) {
+                                                MessageMetaInlineRow(
+                                                    message = message,
+                                                    recalling = recalling,
+                                                    metaFg = Color.White,
+                                                    errorColor = scheme.error,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = message.text,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontSize = 15.sp,
+                                                    lineHeight = 21.sp,
+                                                ),
+                                            )
+                                            MessageMetaInlineRow(
+                                                message = message,
+                                                recalling = recalling,
+                                                metaFg = metaFg,
+                                                errorColor = scheme.error,
+                                                modifier = Modifier.align(Alignment.End),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 4. 普通文本气泡
+                        else -> {
+                            Surface(
+                                shape = bubbleShape,
+                                color = bubbleBg,
+                                contentColor = bubbleFg,
+                                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                                modifier = Modifier
+                                    .clip(bubbleShape)
+                                    .combinedClickable(
+                                        onClick = onTap,
+                                        onLongClick = onLongPress,
+                                    ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (!message.outgoing && isFirstInGroup) {
+                                        Text(
+                                            text = message.senderName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.senderNameColor(message.senderId),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    message.replyTo?.let { reply ->
+                                        TelegramReplyQuoteBox(
+                                            reply = reply,
+                                            outgoing = message.outgoing,
+                                            colors = colors,
+                                            onClick = { onReplyQuoteClick(reply.id) },
+                                        )
+                                    }
+
+                                    Text(
+                                        text = message.text,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 15.sp,
+                                            lineHeight = 21.sp,
+                                        ),
+                                    )
+
+                                    MessageMetaInlineRow(
+                                        message = message,
+                                        recalling = recalling,
+                                        metaFg = metaFg,
+                                        errorColor = scheme.error,
+                                        modifier = Modifier.align(Alignment.End),
+                                    )
                                 }
                             }
                         }
@@ -1056,6 +1487,65 @@ private fun TelegramMessageRow(
                         onToggle = onReactionClick,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageMetaInlineRow(
+    message: ChatUiMessage,
+    recalling: Boolean,
+    metaFg: Color,
+    errorColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (recalling) {
+            Text(
+                text = "撤回中…",
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                color = metaFg,
+            )
+        } else if (message.editedAt != null) {
+            Text(
+                text = "已编辑",
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                color = metaFg,
+            )
+        }
+        Text(
+            text = formatTelegramClock(message.sentAt),
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            color = metaFg,
+        )
+        if (message.outgoing) {
+            when (message.delivery) {
+                ChatDelivery.Sending -> MorphIcon(
+                    AppIcons.Refresh,
+                    contentDescription = "发送中",
+                    tint = metaFg,
+                    size = 12.dp,
+                )
+                ChatDelivery.Sent -> MorphIcon(
+                    AppIcons.DoneAll,
+                    contentDescription = "已送达",
+                    tint = metaFg,
+                    size = 13.dp,
+                )
+                ChatDelivery.Failed -> MorphIcon(
+                    AppIcons.Warning,
+                    contentDescription = "发送失败，点击重试",
+                    tint = errorColor,
+                    size = 13.dp,
+                )
             }
         }
     }
@@ -1140,22 +1630,30 @@ private fun ChatComposer(
     value: String,
     replyingTo: ChatUiMessage?,
     editingMessage: ChatUiMessage?,
+    uploadingMedia: Boolean,
+    stickerPanelOpen: Boolean,
     colors: TelegramChatColors,
     onValueChange: (String) -> Unit,
+    onInputFocused: () -> Unit,
+    onToggleStickerPanel: () -> Unit,
+    onPickPhoto: () -> Unit,
     onCancelContext: () -> Unit,
     onSend: () -> Unit,
     enabled: Boolean,
     muted: Boolean,
 ) {
     val reduceMotion = rememberReduceMotion()
+    val scheme = MaterialTheme.colorScheme
     Surface(
         color = colors.topBarBg,
         shadowElevation = AppElevation.Floating,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            modifier = Modifier.then(
+                if (stickerPanelOpen) Modifier
+                else Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            ),
         ) {
             TelegramComposerContextStrip(
                 replyingTo = replyingTo,
@@ -1163,17 +1661,34 @@ private fun ChatComposer(
                 onCancel = onCancelContext,
             )
             Column(
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    IconButton(
+                        onClick = onToggleStickerPanel,
+                        enabled = enabled && editingMessage == null,
+                        modifier = Modifier.padding(bottom = 2.dp).size(42.dp),
+                    ) {
+                        MorphIcon(
+                            icon = AppIcons.Smile,
+                            contentDescription = "表情与表情包",
+                            tint = if (stickerPanelOpen) scheme.primary else scheme.onSurfaceVariant,
+                            active = stickerPanelOpen,
+                            size = 22.dp,
+                        )
+                    }
                     HyperTextField(
                         value = value,
                         onValueChange = onValueChange,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) onInputFocused()
+                            },
                         enabled = enabled,
                         placeholder = {
                             Text(
@@ -1190,22 +1705,49 @@ private fun ChatComposer(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { if (enabled && value.isNotBlank()) onSend() }),
                     )
+                    if (editingMessage == null) {
+                        if (uploadingMedia) {
+                            Box(
+                                modifier = Modifier.padding(bottom = 2.dp).size(42.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = scheme.primary,
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onPickPhoto,
+                                enabled = enabled,
+                                modifier = Modifier.padding(bottom = 2.dp).size(42.dp),
+                            ) {
+                                MorphIcon(
+                                    icon = AppIcons.PhotoLibrary,
+                                    contentDescription = "发送图片或动图",
+                                    tint = scheme.onSurfaceVariant,
+                                    size = 21.dp,
+                                )
+                            }
+                        }
+                    }
                     FilledIconButton(
                         onClick = onSend,
                         enabled = enabled && value.isNotBlank(),
-                        modifier = Modifier.padding(bottom = 3.dp).size(44.dp),
+                        modifier = Modifier.padding(bottom = 2.dp).size(42.dp),
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = scheme.primary,
                             contentColor = Color.White,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            disabledContainerColor = scheme.surfaceContainerHighest,
+                            disabledContentColor = scheme.onSurfaceVariant,
                         ),
                     ) {
                         MorphIcon(
                             icon = if (editingMessage != null) AppIcons.Check else AppIcons.Send,
                             contentDescription = if (editingMessage != null) "保存编辑" else "发送消息",
-                            size = 20.dp,
+                            size = 19.dp,
                         )
                     }
                 }
@@ -1220,8 +1762,8 @@ private fun ChatComposer(
                         "${value.length}/500",
                         modifier = Modifier.padding(start = 8.dp, top = 3.dp).fillMaxWidth(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (value.length >= 500) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (value.length >= 500) scheme.error
+                        else scheme.onSurfaceVariant,
                     )
                 }
             }

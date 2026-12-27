@@ -76,6 +76,12 @@ class ChatClient @Inject constructor() {
         .retryOnConnectionFailure(false)
         .build()
 
+    private val mediaClient: OkHttpClient = client.newBuilder()
+        .readTimeout(24, TimeUnit.SECONDS)
+        .writeTimeout(24, TimeUnit.SECONDS)
+        .callTimeout(36, TimeUnit.SECONDS)
+        .build()
+
     internal suspend fun applyAccess(
         studentId: String,
         deviceId: String,
@@ -163,10 +169,18 @@ class ChatClient @Inject constructor() {
         text: String,
         clientId: String,
         replyToId: Long? = null,
+        msgType: String = "text",
+        mediaId: String? = null,
     ): ChatSendResponse =
         withContext(Dispatchers.IO) {
             val body = json.encodeToString(
-                ChatSendRequest(text = text, clientId = clientId, replyToId = replyToId),
+                ChatSendRequest(
+                    text = text,
+                    clientId = clientId,
+                    replyToId = replyToId,
+                    msgType = msgType,
+                    mediaId = mediaId,
+                ),
             ).toRequestBody(JSON_MEDIA)
             execute(
                 Request.Builder()
@@ -175,6 +189,58 @@ class ChatClient @Inject constructor() {
                     .post(body)
                     .build(),
             )
+        }
+
+    internal suspend fun uploadMedia(
+        token: String,
+        bytes: ByteArray,
+        mime: String,
+        width: Int,
+        height: Int,
+        kind: String,
+    ): ChatMediaUploadResponse =
+        withContext(Dispatchers.IO) {
+            val body = bytes.toRequestBody(mime.toMediaType())
+            val request = Request.Builder()
+                .url(endpoint("api", "v1", "chat", "media"))
+                .header("Authorization", "Bearer $token")
+                .header("X-Media-Kind", kind)
+                .header("X-Media-Width", width.coerceAtLeast(0).toString())
+                .header("X-Media-Height", height.coerceAtLeast(0).toString())
+                .post(body)
+                .build()
+            mediaClient.newCall(request).execute().use { response ->
+                parseResponse<ChatMediaUploadResponse>(response)
+            }
+        }
+
+    internal suspend fun downloadMedia(
+        token: String,
+        mediaId: String,
+    ): Pair<ByteArray, String> =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(endpoint("api", "v1", "chat", "media", mediaId))
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            mediaClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val raw = response.body?.string().orEmpty()
+                    val parsedError = runCatching { json.decodeFromString<ChatErrorResponse>(raw).error }.getOrNull()
+                    val fallback = when (response.code) {
+                        401 -> "聊天登录状态已失效，请在设置中重新开启"
+                        404 -> "图片不存在或已过期"
+                        else -> "图片加载失败"
+                    }
+                    throw ChatHttpException(response.code, parsedError?.takeIf { it.isNotBlank() } ?: fallback)
+                }
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) throw ChatHttpException(502, "图片内容为空")
+                val mime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                    ?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                bytes to mime
+            }
         }
 
     internal suspend fun updateNickname(token: String, nickname: String): ChatUserResponse =

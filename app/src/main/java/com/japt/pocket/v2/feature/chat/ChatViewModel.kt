@@ -44,7 +44,16 @@ data class ChatUiMessage(
     val replyTo: ChatReplyPreview? = null,
     val editedAt: Long? = null,
     val reactions: List<ChatReaction> = emptyList(),
-)
+    val msgType: String = "text",
+    val mediaId: String? = null,
+    val mediaMime: String = "",
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
+) {
+    val isText: Boolean get() = msgType == "text"
+    val isEmojiSticker: Boolean get() = msgType == "emoji_sticker"
+    val isMedia: Boolean get() = (msgType == "image" || msgType == "sticker") && !mediaId.isNullOrBlank()
+}
 
 data class ChatUiState(
     val userId: String = "",
@@ -54,6 +63,7 @@ data class ChatUiState(
     val input: String = "",
     val initialLoading: Boolean = true,
     val refreshing: Boolean = false,
+    val uploadingMedia: Boolean = false,
     val loadError: String? = null,
     val sendError: String? = null,
     val authExpired: Boolean = false,
@@ -261,7 +271,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun startEdit(message: ChatUiMessage) {
-        if (!message.outgoing || message.recalled || message.serverId == null || message.delivery != ChatDelivery.Sent) {
+        if (!message.isText || !message.outgoing || message.recalled || message.serverId == null || message.delivery != ChatDelivery.Sent) {
             return
         }
         _state.update {
@@ -379,14 +389,7 @@ class ChatViewModel @Inject constructor(
             return
         }
         resetIfSessionChanged(session)
-        val replyTarget = _state.value.replyingTo
-        val replyPreview = replyTarget?.serverId?.let { targetId ->
-            ChatReplyPreview(
-                id = targetId,
-                senderName = replyTarget.senderName,
-                text = if (replyTarget.text.length > 80) replyTarget.text.take(80) + "…" else replyTarget.text,
-            )
-        }
+        val replyPreview = buildReplyPreview(_state.value.replyingTo)
         val clientId = "c_" + UUID.randomUUID().toString().replace("-", "")
         val pending = ChatUiMessage(
             clientId = clientId,
@@ -409,6 +412,278 @@ class ChatViewModel @Inject constructor(
             )
         }
         deliver(pending, session.token)
+    }
+
+    fun sendEmojiSticker(emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法发送表情") }
+            return
+        }
+        val session = repository.currentSession()
+        if (session == null) {
+            expireSession(boundToken, null)
+            return
+        }
+        resetIfSessionChanged(session)
+        val replyPreview = buildReplyPreview(_state.value.replyingTo)
+        val clientId = "c_" + UUID.randomUUID().toString().replace("-", "")
+        val pending = ChatUiMessage(
+            clientId = clientId,
+            serverId = null,
+            senderId = session.userId,
+            senderName = session.nickname,
+            text = clean,
+            sentAt = System.currentTimeMillis(),
+            outgoing = true,
+            delivery = ChatDelivery.Sending,
+            senderAvatarVersion = _state.value.profiles[session.userId]?.avatarVersion ?: 0,
+            replyTo = replyPreview,
+            msgType = "emoji_sticker",
+        )
+        _state.update {
+            it.copy(
+                replyingTo = null,
+                sendError = null,
+                messages = it.messages + pending,
+            )
+        }
+        deliver(pending, session.token)
+    }
+
+    fun sendMediaBytes(
+        bytes: ByteArray,
+        mime: String,
+        width: Int,
+        height: Int,
+        kind: String = "image",
+        caption: String = "",
+        onUploadedMediaId: ((String) -> Unit)? = null,
+    ) {
+        if (bytes.isEmpty()) return
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法发送图片") }
+            return
+        }
+        val session = repository.currentSession()
+        if (session == null) {
+            expireSession(boundToken, null)
+            return
+        }
+        resetIfSessionChanged(session)
+        val cleanKind = if (kind == "sticker") "sticker" else "image"
+        val replyPreview = buildReplyPreview(_state.value.replyingTo)
+        _state.update { it.copy(uploadingMedia = true, sendError = null, replyingTo = null) }
+        viewModelScope.launch {
+            try {
+                val uploaded = repository.uploadMedia(
+                    bytes = bytes,
+                    mime = mime,
+                    width = width,
+                    height = height,
+                    kind = cleanKind,
+                    expectedToken = session.token,
+                )
+                if (boundToken != session.token) return@launch
+                onUploadedMediaId?.invoke(uploaded.id)
+                val clientId = "c_" + UUID.randomUUID().toString().replace("-", "")
+                val pending = ChatUiMessage(
+                    clientId = clientId,
+                    serverId = null,
+                    senderId = session.userId,
+                    senderName = session.nickname,
+                    text = caption.trim().take(MAX_MESSAGE_LENGTH),
+                    sentAt = System.currentTimeMillis(),
+                    outgoing = true,
+                    delivery = ChatDelivery.Sending,
+                    senderAvatarVersion = _state.value.profiles[session.userId]?.avatarVersion ?: 0,
+                    replyTo = replyPreview,
+                    msgType = cleanKind,
+                    mediaId = uploaded.id,
+                    mediaMime = uploaded.mime,
+                    mediaWidth = uploaded.width.takeIf { it > 0 } ?: width,
+                    mediaHeight = uploaded.height.takeIf { it > 0 } ?: height,
+                )
+                _state.update { it.copy(messages = it.messages + pending) }
+                deliver(pending, session.token)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: ChatStaleSessionException) {
+                adoptActiveSessionOrExpire(session.token)
+            } catch (e: ChatAuthExpiredException) {
+                if (boundToken != session.token) return@launch
+                expireSession(session.token, e.message)
+            } catch (e: ChatException) {
+                if (boundToken != session.token) return@launch
+                _state.update { it.copy(sendError = e.message ?: "图片上传失败，请稍后重试") }
+            } catch (_: Exception) {
+                if (boundToken != session.token) return@launch
+                _state.update { it.copy(sendError = "图片上传失败，请稍后重试") }
+            } finally {
+                if (boundToken == session.token) _state.update { it.copy(uploadingMedia = false) }
+            }
+        }
+    }
+
+    fun sendFavoriteSticker(
+        existingMediaId: String?,
+        bytesProvider: () -> ByteArray?,
+        mime: String,
+        width: Int,
+        height: Int,
+        onMediaIdReady: (String) -> Unit,
+    ) {
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法发送表情包") }
+            return
+        }
+        val session = repository.currentSession()
+        if (session == null) {
+            expireSession(boundToken, null)
+            return
+        }
+        resetIfSessionChanged(session)
+        if (existingMediaId.isNullOrBlank()) {
+            val bytes = bytesProvider()
+            if (bytes == null || bytes.isEmpty()) {
+                _state.update { it.copy(sendError = "本地表情包文件缺失，请重新添加") }
+                return
+            }
+            sendMediaBytes(
+                bytes = bytes,
+                mime = mime,
+                width = width,
+                height = height,
+                kind = "sticker",
+                onUploadedMediaId = onMediaIdReady,
+            )
+            return
+        }
+        val replyPreview = buildReplyPreview(_state.value.replyingTo)
+        val clientId = "c_" + UUID.randomUUID().toString().replace("-", "")
+        val pending = ChatUiMessage(
+            clientId = clientId,
+            serverId = null,
+            senderId = session.userId,
+            senderName = session.nickname,
+            text = "",
+            sentAt = System.currentTimeMillis(),
+            outgoing = true,
+            delivery = ChatDelivery.Sending,
+            senderAvatarVersion = _state.value.profiles[session.userId]?.avatarVersion ?: 0,
+            replyTo = replyPreview,
+            msgType = "sticker",
+            mediaId = existingMediaId,
+            mediaMime = mime,
+            mediaWidth = width,
+            mediaHeight = height,
+        )
+        _state.update { it.copy(replyingTo = null, sendError = null, messages = it.messages + pending) }
+        viewModelScope.launch {
+            try {
+                val sent = repository.sendMessage(
+                    text = "",
+                    clientId = pending.clientId,
+                    expectedToken = session.token,
+                    replyToId = pending.replyTo?.id,
+                    msgType = "sticker",
+                    mediaId = existingMediaId,
+                )
+                if (boundToken != session.token) return@launch
+                commitSentMessage(pending, sent)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: ChatStaleSessionException) {
+                adoptActiveSessionOrExpire(session.token)
+            } catch (e: ChatAuthExpiredException) {
+                if (boundToken != session.token) return@launch
+                markMessageFailed(pending.clientId)
+                expireSession(session.token, e.message)
+            } catch (e: ChatException) {
+                // 若远端图片已超过 30 天保留期，自动用本地文件重新上传一次
+                val expiredOnServer = e.message?.let { it.contains("不存在") || it.contains("过期") } == true
+                val localBytes = if (expiredOnServer) bytesProvider() else null
+                if (localBytes != null && localBytes.isNotEmpty() && boundToken == session.token) {
+                    _state.update { cur -> cur.copy(messages = cur.messages.filterNot { it.clientId == pending.clientId }) }
+                    sendMediaBytes(
+                        bytes = localBytes,
+                        mime = mime,
+                        width = width,
+                        height = height,
+                        kind = "sticker",
+                        onUploadedMediaId = onMediaIdReady,
+                    )
+                    return@launch
+                }
+                if (boundToken != session.token) return@launch
+                markMessageFailed(pending.clientId)
+                _state.update { it.copy(sendError = e.message ?: "表情包发送失败，点击重试") }
+            } catch (_: Exception) {
+                if (boundToken != session.token) return@launch
+                markMessageFailed(pending.clientId)
+                _state.update { it.copy(sendError = "表情包发送失败，点击重试") }
+            }
+        }
+    }
+
+    suspend fun loadMedia(mediaId: String): Pair<ByteArray, String>? {
+        val session = repository.currentSession() ?: return null
+        return try {
+            repository.fetchMediaBytes(mediaId = mediaId, expectedToken = session.token)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildReplyPreview(target: ChatUiMessage?): ChatReplyPreview? =
+        target?.serverId?.let { targetId ->
+            val rawPreview = when (target.msgType) {
+                "image" -> if (target.text.isNotBlank()) "[图片] ${target.text}" else "[图片]"
+                "sticker" -> if (target.text.isNotBlank()) "[表情包] ${target.text}" else "[表情包]"
+                else -> target.text
+            }
+            ChatReplyPreview(
+                id = targetId,
+                senderName = target.senderName,
+                text = if (rawPreview.length > 80) rawPreview.take(80) + "…" else rawPreview,
+            )
+        }
+
+    private fun commitSentMessage(pending: ChatUiMessage, sent: ChatMessage) {
+        _state.update { current ->
+            val mapped = ChatUiMessage(
+                clientId = pending.clientId,
+                serverId = sent.id,
+                senderId = sent.senderId,
+                senderName = sent.senderName,
+                text = sent.text,
+                sentAt = sent.sentAt,
+                outgoing = sent.senderId == current.userId.ifBlank { pending.senderId },
+                delivery = ChatDelivery.Sent,
+                revision = sent.revision,
+                recalled = sent.recalled,
+                recalledAt = sent.recalledAt,
+                senderAvatarVersion = sent.senderAvatarVersion,
+                replyTo = sent.replyTo,
+                editedAt = sent.editedAt,
+                reactions = sent.reactions,
+                msgType = sent.msgType,
+                mediaId = sent.mediaId,
+                mediaMime = sent.mediaMime,
+                mediaWidth = sent.mediaWidth,
+                mediaHeight = sent.mediaHeight,
+            )
+            val withoutOld = current.messages.filterNot {
+                it.clientId == pending.clientId || (it.serverId != null && it.serverId == sent.id)
+            }
+            current.copy(
+                messages = sortChatMessages(withoutOld + mapped),
+                sendError = null,
+            )
+        }
     }
 
     private fun submitEdit(target: ChatUiMessage) {
@@ -589,38 +864,24 @@ class ChatViewModel @Inject constructor(
             try {
                 // 同一 clientId 重试时服务端可幂等去重，不会产生两条真实消息。
                 val replyId = pending.replyTo?.id
-                val sent = if (replyId != null) {
-                    repository.sendMessage(pending.text, pending.clientId, expectedToken, replyId)
+                val sent = if (pending.msgType == "text" && pending.mediaId == null) {
+                    if (replyId != null) {
+                        repository.sendMessage(pending.text, pending.clientId, expectedToken, replyId)
+                    } else {
+                        repository.sendMessage(pending.text, pending.clientId, expectedToken)
+                    }
                 } else {
-                    repository.sendMessage(pending.text, pending.clientId, expectedToken)
+                    repository.sendMessage(
+                        text = pending.text,
+                        clientId = pending.clientId,
+                        expectedToken = expectedToken,
+                        replyToId = replyId,
+                        msgType = pending.msgType,
+                        mediaId = pending.mediaId,
+                    )
                 }
                 if (boundToken != expectedToken) return@launch
-                _state.update { current ->
-                    val mapped = ChatUiMessage(
-                        clientId = pending.clientId,
-                        serverId = sent.id,
-                        senderId = sent.senderId,
-                        senderName = sent.senderName,
-                        text = sent.text,
-                        sentAt = sent.sentAt,
-                        outgoing = sent.senderId == current.userId.ifBlank { pending.senderId },
-                        delivery = ChatDelivery.Sent,
-                        revision = sent.revision,
-                        recalled = sent.recalled,
-                        recalledAt = sent.recalledAt,
-                        senderAvatarVersion = sent.senderAvatarVersion,
-                        replyTo = sent.replyTo,
-                        editedAt = sent.editedAt,
-                        reactions = sent.reactions,
-                    )
-                    val withoutOld = current.messages.filterNot {
-                        it.clientId == pending.clientId || (it.serverId != null && it.serverId == sent.id)
-                    }
-                    current.copy(
-                        messages = sortChatMessages(withoutOld + mapped),
-                        sendError = null,
-                    )
-                }
+                commitSentMessage(pending, sent)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: ChatStaleSessionException) {
@@ -832,14 +1093,22 @@ internal fun mergeChatMessages(
                 replyTo = if (finalRecalled) null else message.replyTo ?: old.replyTo,
                 editedAt = if (finalRecalled) null else message.editedAt ?: old.editedAt,
                 reactions = if (finalRecalled) emptyList() else message.reactions,
+                msgType = if (finalRecalled) "text" else message.msgType,
+                mediaId = if (finalRecalled) null else message.mediaId ?: old.mediaId,
+                mediaMime = if (finalRecalled) "" else message.mediaMime.ifBlank { old.mediaMime },
+                mediaWidth = if (finalRecalled) 0 else if (message.mediaWidth > 0) message.mediaWidth else old.mediaWidth,
+                mediaHeight = if (finalRecalled) 0 else if (message.mediaHeight > 0) message.mediaHeight else old.mediaHeight,
             )
             continue
         }
         val pendingIndex = if (message.senderId == userId) {
-            // 只认领唯一一条仍在发送中的同文本气泡。多条并发同文本无法凭服务端字段区分，
-            // 失败气泡更不能靠文本猜测（否则会把已落库的另一条误标成失败）。
+            // 只认领唯一一条仍在发送中的同内容气泡。多条并发同内容无法凭服务端字段区分，
+            // 失败气泡更不能靠内容猜测（否则会把已落库的另一条误标成失败）。
             val candidates = result.withIndex().filter {
-                it.value.serverId == null && it.value.outgoing && it.value.text == message.text &&
+                it.value.serverId == null && it.value.outgoing &&
+                    it.value.msgType == message.msgType &&
+                    it.value.mediaId == message.mediaId &&
+                    it.value.text == message.text &&
                     it.value.delivery == ChatDelivery.Sending && !message.recalled
             }
             candidates.singleOrNull()?.index ?: -1
@@ -862,6 +1131,11 @@ internal fun mergeChatMessages(
             replyTo = message.replyTo,
             editedAt = message.editedAt,
             reactions = message.reactions,
+            msgType = message.msgType,
+            mediaId = message.mediaId,
+            mediaMime = message.mediaMime,
+            mediaWidth = message.mediaWidth,
+            mediaHeight = message.mediaHeight,
         )
         if (pendingIndex >= 0) result[pendingIndex] = mapped else result.add(mapped)
     }

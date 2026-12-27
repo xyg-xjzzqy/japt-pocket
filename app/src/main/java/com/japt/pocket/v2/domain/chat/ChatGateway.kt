@@ -35,7 +35,23 @@ interface ChatGateway {
         clientId: String,
         expectedToken: String? = null,
         replyToId: Long? = null,
+        msgType: String = "text",
+        mediaId: String? = null,
     ): ChatMessage
+
+    suspend fun uploadMedia(
+        bytes: ByteArray,
+        mime: String,
+        width: Int,
+        height: Int,
+        kind: String = "image",
+        expectedToken: String? = null,
+    ): ChatUploadedMedia
+
+    suspend fun fetchMediaBytes(
+        mediaId: String,
+        expectedToken: String? = null,
+    ): Pair<ByteArray, String>
 
     suspend fun recallMessage(messageId: Long, expectedToken: String? = null): ChatMessage
 

@@ -90,7 +90,26 @@ internal data class ChatSendRequest(
     val text: String,
     val clientId: String,
     val replyToId: Long? = null,
+    val msgType: String = "text",
+    val mediaId: String? = null,
 )
+
+@Serializable
+internal data class ChatMediaDto(
+    val id: String = "",
+    val mime: String = "",
+    val sizeBytes: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val kind: String = "image",
+)
+
+@Serializable
+internal data class ChatMediaUploadResponse(
+    override val ok: Boolean = false,
+    val media: ChatMediaDto? = null,
+    override val error: String? = null,
+) : ChatEnvelope
 
 @Serializable
 internal data class ChatEditRequest(

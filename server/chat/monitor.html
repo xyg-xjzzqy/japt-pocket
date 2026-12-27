@@ -1391,7 +1391,10 @@
               meta.appendChild(pinTag);
             }
             main.appendChild(meta);
-            main.appendChild(make("p", "msg-text" + (message.recalled ? " msg-recalled" : ""), message.recalled ? "该消息已撤回" : (message.text || "")));
+            const displayBody = message.recalled
+              ? "该消息已撤回"
+              : (message.text || (message.msgType === "image" ? "[图片]" : message.msgType === "sticker" ? "[表情包]" : ""));
+            main.appendChild(make("p", "msg-text" + (message.recalled ? " msg-recalled" : ""), displayBody));
             row.appendChild(main);
             const rightCol = make("div", "");
             rightCol.style.display = "flex";

@@ -27,6 +27,7 @@ import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatMessagesPage
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
+import com.japt.pocket.v2.domain.chat.ChatUploadedMedia
 import com.japt.pocket.v2.domain.chat.ChatUser
 import com.japt.pocket.v2.domain.schedule.Course
 import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
@@ -179,7 +180,23 @@ private class ScriptedChatGateway(
         clientId: String,
         expectedToken: String?,
         replyToId: Long?,
+        msgType: String,
+        mediaId: String?,
     ): ChatMessage = sendHandler(text, clientId, expectedToken)
+
+    override suspend fun uploadMedia(
+        bytes: ByteArray,
+        mime: String,
+        width: Int,
+        height: Int,
+        kind: String,
+        expectedToken: String?,
+    ): ChatUploadedMedia = throw UnsupportedOperationException("not used")
+
+    override suspend fun fetchMediaBytes(
+        mediaId: String,
+        expectedToken: String?,
+    ): Pair<ByteArray, String> = throw UnsupportedOperationException("not used")
 
     override suspend fun updateNickname(nickname: String, expectedToken: String?): ChatUser =
         throw UnsupportedOperationException("not used")

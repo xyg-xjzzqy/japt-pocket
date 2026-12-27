@@ -33,6 +33,15 @@ data class ChatPinnedMessage(
 )
 
 @Serializable
+data class ChatUploadedMedia(
+    val id: String,
+    val mime: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val kind: String = "image",
+)
+
+@Serializable
 data class ChatMessage(
     val id: Long,
     val senderId: String,
@@ -47,6 +56,11 @@ data class ChatMessage(
     val replyTo: ChatReplyPreview? = null,
     val editedAt: Long? = null,
     val reactions: List<ChatReaction> = emptyList(),
+    val msgType: String = "text",
+    val mediaId: String? = null,
+    val mediaMime: String = "",
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
 )
 
 data class ChatMessagesPage(

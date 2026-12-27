@@ -13,6 +13,7 @@ import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatMessagesPage
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
+import com.japt.pocket.v2.domain.chat.ChatUploadedMedia
 import com.japt.pocket.v2.domain.chat.ChatUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -244,11 +245,58 @@ class ChatRepository private constructor(
         clientId: String,
         expectedToken: String?,
         replyToId: Long?,
+        msgType: String,
+        mediaId: String?,
     ): ChatMessage {
         val response = withAuthorized(expectedToken) { token ->
-            client.sendMessage(token = token, text = text, clientId = clientId, replyToId = replyToId)
+            client.sendMessage(
+                token = token,
+                text = text,
+                clientId = clientId,
+                replyToId = replyToId,
+                msgType = msgType,
+                mediaId = mediaId,
+            )
         }
         return response.message ?: throw ChatException("消息发送失败，请重试")
+    }
+
+    override suspend fun uploadMedia(
+        bytes: ByteArray,
+        mime: String,
+        width: Int,
+        height: Int,
+        kind: String,
+        expectedToken: String?,
+    ): ChatUploadedMedia {
+        val response = withAuthorized(expectedToken) { token ->
+            client.uploadMedia(
+                token = token,
+                bytes = bytes,
+                mime = mime,
+                width = width,
+                height = height,
+                kind = kind,
+            )
+        }
+        val dto = response.media?.takeIf { it.id.isNotBlank() }
+            ?: throw ChatException("图片上传失败，请重试")
+        return ChatUploadedMedia(
+            id = dto.id,
+            mime = dto.mime.ifBlank { mime },
+            width = dto.width,
+            height = dto.height,
+            kind = dto.kind.ifBlank { kind },
+        )
+    }
+
+    override suspend fun fetchMediaBytes(
+        mediaId: String,
+        expectedToken: String?,
+    ): Pair<ByteArray, String> {
+        return withAuthorized(expectedToken) { token ->
+            client.downloadMedia(token = token, mediaId = mediaId)
+        }
     }
 
     override suspend fun updateNickname(nickname: String, expectedToken: String?): ChatUser {

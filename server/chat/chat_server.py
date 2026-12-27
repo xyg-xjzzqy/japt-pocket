@@ -68,6 +68,19 @@ CAS_TICKET_RE = re.compile(r"^ST-[A-Za-z0-9._-]{8,512}$")
 CAS_DEFAULT_VALIDATE_URL = "https://cas.japt.com.cn:6080/lyuapServer/p3/serviceValidate"
 CAS_DEFAULT_SERVICE = "http://zhjz.japt.com.cn:14106/"
 MAX_AVATAR_BYTES = 32_768
+MAX_MEDIA_IMAGE_BYTES = 600 * 1024
+MAX_MEDIA_GIF_BYTES = 1_572_864
+MEDIA_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+MEDIA_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
+MEDIA_MIME_EXT = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+ALLOWED_MESSAGE_TYPES = frozenset({"text", "image", "sticker", "emoji_sticker"})
+MEDIA_ID_RE = re.compile(r"^m_[a-f0-9]{24}$")
+MEDIA_DOWNLOAD_PATH_RE = re.compile(r"^/api/v1/chat/media/(m_[a-f0-9]{24})$")
 SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 ONLINE_WINDOW_MS = 120_000
 LAST_SEEN_TOUCH_INTERVAL_MS = 15_000
@@ -234,6 +247,55 @@ def validate_message(value: object) -> str | None:
     return text
 
 
+def validate_optional_caption(value: object) -> str | None:
+    if value is None or value == "":
+        return ""
+    return validate_message(value)
+
+
+def validate_emoji_sticker(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 16:
+        return None
+    if any(unicodedata.category(ch)[0] == "C" for ch in text):
+        return None
+    return text
+
+
+def validate_media_bytes(raw: bytes, mime: str) -> bool:
+    if not raw:
+        return False
+    if mime == "image/jpeg":
+        return len(raw) <= MAX_MEDIA_IMAGE_BYTES and raw.startswith(b"\xff\xd8\xff")
+    if mime == "image/png":
+        return len(raw) <= MAX_MEDIA_IMAGE_BYTES and raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/webp":
+        return (
+            len(raw) <= MAX_MEDIA_IMAGE_BYTES
+            and len(raw) >= 12
+            and raw[:4] == b"RIFF"
+            and raw[8:12] == b"WEBP"
+        )
+    if mime == "image/gif":
+        return len(raw) <= MAX_MEDIA_GIF_BYTES and (
+            raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a")
+        )
+    return False
+
+
+def format_media_preview(msg_type: str, text: str) -> str:
+    clean = (text or "").strip()
+    if clean:
+        return clean[:MAX_REPLY_PREVIEW_CHARS] + "…" if len(clean) > MAX_REPLY_PREVIEW_CHARS else clean
+    if msg_type == "image":
+        return "[图片]"
+    if msg_type == "sticker":
+        return "[表情包]"
+    return ""
+
+
 def format_muted_until(muted_until: int) -> str:
     moment = datetime.fromtimestamp(muted_until / 1000.0, tz=CHINA_TZ)
     return moment.strftime("%Y-%m-%d %H:%M")
@@ -372,7 +434,8 @@ class ChatStore:
     _MESSAGE_SELECT = (
         "SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at, "
         "m.revision, m.recalled_at, m.recalled_by, "
-        "m.reply_to_id, m.reply_preview_sender, m.reply_preview_text, m.edited_at "
+        "m.reply_to_id, m.reply_preview_sender, m.reply_preview_text, m.edited_at, "
+        "m.msg_type, m.media_id, m.media_mime, m.media_width, m.media_height "
         "FROM messages m JOIN users u ON u.id = m.sender_id "
     )
 
@@ -380,6 +443,8 @@ class ChatStore:
         self.db_path = str(db_path)
         self._canon_path = os.path.abspath(self.db_path)
         self._wal_path = self.db_path + "-wal"
+        self._media_dir = Path(self._canon_path).parent / "media"
+        self._last_media_cleanup_ms = 0
         self._cache_lock = threading.Lock()
         self._auth_cache: dict[str, tuple[tuple[int, int, int, int, int], dict, int, int]] = {}
         self._msg_cache: tuple[
@@ -614,6 +679,28 @@ class ChatStore:
             self._ensure_column(conn, "messages", "reply_preview_sender", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "messages", "reply_preview_text", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "messages", "edited_at", "INTEGER")
+            self._ensure_column(conn, "messages", "msg_type", "TEXT NOT NULL DEFAULT 'text'")
+            self._ensure_column(conn, "messages", "media_id", "TEXT")
+            self._ensure_column(conn, "messages", "media_mime", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "messages", "media_width", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "messages", "media_height", "INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_media (
+                    id TEXT PRIMARY KEY,
+                    uploader_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    mime TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    kind TEXT NOT NULL DEFAULT 'image',
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chat_media_created ON chat_media(created_at)"
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS message_reactions (
@@ -837,7 +924,7 @@ class ChatStore:
             return None
         row = conn.execute(
             """
-            SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at
+            SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at, m.msg_type
             FROM messages m JOIN users u ON u.id = m.sender_id
             WHERE m.id = ?
             """,
@@ -845,12 +932,7 @@ class ChatStore:
         ).fetchone()
         if row is None or row["recalled_at"] is not None:
             return None
-        text = row["text"] or ""
-        preview = (
-            text[:MAX_REPLY_PREVIEW_CHARS] + "…"
-            if len(text) > MAX_REPLY_PREVIEW_CHARS
-            else text
-        )
+        preview = format_media_preview(row["msg_type"] or "text", row["text"] or "")
         return {
             "id": int(row["id"]),
             "senderName": row["sender_name"],
@@ -871,6 +953,7 @@ class ChatStore:
             if reply_to_id is not None and recalled_at is None
             else None
         )
+        msg_type = "text" if recalled_at is not None else (row["msg_type"] or "text")
         return {
             "id": int(row["id"]),
             "senderId": row["sender_id"],
@@ -884,6 +967,11 @@ class ChatStore:
             "replyTo": reply_to,
             "editedAt": edited_at if recalled_at is None else None,
             "reactions": [] if recalled_at is not None else list(reactions or ()),
+            "msgType": msg_type,
+            "mediaId": None if recalled_at is not None else row["media_id"],
+            "mediaMime": "" if recalled_at is not None else (row["media_mime"] or ""),
+            "mediaWidth": 0 if recalled_at is not None else int(row["media_width"] or 0),
+            "mediaHeight": 0 if recalled_at is not None else int(row["media_height"] or 0),
         }
 
     def _fetch_message(
@@ -1864,13 +1952,105 @@ class ChatStore:
         messages, _ = self.list_messages_with_epoch(after_revision, limit)
         return messages
 
+    def _media_file_path(self, media_id: str, mime: str) -> Path:
+        ext = MEDIA_MIME_EXT.get(mime, ".bin")
+        return self._media_dir / f"{media_id}{ext}"
+
+    def _cleanup_expired_media_locked(self, conn: sqlite3.Connection, now: int) -> None:
+        if now - self._last_media_cleanup_ms < MEDIA_CLEANUP_INTERVAL_MS:
+            return
+        self._last_media_cleanup_ms = now
+        cutoff = now - MEDIA_RETENTION_MS
+        expired = conn.execute(
+            "SELECT id, mime FROM chat_media WHERE created_at < ?",
+            (cutoff,),
+        ).fetchall()
+        if not expired:
+            return
+        conn.execute("DELETE FROM chat_media WHERE created_at < ?", (cutoff,))
+        for row in expired:
+            path = self._media_file_path(row["id"], row["mime"])
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def save_media(
+        self,
+        uploader_id: str,
+        raw: bytes,
+        mime: str,
+        width: int,
+        height: int,
+        kind: str = "image",
+    ) -> dict:
+        if mime not in MEDIA_MIME_EXT or not validate_media_bytes(raw, mime):
+            raise ValidationError("图片格式不支持或超出大小限制（静态图 ≤600KB，GIF ≤1.5MB）")
+        clean_kind = "sticker" if kind == "sticker" else "image"
+        clean_w = max(0, min(int(width), 4096))
+        clean_h = max(0, min(int(height), 4096))
+        media_id = "m_" + secrets.token_hex(12)
+        with self._write_transaction() as conn:
+            now = now_ms()
+            user_row = conn.execute(
+                "SELECT muted_until FROM users WHERE id = ?", (uploader_id,)
+            ).fetchone()
+            if user_row is None:
+                raise UserNotFoundError("user not found")
+            muted_until = int(user_row["muted_until"])
+            if muted_until > now:
+                raise UserMutedError(muted_until)
+            self._media_dir.mkdir(parents=True, exist_ok=True)
+            target_path = self._media_file_path(media_id, mime)
+            tmp_path = self._media_dir / f".{media_id}.tmp"
+            tmp_path.write_bytes(raw)
+            os.replace(tmp_path, target_path)
+            conn.execute(
+                """
+                INSERT INTO chat_media(id, uploader_id, mime, size_bytes, width, height, kind, created_at)
+                VALUES(?,?,?,?,?,?,?,?)
+                """,
+                (media_id, uploader_id, mime, len(raw), clean_w, clean_h, clean_kind, now),
+            )
+            self._cleanup_expired_media_locked(conn, now)
+        return {
+            "id": media_id,
+            "mime": mime,
+            "sizeBytes": len(raw),
+            "width": clean_w,
+            "height": clean_h,
+            "kind": clean_kind,
+        }
+
+    def load_media(self, media_id: str) -> tuple[bytes, str] | None:
+        if not MEDIA_ID_RE.fullmatch(media_id):
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT id, mime, created_at FROM chat_media WHERE id = ?",
+                (media_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        path = self._media_file_path(row["id"], row["mime"])
+        if not path.is_file():
+            return None
+        try:
+            return path.read_bytes(), row["mime"]
+        except OSError:
+            return None
+
     def send_message(
         self,
         sender_id: str,
         client_id: str,
         text: str,
         reply_to_id: int | None = None,
+        msg_type: str = "text",
+        media_id: str | None = None,
     ) -> dict:
+        if msg_type not in ALLOWED_MESSAGE_TYPES:
+            raise ValidationError("消息类型不支持")
         with self._write_transaction() as conn:
             now = now_ms()
             user_row = conn.execute(
@@ -1889,13 +2069,30 @@ class ChatStore:
                 existing_message = self._fetch_message(conn, int(existing["id"]), viewer_id=sender_id)
                 if existing_message is not None:
                     return existing_message
+            resolved_media_id: str | None = None
+            media_mime = ""
+            media_width = 0
+            media_height = 0
+            if msg_type in ("image", "sticker"):
+                if not media_id or not MEDIA_ID_RE.fullmatch(media_id):
+                    raise ValidationError("缺少有效的媒体文件标识")
+                mrow = conn.execute(
+                    "SELECT id, mime, width, height FROM chat_media WHERE id = ?",
+                    (media_id,),
+                ).fetchone()
+                if mrow is None:
+                    raise ValidationError("图片不存在或已过期，请重新发送")
+                resolved_media_id = mrow["id"]
+                media_mime = mrow["mime"] or ""
+                media_width = int(mrow["width"] or 0)
+                media_height = int(mrow["height"] or 0)
             resolved_reply_id: int | None = None
             reply_sender = ""
             reply_text = ""
             if reply_to_id is not None and reply_to_id > 0:
                 target = conn.execute(
                     """
-                    SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at
+                    SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at, m.msg_type
                     FROM messages m JOIN users u ON u.id = m.sender_id
                     WHERE m.id = ?
                     """,
@@ -1904,20 +2101,16 @@ class ChatStore:
                 if target is not None and target["recalled_at"] is None:
                     resolved_reply_id = int(target["id"])
                     reply_sender = target["sender_name"] or ""
-                    raw_preview = target["text"] or ""
-                    reply_text = (
-                        raw_preview[:MAX_REPLY_PREVIEW_CHARS] + "…"
-                        if len(raw_preview) > MAX_REPLY_PREVIEW_CHARS
-                        else raw_preview
-                    )
+                    reply_text = format_media_preview(target["msg_type"] or "text", target["text"] or "")
             revision = self._next_revision(conn)
             cursor = conn.execute(
                 """
                 INSERT INTO messages(
                     sender_id, client_id, text, sent_at, revision,
-                    reply_to_id, reply_preview_sender, reply_preview_text
+                    reply_to_id, reply_preview_sender, reply_preview_text,
+                    msg_type, media_id, media_mime, media_width, media_height
                 )
-                VALUES(?,?,?,?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     sender_id,
@@ -1928,6 +2121,11 @@ class ChatStore:
                     resolved_reply_id,
                     reply_sender,
                     reply_text,
+                    msg_type,
+                    resolved_media_id,
+                    media_mime,
+                    media_width,
+                    media_height,
                 ),
             )
             return self._fetch_message(conn, int(cursor.lastrowid), viewer_id=sender_id)
@@ -1944,7 +2142,7 @@ class ChatStore:
             if muted_until > now:
                 raise UserMutedError(muted_until)
             row = conn.execute(
-                "SELECT id, sender_id, recalled_at, text FROM messages WHERE id = ?",
+                "SELECT id, sender_id, recalled_at, text, msg_type FROM messages WHERE id = ?",
                 (message_id,),
             ).fetchone()
             if row is None:
@@ -1953,6 +2151,8 @@ class ChatStore:
                 raise MessageForbiddenError("not message sender")
             if row["recalled_at"] is not None:
                 raise ValidationError("已撤回的消息无法编辑")
+            if (row["msg_type"] or "text") != "text":
+                raise ValidationError("图片和表情包消息不支持编辑")
             if row["text"] != text:
                 revision = self._next_revision(conn)
                 conn.execute(
@@ -2109,7 +2309,9 @@ class ChatStore:
                 conn.execute(
                     """
                     UPDATE messages
-                    SET recalled_at = ?, recalled_by = 'self', text = '', revision = ?
+                    SET recalled_at = ?, recalled_by = 'self', text = '',
+                        msg_type = 'text', media_id = NULL, media_mime = '',
+                        media_width = 0, media_height = 0, revision = ?
                     WHERE id = ? AND recalled_at IS NULL
                     """,
                     (now_ms(), revision, message_id),
@@ -2246,7 +2448,9 @@ class ChatStore:
                 cursor = conn.execute(
                     """
                     UPDATE messages
-                    SET recalled_at = ?, recalled_by = 'admin', text = '', revision = ?
+                    SET recalled_at = ?, recalled_by = 'admin', text = '',
+                        msg_type = 'text', media_id = NULL, media_mime = '',
+                        media_width = 0, media_height = 0, revision = ?
                     WHERE id = ? AND recalled_at IS NULL
                     """,
                     (now, revision, message_id),
@@ -2266,6 +2470,13 @@ class ChatStore:
             )
             conn.execute("DELETE FROM messages")
             conn.execute("DELETE FROM message_reactions")
+            media_rows = conn.execute("SELECT id, mime FROM chat_media").fetchall()
+            conn.execute("DELETE FROM chat_media")
+            for mrow in media_rows:
+                try:
+                    self._media_file_path(mrow["id"], mrow["mime"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('pinned_message_id', 0) "
                 "ON CONFLICT(key) DO UPDATE SET value = 0"
@@ -3481,6 +3692,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             handler = query_routes.get(path)
             if handler is not None:
                 handler(parse_qs(parsed.query))
+            elif m := MEDIA_DOWNLOAD_PATH_RE.fullmatch(path):
+                self._handle_download_media(m.group(1))
             else:
                 self._fail(404, "接口不存在")
 
@@ -3504,6 +3717,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/announcements/save": self._handle_monitor_save_announcement,
                 "/monitor/api/announcements/delete": self._handle_monitor_delete_announcement,
                 "/api/v1/chat/messages": self._handle_send_message,
+                "/api/v1/chat/media": self._handle_upload_media,
                 "/api/v1/chat/logout": self._handle_logout,
                 "/api/v1/chat/access/apply": self._handle_access_apply,
                 "/api/v1/chat/access/status": self._handle_access_status,
@@ -3627,6 +3841,66 @@ class ChatHandler(BaseHTTPRequestHandler):
         users = self.server.store.get_users(list(dict.fromkeys(raw_ids)))
         self._send_json(200, {"ok": True, "users": users})
 
+    def _handle_upload_media(self) -> None:
+        auth = self._require_auth()
+        if auth is None:
+            return
+        _, user = auth
+        mime = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if mime not in MEDIA_MIME_EXT:
+            self._fail(415, "仅支持 JPEG / PNG / WebP / GIF 图片")
+            return
+        max_allowed = MAX_MEDIA_GIF_BYTES if mime == "image/gif" else MAX_MEDIA_IMAGE_BYTES
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._fail(400, "请求格式不正确")
+            return
+        if length <= 0:
+            self._fail(400, "图片内容不能为空")
+            return
+        if length > max_allowed:
+            self._fail(413, "图片体积超出限制（静态图 ≤600KB，GIF ≤1.5MB）")
+            return
+        self._request_body_consumed = True
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self._fail(400, "图片上传不完整，请重试")
+            return
+        kind = self.headers.get("X-Media-Kind", "image").strip().lower()
+        try:
+            width = int(self.headers.get("X-Media-Width", "0") or "0")
+            height = int(self.headers.get("X-Media-Height", "0") or "0")
+        except ValueError:
+            width, height = 0, 0
+        try:
+            media = self.server.store.save_media(
+                user["id"], raw, mime, width=width, height=height, kind=kind
+            )
+        except UserNotFoundError:
+            self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
+            return
+        self._send_json(200, {"ok": True, "media": media})
+
+    def _handle_download_media(self, media_id: str) -> None:
+        if self._require_auth() is None:
+            return
+        loaded = self.server.store.load_media(media_id)
+        if loaded is None:
+            self._fail(404, "图片不存在或已过期")
+            return
+        data, mime = loaded
+        self._status = 200
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
     def _handle_send_message(self) -> None:
         auth = self._require_auth()
         if auth is None:
@@ -3635,10 +3909,32 @@ class ChatHandler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if payload is None:
             return
-        text = validate_message(payload.get("text"))
-        if text is None:
-            self._fail(400, "消息需为 1 至 500 个字符")
+        raw_type = payload.get("msgType", "text")
+        if not isinstance(raw_type, str) or raw_type not in ALLOWED_MESSAGE_TYPES:
+            self._fail(400, "消息类型无效")
             return
+        msg_type = raw_type
+        media_id: str | None = None
+        if msg_type == "text":
+            text = validate_message(payload.get("text"))
+            if text is None:
+                self._fail(400, "消息需为 1 至 500 个字符")
+                return
+        elif msg_type == "emoji_sticker":
+            text = validate_emoji_sticker(payload.get("text"))
+            if text is None:
+                self._fail(400, "表情贴纸无效")
+                return
+        else:
+            raw_media_id = payload.get("mediaId")
+            if not isinstance(raw_media_id, str) or not MEDIA_ID_RE.fullmatch(raw_media_id):
+                self._fail(400, "缺少有效的图片标识")
+                return
+            media_id = raw_media_id
+            text = validate_optional_caption(payload.get("text"))
+            if text is None:
+                self._fail(400, "附带文字需在 500 字以内")
+                return
         client_id = payload.get("clientId")
         if not isinstance(client_id, str) or not CLIENT_ID_RE.fullmatch(client_id):
             self._fail(400, "消息标识无效")
@@ -3652,7 +3948,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             reply_to_id = raw_reply_id
         try:
             message = self.server.store.send_message(
-                user["id"], client_id, text, reply_to_id=reply_to_id
+                user["id"],
+                client_id,
+                text,
+                reply_to_id=reply_to_id,
+                msg_type=msg_type,
+                media_id=media_id,
             )
         except UserNotFoundError:
             self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
