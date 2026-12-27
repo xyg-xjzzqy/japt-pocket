@@ -1,6 +1,7 @@
 package com.japt.pocket.v2.data.chat
 
 import com.japt.pocket.v2.domain.chat.ChatMessage
+import com.japt.pocket.v2.domain.chat.ChatPinnedMessage
 import com.japt.pocket.v2.domain.chat.ChatUser
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -80,6 +81,7 @@ internal data class ChatMessagesResponse(
     val serverTime: Long = 0L,
     val me: ChatUser? = null,
     val resetEpoch: Long = 0L,
+    val pinnedMessage: ChatPinnedMessage? = null,
     override val error: String? = null,
 ) : ChatEnvelope
 
@@ -87,6 +89,17 @@ internal data class ChatMessagesResponse(
 internal data class ChatSendRequest(
     val text: String,
     val clientId: String,
+    val replyToId: Long? = null,
+)
+
+@Serializable
+internal data class ChatEditRequest(
+    val text: String,
+)
+
+@Serializable
+internal data class ChatReactionRequest(
+    val emoji: String,
 )
 
 @Serializable

@@ -178,6 +178,7 @@ private class ScriptedChatGateway(
         text: String,
         clientId: String,
         expectedToken: String?,
+        replyToId: Long?,
     ): ChatMessage = sendHandler(text, clientId, expectedToken)
 
     override suspend fun updateNickname(nickname: String, expectedToken: String?): ChatUser =
@@ -188,6 +189,18 @@ private class ScriptedChatGateway(
 
     override suspend fun recallMessage(messageId: Long, expectedToken: String?): ChatMessage =
         throw UnsupportedOperationException("not used")
+
+    override suspend fun editMessage(
+        messageId: Long,
+        text: String,
+        expectedToken: String?,
+    ): ChatMessage = throw UnsupportedOperationException("not used")
+
+    override suspend fun toggleReaction(
+        messageId: Long,
+        emoji: String,
+        expectedToken: String?,
+    ): ChatMessage = throw UnsupportedOperationException("not used")
 
     override suspend fun listUsers(userIds: Set<String>, expectedToken: String?): List<ChatUser> =
         throw UnsupportedOperationException("not used")

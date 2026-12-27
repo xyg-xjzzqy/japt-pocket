@@ -97,8 +97,14 @@ USER_ID_RE = re.compile(r"^u_[A-Za-z0-9_-]{1,60}$")
 LEGACY_NICKNAME_RE = re.compile(r"^吉职同学([0-9]{4})$")
 AVATAR_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]*={0,2})$")
 MESSAGE_RECALL_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/recall$")
+MESSAGE_EDIT_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/edit$")
+MESSAGE_REACTION_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/reactions$")
 MONITOR_MUTE_PATH_RE = re.compile(r"^/monitor/api/users/(u_[A-Za-z0-9_-]{1,60})/mute$")
 MONITOR_UNMUTE_PATH_RE = re.compile(r"^/monitor/api/users/(u_[A-Za-z0-9_-]{1,60})/unmute$")
+ALLOWED_REACTION_EMOJIS = ("👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👏")
+ALLOWED_REACTION_SET = frozenset(ALLOWED_REACTION_EMOJIS)
+ALLOWED_REACTION_ORDER = {emoji: idx for idx, emoji in enumerate(ALLOWED_REACTION_EMOJIS)}
+MAX_REPLY_PREVIEW_CHARS = 80
 CHINA_TZ = timezone(timedelta(hours=8))
 
 
@@ -365,7 +371,8 @@ class CasIdentityVerifier:
 class ChatStore:
     _MESSAGE_SELECT = (
         "SELECT m.id, m.sender_id, u.nickname AS sender_name, m.text, m.sent_at, "
-        "m.revision, m.recalled_at, m.recalled_by "
+        "m.revision, m.recalled_at, m.recalled_by, "
+        "m.reply_to_id, m.reply_preview_sender, m.reply_preview_text, m.edited_at "
         "FROM messages m JOIN users u ON u.id = m.sender_id "
     )
 
@@ -375,7 +382,16 @@ class ChatStore:
         self._wal_path = self.db_path + "-wal"
         self._cache_lock = threading.Lock()
         self._auth_cache: dict[str, tuple[tuple[int, int, int, int, int], dict, int, int]] = {}
-        self._msg_cache: tuple[tuple[int, int, int, int, int], int, int, list[dict], list[int], bool] | None = None
+        self._msg_cache: tuple[
+            tuple[int, int, int, int, int],
+            int,
+            int,
+            list[dict],
+            list[int],
+            bool,
+            dict[int, list[tuple[str, frozenset[str]]]],
+            dict | None,
+        ] | None = None
         self.init_schema()
 
     def _path_seq(self) -> int:
@@ -594,9 +610,28 @@ class ChatStore:
             self._ensure_column(conn, "messages", "recalled_at", "INTEGER")
             self._ensure_column(conn, "messages", "recalled_by", "TEXT")
             self._ensure_column(conn, "messages", "revision", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "messages", "reply_to_id", "INTEGER")
+            self._ensure_column(conn, "messages", "reply_preview_sender", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "messages", "reply_preview_text", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "messages", "edited_at", "INTEGER")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS message_reactions (
+                    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    emoji TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, user_id, emoji)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_reactions_message ON message_reactions(message_id)"
+            )
 
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('message_revision', 0)")
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('reset_epoch', 0)")
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('pinned_message_id', 0)")
             # Backfill only legacy rows (new messages always carry revision >= 1).
             conn.execute("UPDATE messages SET revision = id WHERE revision = 0")
             used_row = conn.execute(
@@ -748,8 +783,94 @@ class ChatStore:
         }
 
     @staticmethod
-    def _message_row(row: sqlite3.Row) -> dict:
+    def _format_reactions(
+        raw_reactions: list[tuple[str, frozenset[str]]] | None,
+        viewer_id: str | None,
+    ) -> list[dict]:
+        if not raw_reactions:
+            return []
+        return [
+            {
+                "emoji": emoji,
+                "count": len(users),
+                "me": bool(viewer_id and viewer_id in users),
+            }
+            for emoji, users in raw_reactions
+            if users
+        ]
+
+    @staticmethod
+    def _load_reactions_raw(
+        conn: sqlite3.Connection, message_ids: list[int]
+    ) -> dict[int, list[tuple[str, frozenset[str]]]]:
+        if not message_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(message_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = conn.execute(
+            f"""
+            SELECT message_id, emoji, user_id
+            FROM message_reactions
+            WHERE message_id IN ({placeholders})
+            ORDER BY created_at ASC
+            """,
+            tuple(unique_ids),
+        ).fetchall()
+        grouped: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        for r in rows:
+            grouped[int(r["message_id"])][r["emoji"]].add(r["user_id"])
+        out: dict[int, list[tuple[str, frozenset[str]]]] = {}
+        for mid, emoji_map in grouped.items():
+            ordered = sorted(
+                ((emoji, frozenset(users)) for emoji, users in emoji_map.items()),
+                key=lambda item: (-len(item[1]), ALLOWED_REACTION_ORDER.get(item[0], 99)),
+            )
+            out[mid] = ordered
+        return out
+
+    def _fetch_pinned_summary(self, conn: sqlite3.Connection) -> dict | None:
+        meta_row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'pinned_message_id'"
+        ).fetchone()
+        pin_id = int(meta_row["value"]) if meta_row is not None else 0
+        if pin_id <= 0:
+            return None
+        row = conn.execute(
+            """
+            SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at
+            FROM messages m JOIN users u ON u.id = m.sender_id
+            WHERE m.id = ?
+            """,
+            (pin_id,),
+        ).fetchone()
+        if row is None or row["recalled_at"] is not None:
+            return None
+        text = row["text"] or ""
+        preview = (
+            text[:MAX_REPLY_PREVIEW_CHARS] + "…"
+            if len(text) > MAX_REPLY_PREVIEW_CHARS
+            else text
+        )
+        return {
+            "id": int(row["id"]),
+            "senderName": row["sender_name"],
+            "text": preview,
+        }
+
+    @staticmethod
+    def _message_row(row: sqlite3.Row, reactions: list[dict] | None = None) -> dict:
         recalled_at = int(row["recalled_at"]) if row["recalled_at"] is not None else None
+        reply_to_id = int(row["reply_to_id"]) if row["reply_to_id"] is not None else None
+        edited_at = int(row["edited_at"]) if row["edited_at"] is not None else None
+        reply_to = (
+            {
+                "id": reply_to_id,
+                "senderName": row["reply_preview_sender"] or "",
+                "text": row["reply_preview_text"] or "",
+            }
+            if reply_to_id is not None and recalled_at is None
+            else None
+        )
         return {
             "id": int(row["id"]),
             "senderId": row["sender_id"],
@@ -760,14 +881,25 @@ class ChatStore:
             "recalled": recalled_at is not None,
             "recalledAt": recalled_at,
             "recalledBy": row["recalled_by"] if recalled_at is not None else None,
+            "replyTo": reply_to,
+            "editedAt": edited_at if recalled_at is None else None,
+            "reactions": [] if recalled_at is not None else list(reactions or ()),
         }
 
-    def _fetch_message(self, conn: sqlite3.Connection, message_id: int) -> dict | None:
+    def _fetch_message(
+        self,
+        conn: sqlite3.Connection,
+        message_id: int,
+        viewer_id: str | None = None,
+    ) -> dict | None:
         row = conn.execute(
             self._MESSAGE_SELECT + "WHERE m.id = ?",
             (message_id,),
         ).fetchone()
-        return self._message_row(row) if row is not None else None
+        if row is None:
+            return None
+        reactions_raw = self._load_reactions_raw(conn, [message_id]).get(message_id)
+        return self._message_row(row, self._format_reactions(reactions_raw, viewer_id))
 
     def _next_revision(self, conn: sqlite3.Connection) -> int:
         row = conn.execute("SELECT value FROM meta WHERE key = 'message_revision'").fetchone()
@@ -1595,24 +1727,63 @@ class ChatStore:
             rows = conn.execute(sql, tuple(params)).fetchall()
         return [self._audit_row(row) for row in rows]
 
-    def list_messages_with_epoch(
-        self, after_revision: int | None, limit: int
-    ) -> tuple[list[dict], int]:
+    def _attach_viewer_reactions(
+        self,
+        messages: list[dict],
+        reactions_map: dict[int, list[tuple[str, frozenset[str]]]],
+        viewer_id: str | None,
+    ) -> list[dict]:
+        out: list[dict] = []
+        for msg in messages:
+            copy_msg = dict(msg)
+            if copy_msg.get("recalled"):
+                copy_msg["reactions"] = []
+            else:
+                copy_msg["reactions"] = self._format_reactions(
+                    reactions_map.get(int(copy_msg["id"])), viewer_id
+                )
+            out.append(copy_msg)
+        return out
+
+    def list_messages_page(
+        self,
+        after_revision: int | None,
+        limit: int,
+        viewer_id: str | None = None,
+    ) -> tuple[list[dict], int, dict | None]:
         sig = self._db_sig()
         with self._cache_lock:
             cached = self._msg_cache
         if cached is not None and cached[0] == sig:
-            _, latest_rev, reset_epoch, window_msgs, window_revs, has_older = cached
+            (
+                _,
+                latest_rev,
+                reset_epoch,
+                window_msgs,
+                window_revs,
+                has_older,
+                window_reactions,
+                pinned_msg,
+            ) = cached
             if after_revision is not None:
                 if after_revision >= latest_rev:
-                    return [], reset_epoch
+                    return [], reset_epoch, dict(pinned_msg) if pinned_msg else None
                 if not has_older or (window_revs and after_revision >= window_revs[0] - 1):
                     idx = bisect_right(window_revs, after_revision)
-                    return [dict(m) for m in window_msgs[idx : idx + limit]], reset_epoch
+                    sliced = window_msgs[idx : idx + limit]
+                    return (
+                        self._attach_viewer_reactions(sliced, window_reactions, viewer_id),
+                        reset_epoch,
+                        dict(pinned_msg) if pinned_msg else None,
+                    )
             elif not has_older:
                 rows_by_id = sorted(window_msgs, key=lambda m: int(m["id"]))
-                slice_msgs = rows_by_id[-limit:] if limit > 0 else []
-                return [dict(m) for m in slice_msgs], reset_epoch
+                sliced = rows_by_id[-limit:] if limit > 0 else []
+                return (
+                    self._attach_viewer_reactions(sliced, window_reactions, viewer_id),
+                    reset_epoch,
+                    dict(pinned_msg) if pinned_msg else None,
+                )
 
         with self.connection() as conn:
             conn.execute("BEGIN")
@@ -1620,7 +1791,7 @@ class ChatStore:
                 "SELECT value FROM meta WHERE key = 'reset_epoch'"
             ).fetchone()
             reset_epoch = int(epoch_row["value"]) if epoch_row is not None else 0
-            # Populate bounded tail window snapshot so subsequent idle/incremental polls skip SQLite.
+            pinned_msg = self._fetch_pinned_summary(conn)
             win_rows = conn.execute(
                 self._MESSAGE_SELECT + "ORDER BY m.revision DESC LIMIT ?",
                 (_MSG_WINDOW_LIMIT + 1,),
@@ -1632,40 +1803,74 @@ class ChatStore:
             window_msgs = [self._message_row(r) for r in win_rows]
             window_revs = [int(m["revision"]) for m in window_msgs]
             latest_rev = window_revs[-1] if window_revs else 0
+            window_reactions = self._load_reactions_raw(
+                conn, [int(m["id"]) for m in window_msgs if not m["recalled"]]
+            )
 
             if after_revision is None:
                 if not has_older:
                     rows_by_id = sorted(window_msgs, key=lambda m: int(m["id"]))
-                    result = [dict(m) for m in (rows_by_id[-limit:] if limit > 0 else [])]
+                    sliced = rows_by_id[-limit:] if limit > 0 else []
+                    result = self._attach_viewer_reactions(sliced, window_reactions, viewer_id)
                 else:
                     rows = conn.execute(
                         self._MESSAGE_SELECT + "ORDER BY m.id DESC LIMIT ?",
                         (limit,),
                     ).fetchall()
                     rows.reverse()
-                    result = [self._message_row(row) for row in rows]
+                    base = [self._message_row(row) for row in rows]
+                    rmap = self._load_reactions_raw(
+                        conn, [int(m["id"]) for m in base if not m["recalled"]]
+                    )
+                    result = self._attach_viewer_reactions(base, rmap, viewer_id)
             else:
                 if after_revision >= latest_rev:
                     result = []
                 elif not has_older or (window_revs and after_revision >= window_revs[0] - 1):
                     idx = bisect_right(window_revs, after_revision)
-                    result = [dict(m) for m in window_msgs[idx : idx + limit]]
+                    sliced = window_msgs[idx : idx + limit]
+                    result = self._attach_viewer_reactions(sliced, window_reactions, viewer_id)
                 else:
                     rows = conn.execute(
                         self._MESSAGE_SELECT + "WHERE m.revision > ? ORDER BY m.revision ASC LIMIT ?",
                         (after_revision, limit),
                     ).fetchall()
-                    result = [self._message_row(row) for row in rows]
+                    base = [self._message_row(row) for row in rows]
+                    rmap = self._load_reactions_raw(
+                        conn, [int(m["id"]) for m in base if not m["recalled"]]
+                    )
+                    result = self._attach_viewer_reactions(base, rmap, viewer_id)
 
         with self._cache_lock:
-            self._msg_cache = (sig, latest_rev, reset_epoch, window_msgs, window_revs, has_older)
-        return result, reset_epoch
+            self._msg_cache = (
+                sig,
+                latest_rev,
+                reset_epoch,
+                window_msgs,
+                window_revs,
+                has_older,
+                window_reactions,
+                pinned_msg,
+            )
+        return result, reset_epoch, dict(pinned_msg) if pinned_msg else None
+
+    def list_messages_with_epoch(
+        self, after_revision: int | None, limit: int
+    ) -> tuple[list[dict], int]:
+        messages, reset_epoch, _ = self.list_messages_page(after_revision, limit, viewer_id=None)
+        return messages, reset_epoch
 
     def list_messages(self, after_revision: int | None, limit: int) -> list[dict]:
         messages, _ = self.list_messages_with_epoch(after_revision, limit)
         return messages
 
-    def send_message(self, sender_id: str, client_id: str, text: str) -> dict:
+    def send_message(
+        self,
+        sender_id: str,
+        client_id: str,
+        text: str,
+        reply_to_id: int | None = None,
+    ) -> dict:
         with self._write_transaction() as conn:
             now = now_ms()
             user_row = conn.execute(
@@ -1681,18 +1886,157 @@ class ChatStore:
                 (sender_id, client_id),
             ).fetchone()
             if existing is not None:
-                existing_message = self._fetch_message(conn, int(existing["id"]))
+                existing_message = self._fetch_message(conn, int(existing["id"]), viewer_id=sender_id)
                 if existing_message is not None:
                     return existing_message
+            resolved_reply_id: int | None = None
+            reply_sender = ""
+            reply_text = ""
+            if reply_to_id is not None and reply_to_id > 0:
+                target = conn.execute(
+                    """
+                    SELECT m.id, u.nickname AS sender_name, m.text, m.recalled_at
+                    FROM messages m JOIN users u ON u.id = m.sender_id
+                    WHERE m.id = ?
+                    """,
+                    (reply_to_id,),
+                ).fetchone()
+                if target is not None and target["recalled_at"] is None:
+                    resolved_reply_id = int(target["id"])
+                    reply_sender = target["sender_name"] or ""
+                    raw_preview = target["text"] or ""
+                    reply_text = (
+                        raw_preview[:MAX_REPLY_PREVIEW_CHARS] + "…"
+                        if len(raw_preview) > MAX_REPLY_PREVIEW_CHARS
+                        else raw_preview
+                    )
             revision = self._next_revision(conn)
             cursor = conn.execute(
                 """
-                INSERT INTO messages(sender_id, client_id, text, sent_at, revision)
-                VALUES(?,?,?,?,?)
+                INSERT INTO messages(
+                    sender_id, client_id, text, sent_at, revision,
+                    reply_to_id, reply_preview_sender, reply_preview_text
+                )
+                VALUES(?,?,?,?,?,?,?,?)
                 """,
-                (sender_id, client_id, text, now, revision),
+                (
+                    sender_id,
+                    client_id,
+                    text,
+                    now,
+                    revision,
+                    resolved_reply_id,
+                    reply_sender,
+                    reply_text,
+                ),
             )
-            return self._fetch_message(conn, int(cursor.lastrowid))
+            return self._fetch_message(conn, int(cursor.lastrowid), viewer_id=sender_id)
+
+    def edit_message(self, user_id: str, message_id: int, text: str) -> dict:
+        with self._write_transaction() as conn:
+            now = now_ms()
+            user_row = conn.execute(
+                "SELECT muted_until FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if user_row is None:
+                raise UserNotFoundError("user not found")
+            muted_until = int(user_row["muted_until"])
+            if muted_until > now:
+                raise UserMutedError(muted_until)
+            row = conn.execute(
+                "SELECT id, sender_id, recalled_at, text FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None:
+                raise MessageNotFoundError("message not found")
+            if row["sender_id"] != user_id:
+                raise MessageForbiddenError("not message sender")
+            if row["recalled_at"] is not None:
+                raise ValidationError("已撤回的消息无法编辑")
+            if row["text"] != text:
+                revision = self._next_revision(conn)
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET text = ?, edited_at = ?, revision = ?
+                    WHERE id = ? AND recalled_at IS NULL
+                    """,
+                    (text, now, revision, message_id),
+                )
+            message = self._fetch_message(conn, message_id, viewer_id=user_id)
+            if message is None:
+                raise MessageNotFoundError("message not found")
+            return message
+
+    def toggle_reaction(self, user_id: str, message_id: int, emoji: str) -> dict:
+        if emoji not in ALLOWED_REACTION_SET:
+            raise ValidationError("不支持的表情回应")
+        with self._write_transaction() as conn:
+            row = conn.execute(
+                "SELECT id, recalled_at FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None:
+                raise MessageNotFoundError("message not found")
+            if row["recalled_at"] is not None:
+                raise ValidationError("已撤回的消息无法添加表情回应")
+            existing = conn.execute(
+                """
+                SELECT 1 FROM message_reactions
+                WHERE message_id = ? AND user_id = ? AND emoji = ?
+                """,
+                (message_id, user_id, emoji),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    """
+                    DELETE FROM message_reactions
+                    WHERE message_id = ? AND user_id = ? AND emoji = ?
+                    """,
+                    (message_id, user_id, emoji),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO message_reactions(message_id, user_id, emoji, created_at)
+                    VALUES(?,?,?,?)
+                    """,
+                    (message_id, user_id, emoji, now_ms()),
+                )
+            revision = self._next_revision(conn)
+            conn.execute(
+                "UPDATE messages SET revision = ? WHERE id = ?",
+                (revision, message_id),
+            )
+            message = self._fetch_message(conn, message_id, viewer_id=user_id)
+            if message is None:
+                raise MessageNotFoundError("message not found")
+            return message
+
+    def monitor_pin_message(self, message_id: int | None) -> dict | None:
+        with self._write_transaction() as conn:
+            if message_id is None:
+                conn.execute(
+                    """
+                    INSERT INTO meta(key, value) VALUES('pinned_message_id', 0)
+                    ON CONFLICT(key) DO UPDATE SET value = 0
+                    """
+                )
+                return None
+            row = conn.execute(
+                "SELECT id, recalled_at FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None or row["recalled_at"] is not None:
+                raise MessageNotFoundError("message not found")
+            conn.execute(
+                """
+                INSERT INTO meta(key, value) VALUES('pinned_message_id', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (message_id,),
+            )
+            return self._fetch_pinned_summary(conn)
 
     def get_users(self, user_ids: list[str]) -> list[dict]:
         if not user_ids:
@@ -1770,7 +2114,12 @@ class ChatStore:
                     """,
                     (now_ms(), revision, message_id),
                 )
-            message = self._fetch_message(conn, message_id)
+                conn.execute("DELETE FROM message_reactions WHERE message_id = ?", (message_id,))
+                conn.execute(
+                    "UPDATE meta SET value = 0 WHERE key = 'pinned_message_id' AND value = ?",
+                    (message_id,),
+                )
+            message = self._fetch_message(conn, message_id, viewer_id=user_id)
             if message is None:
                 raise MessageNotFoundError("message not found")
             return message
@@ -1902,6 +2251,11 @@ class ChatStore:
                     """,
                     (now, revision, message_id),
                 )
+                conn.execute("DELETE FROM message_reactions WHERE message_id = ?", (message_id,))
+                conn.execute(
+                    "UPDATE meta SET value = 0 WHERE key = 'pinned_message_id' AND value = ?",
+                    (message_id,),
+                )
                 deleted += cursor.rowcount
         return deleted
 
@@ -1911,6 +2265,11 @@ class ChatStore:
                 conn.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"]
             )
             conn.execute("DELETE FROM messages")
+            conn.execute("DELETE FROM message_reactions")
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('pinned_message_id', 0) "
+                "ON CONFLICT(key) DO UPDATE SET value = 0"
+            )
             meta_row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'message_revision'"
             ).fetchone()
@@ -2009,6 +2368,7 @@ class ChatStore:
                 + "ORDER BY m.sent_at DESC, m.id DESC LIMIT ?",
                 (MONITOR_RECENT_LIMIT,),
             ).fetchall()
+            pinned_msg = self._fetch_pinned_summary(conn)
 
         counts_by_bucket = {int(row["bucket"]): int(row["count"]) for row in bucket_rows}
         activity = [
@@ -2056,6 +2416,7 @@ class ChatStore:
                 for row in online_rows
             ],
             "recentMessages": [self._message_row(row) for row in recent_rows],
+            "pinnedMessage": pinned_msg,
         }
 
     # ── 考试安排管理与下发 ────────────────────────────────────────────────────
@@ -3137,6 +3498,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/blacklist/remove": self._handle_monitor_remove_blacklist,
                 "/monitor/api/messages/delete": self._handle_monitor_delete_messages,
                 "/monitor/api/messages/clear": self._handle_monitor_clear_messages,
+                "/monitor/api/messages/pin": self._handle_monitor_pin_message,
                 "/monitor/api/exams/upload": self._handle_monitor_exams_upload,
                 "/monitor/api/exams/clear": self._handle_monitor_exams_clear,
                 "/monitor/api/announcements/save": self._handle_monitor_save_announcement,
@@ -3158,6 +3520,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self._handle_monitor_unmute(m.group(1))
             elif m := MESSAGE_RECALL_PATH_RE.fullmatch(path):
                 self._handle_recall_message(int(m.group(1)))
+            elif m := MESSAGE_EDIT_PATH_RE.fullmatch(path):
+                self._handle_edit_message(int(m.group(1)))
+            elif m := MESSAGE_REACTION_PATH_RE.fullmatch(path):
+                self._handle_toggle_reaction(int(m.group(1)))
             else:
                 self._fail(404, "接口不存在")
 
@@ -3229,7 +3595,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             self._fail(400, "查询参数无效")
             return
-        messages, reset_epoch = self.server.store.list_messages_with_epoch(after_revision, limit)
+        messages, reset_epoch, pinned_msg = self.server.store.list_messages_page(
+            after_revision, limit, viewer_id=user["id"]
+        )
         self._send_json(
             200,
             {
@@ -3239,6 +3607,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "serverTime": now_ms(),
                 "me": user,
                 "resetEpoch": reset_epoch,
+                "pinnedMessage": pinned_msg,
             },
         )
 
@@ -3274,8 +3643,17 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not isinstance(client_id, str) or not CLIENT_ID_RE.fullmatch(client_id):
             self._fail(400, "消息标识无效")
             return
+        raw_reply_id = payload.get("replyToId")
+        reply_to_id: int | None = None
+        if raw_reply_id is not None:
+            if type(raw_reply_id) is not int or not 1 <= raw_reply_id <= MAX_SQLITE_INT:
+                self._fail(400, "引用消息标识无效")
+                return
+            reply_to_id = raw_reply_id
         try:
-            message = self.server.store.send_message(user["id"], client_id, text)
+            message = self.server.store.send_message(
+                user["id"], client_id, text, reply_to_id=reply_to_id
+            )
         except UserNotFoundError:
             self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
             return
@@ -3289,6 +3667,40 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self._read_optional_json() is None:
             return
         message = self.server.store.recall_message(user["id"], message_id)
+        self._send_json(200, {"ok": True, "message": message})
+
+    def _handle_edit_message(self, message_id: int) -> None:
+        auth = self._require_auth()
+        if auth is None:
+            return
+        _, user = auth
+        payload = self._read_json()
+        if payload is None:
+            return
+        text = validate_message(payload.get("text"))
+        if text is None:
+            self._fail(400, "消息需为 1 至 500 个字符")
+            return
+        try:
+            message = self.server.store.edit_message(user["id"], message_id, text)
+        except UserNotFoundError:
+            self._fail(401, "聊天登录状态已失效，请在设置中重新开启")
+            return
+        self._send_json(200, {"ok": True, "message": message})
+
+    def _handle_toggle_reaction(self, message_id: int) -> None:
+        auth = self._require_auth()
+        if auth is None:
+            return
+        _, user = auth
+        payload = self._read_json()
+        if payload is None:
+            return
+        emoji = payload.get("emoji")
+        if not isinstance(emoji, str) or emoji not in ALLOWED_REACTION_SET:
+            self._fail(400, "不支持的表情回应")
+            return
+        message = self.server.store.toggle_reaction(user["id"], message_id, emoji)
         self._send_json(200, {"ok": True, "message": message})
 
     def _handle_update_profile(self) -> None:
@@ -3409,6 +3821,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         reset_epoch, deleted = self.server.store.monitor_clear_messages()
         self._send_json(200, {"ok": True, "resetEpoch": reset_epoch, "deleted": deleted})
+
+    def _handle_monitor_pin_message(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        raw_id = payload.get("messageId")
+        if raw_id is not None and (type(raw_id) is not int or not 1 <= raw_id <= MAX_SQLITE_INT):
+            self._fail(400, "消息 ID 无效")
+            return
+        pinned = self.server.store.monitor_pin_message(raw_id)
+        self._send_json(200, {"ok": True, "pinnedMessage": pinned})
 
     def _handle_logout(self) -> None:
         auth = self._require_auth()

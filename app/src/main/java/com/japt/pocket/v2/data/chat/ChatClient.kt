@@ -158,9 +158,16 @@ class ChatClient @Inject constructor() {
             )
         }
 
-    internal suspend fun sendMessage(token: String, text: String, clientId: String): ChatSendResponse =
+    internal suspend fun sendMessage(
+        token: String,
+        text: String,
+        clientId: String,
+        replyToId: Long? = null,
+    ): ChatSendResponse =
         withContext(Dispatchers.IO) {
-            val body = json.encodeToString(ChatSendRequest(text = text, clientId = clientId)).toRequestBody(JSON_MEDIA)
+            val body = json.encodeToString(
+                ChatSendRequest(text = text, clientId = clientId, replyToId = replyToId),
+            ).toRequestBody(JSON_MEDIA)
             execute(
                 Request.Builder()
                     .url(endpoint("api", "v1", "chat", "messages"))
@@ -201,6 +208,30 @@ class ChatClient @Inject constructor() {
                     .url(endpoint("api", "v1", "chat", "messages", messageId.toString(), "recall"))
                     .header("Authorization", "Bearer $token")
                     .post(ByteArray(0).toRequestBody(null))
+                    .build(),
+            )
+        }
+
+    internal suspend fun editMessage(token: String, messageId: Long, text: String): ChatSendResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(ChatEditRequest(text = text)).toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "messages", messageId.toString(), "edit"))
+                    .header("Authorization", "Bearer $token")
+                    .post(body)
+                    .build(),
+            )
+        }
+
+    internal suspend fun toggleReaction(token: String, messageId: Long, emoji: String): ChatSendResponse =
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(ChatReactionRequest(emoji = emoji)).toRequestBody(JSON_MEDIA)
+            execute(
+                Request.Builder()
+                    .url(endpoint("api", "v1", "chat", "messages", messageId.toString(), "reactions"))
+                    .header("Authorization", "Bearer $token")
+                    .post(body)
                     .build(),
             )
         }

@@ -6,6 +6,9 @@ import com.japt.pocket.v2.domain.chat.ChatException
 import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.domain.chat.ChatMessage
 import com.japt.pocket.v2.domain.chat.ChatMessagesPage
+import com.japt.pocket.v2.domain.chat.ChatPinnedMessage
+import com.japt.pocket.v2.domain.chat.ChatReaction
+import com.japt.pocket.v2.domain.chat.ChatReplyPreview
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
 import com.japt.pocket.v2.domain.chat.ChatUser
@@ -424,5 +427,74 @@ class ChatViewModelTest {
         assertNull(chatAvatarError("data:image/jpeg;base64," + "A".repeat(43_700)))
         assertEquals("头像图片过大，请换一张更小的图片", chatAvatarError("data:image/jpeg;base64," + "A".repeat(44_000)))
         assertEquals("头像图片过大，请换一张更小的图片", chatAvatarError("data:image/jpeg;base64," + "A".repeat(100_000)))
+    }
+
+    @Test
+    fun telegramReplyEditAndReactionsSyncCleanly() = runTest(dispatcher) {
+        val viewModel = ChatViewModel(repository)
+        val initialMsg = ChatMessage(
+            id = 10L,
+            senderId = "u_me",
+            senderName = "小明",
+            text = "原消息",
+            sentAt = 1_000L,
+            revision = 1L,
+        )
+        coEvery { repository.listMessages(afterId = null, limit = 100, expectedToken = session.token) } returns ChatMessagesPage(
+            messages = listOf(initialMsg),
+            serverTime = 1_100L,
+            pinnedMessage = ChatPinnedMessage(10L, "小明", "原消息"),
+        )
+        coEvery { repository.editMessage(10L, "已修改内容", session.token) } returns initialMsg.copy(
+            text = "已修改内容",
+            editedAt = 2_000L,
+            revision = 2L,
+        )
+        coEvery { repository.toggleReaction(10L, "👍", session.token) } returns initialMsg.copy(
+            text = "已修改内容",
+            editedAt = 2_000L,
+            revision = 3L,
+            reactions = listOf(ChatReaction("👍", count = 1, me = true)),
+        )
+        coEvery { repository.sendMessage("收到！", any(), session.token, 10L) } returns ChatMessage(
+            id = 11L,
+            senderId = "u_me",
+            senderName = "小明",
+            text = "收到！",
+            sentAt = 3_000L,
+            revision = 4L,
+            replyTo = ChatReplyPreview(10L, "小明", "已修改内容"),
+        )
+
+        viewModel.startPolling()
+        dispatcher.scheduler.runCurrent()
+        assertEquals(10L, viewModel.state.value.pinnedMessage?.id)
+
+        val msg = viewModel.state.value.messages.single()
+        viewModel.startEdit(msg)
+        assertEquals("原消息", viewModel.state.value.input)
+        viewModel.onInputChange("已修改内容")
+        viewModel.sendMessage()
+        dispatcher.scheduler.runCurrent()
+        assertEquals("已修改内容", viewModel.state.value.messages.single().text)
+        assertEquals(2_000L, viewModel.state.value.messages.single().editedAt)
+
+        viewModel.toggleReaction(msg.clientId, "👍")
+        dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(ChatReaction("👍", 1, true)), viewModel.state.value.messages.single().reactions)
+
+        viewModel.startReply(viewModel.state.value.messages.single())
+        viewModel.onInputChange("收到！")
+        viewModel.sendMessage()
+        dispatcher.scheduler.runCurrent()
+        val replied = viewModel.state.value.messages.last()
+        assertEquals(10L, replied.replyTo?.id)
+        assertNull(viewModel.state.value.replyingTo)
+
+        viewModel.mentionUser("小红")
+        assertEquals("@小红 ", viewModel.state.value.input)
+
+        viewModel.stopPolling()
+        viewModel.viewModelScope.cancel()
     }
 }

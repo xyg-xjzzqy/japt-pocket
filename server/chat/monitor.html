@@ -1374,7 +1374,9 @@
         } else if (filtered.length === 0) {
           fragment.appendChild(emptyState("i-search", "没有找到匹配的消息", "没有符合“" + state.query.trim() + "”的昵称、内容或用户 ID。"));
         } else {
+          const pinnedId = data.pinnedMessage ? data.pinnedMessage.id : null;
           for (const message of filtered) {
+            const isPinned = pinnedId !== null && pinnedId === message.id;
             const row = make("div", "message-row" + (highlightIds.has(message.id) ? " is-new" : ""));
             row.dataset.messageId = String(message.id);
             row.appendChild(avatarFor(message.senderId, message.senderName));
@@ -1382,18 +1384,53 @@
             const meta = make("div", "msg-meta");
             meta.appendChild(make("span", "msg-name", message.senderName || "未命名用户"));
             meta.appendChild(make("span", "msg-id", "#" + shortId(message.senderId)));
+            if (isPinned) {
+              const pinTag = make("span", "msg-id", "已置顶");
+              pinTag.style.color = "var(--accent, #0071e3)";
+              pinTag.style.fontWeight = "600";
+              meta.appendChild(pinTag);
+            }
             main.appendChild(meta);
             main.appendChild(make("p", "msg-text" + (message.recalled ? " msg-recalled" : ""), message.recalled ? "该消息已撤回" : (message.text || "")));
             row.appendChild(main);
+            const rightCol = make("div", "");
+            rightCol.style.display = "flex";
+            rightCol.style.flexDirection = "column";
+            rightCol.style.alignItems = "flex-end";
+            rightCol.style.gap = "6px";
             const time = make("time", "msg-time num", formatClock(message.sentAt));
             const sentDate = new Date(message.sentAt);
             if (!Number.isNaN(sentDate.getTime())) time.dateTime = sentDate.toISOString();
             time.title = formatDateTime(message.sentAt);
-            row.appendChild(time);
+            rightCol.appendChild(time);
+            if (!message.recalled) {
+              const pinBtn = make("button", "btn btn-ghost", isPinned ? "取消置顶" : "置顶");
+              pinBtn.type = "button";
+              pinBtn.style.padding = "3px 10px";
+              pinBtn.style.fontSize = "12px";
+              pinBtn.addEventListener("click", () => togglePinMessage(isPinned ? null : message.id));
+              rightCol.appendChild(pinBtn);
+            }
+            row.appendChild(rightCol);
             fragment.appendChild(row);
           }
         }
         els.messageList.replaceChildren(fragment);
+      }
+
+      async function togglePinMessage(messageId) {
+        if (!state.authenticated) return;
+        try {
+          await api("/monitor/api/messages/pin", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messageId })
+          });
+          fetchSnapshot();
+        } catch (error) {
+          if (handleManagementAuthError(error)) return;
+          window.alert(error.message || "置顶操作失败");
+        }
       }
 
       function render(data) {

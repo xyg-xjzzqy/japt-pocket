@@ -235,6 +235,7 @@ class ChatRepository private constructor(
             serverTime = response.serverTime,
             me = response.me,
             resetEpoch = response.resetEpoch,
+            pinnedMessage = response.pinnedMessage,
         )
     }
 
@@ -242,9 +243,10 @@ class ChatRepository private constructor(
         text: String,
         clientId: String,
         expectedToken: String?,
+        replyToId: Long?,
     ): ChatMessage {
         val response = withAuthorized(expectedToken) { token ->
-            client.sendMessage(token = token, text = text, clientId = clientId)
+            client.sendMessage(token = token, text = text, clientId = clientId, replyToId = replyToId)
         }
         return response.message ?: throw ChatException("消息发送失败，请重试")
     }
@@ -278,6 +280,28 @@ class ChatRepository private constructor(
             client.recallMessage(token = token, messageId = messageId)
         }
         return response.message ?: throw ChatException("消息撤回失败，请重试")
+    }
+
+    override suspend fun editMessage(
+        messageId: Long,
+        text: String,
+        expectedToken: String?,
+    ): ChatMessage {
+        val response = withAuthorized(expectedToken) { token ->
+            client.editMessage(token = token, messageId = messageId, text = text)
+        }
+        return response.message ?: throw ChatException("消息编辑失败，请重试")
+    }
+
+    override suspend fun toggleReaction(
+        messageId: Long,
+        emoji: String,
+        expectedToken: String?,
+    ): ChatMessage {
+        val response = withAuthorized(expectedToken) { token ->
+            client.toggleReaction(token = token, messageId = messageId, emoji = emoji)
+        }
+        return response.message ?: throw ChatException("表情回应失败，请重试")
     }
 
     override suspend fun listUsers(userIds: Set<String>, expectedToken: String?): List<ChatUser> {

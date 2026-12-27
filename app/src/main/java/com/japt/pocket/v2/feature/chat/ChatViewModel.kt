@@ -6,6 +6,9 @@ import com.japt.pocket.v2.domain.chat.ChatAuthExpiredException
 import com.japt.pocket.v2.domain.chat.ChatException
 import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.domain.chat.ChatMessage
+import com.japt.pocket.v2.domain.chat.ChatPinnedMessage
+import com.japt.pocket.v2.domain.chat.ChatReaction
+import com.japt.pocket.v2.domain.chat.ChatReplyPreview
 import com.japt.pocket.v2.domain.chat.ChatSession
 import com.japt.pocket.v2.domain.chat.ChatStaleSessionException
 import com.japt.pocket.v2.domain.chat.ChatUser
@@ -38,6 +41,9 @@ data class ChatUiMessage(
     val recalled: Boolean = false,
     val recalledAt: Long? = null,
     val senderAvatarVersion: Int = 0,
+    val replyTo: ChatReplyPreview? = null,
+    val editedAt: Long? = null,
+    val reactions: List<ChatReaction> = emptyList(),
 )
 
 data class ChatUiState(
@@ -55,10 +61,20 @@ data class ChatUiState(
     val serverTime: Long = 0L,
     val mutedUntil: Long = 0L,
     val recallingIds: Set<Long> = emptySet(),
+    val editingIds: Set<Long> = emptySet(),
+    val reactingIds: Set<Long> = emptySet(),
     val actionError: String? = null,
+    val pinnedMessage: ChatPinnedMessage? = null,
+    val replyingTo: ChatUiMessage? = null,
+    val editingMessage: ChatUiMessage? = null,
+    val selectedClientIds: Set<String> = emptySet(),
+    val searchActive: Boolean = false,
+    val searchQuery: String = "",
+    val highlightedServerId: Long? = null,
 ) {
     val avatar: String get() = profiles[userId]?.avatar.orEmpty()
     val muted: Boolean get() = mutedUntil > serverTime && serverTime > 0L
+    val selectionMode: Boolean get() = selectedClientIds.isNotEmpty()
 }
 
 @HiltViewModel
@@ -69,6 +85,7 @@ class ChatViewModel @Inject constructor(
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var pollingJob: Job? = null
+    private var highlightJob: Job? = null
     private val refreshMutex = Mutex()
     /** 当前 UI 状态所属的聊天 token；token 变化时绝不复用旧消息或旧昵称。 */
     private var boundToken: String? = null
@@ -183,7 +200,13 @@ class ChatViewModel @Inject constructor(
                     profiles = profiles,
                     serverTime = page.serverTime,
                     mutedUntil = me?.mutedUntil ?: current.mutedUntil,
+                    pinnedMessage = page.pinnedMessage,
                     recallingIds = if (epochChanged) emptySet() else current.recallingIds,
+                    editingIds = if (epochChanged) emptySet() else current.editingIds,
+                    reactingIds = if (epochChanged) emptySet() else current.reactingIds,
+                    replyingTo = if (epochChanged) null else current.replyingTo,
+                    editingMessage = if (epochChanged) null else current.editingMessage,
+                    selectedClientIds = if (epochChanged) emptySet() else current.selectedClientIds,
                     initialLoading = false,
                     loadError = null,
                     authExpired = false,
@@ -222,7 +245,123 @@ class ChatViewModel @Inject constructor(
         _state.update { it.copy(input = value.take(MAX_MESSAGE_LENGTH), sendError = null) }
     }
 
+    fun startReply(message: ChatUiMessage) {
+        if (message.recalled || message.serverId == null) return
+        _state.update {
+            it.copy(
+                replyingTo = message,
+                editingMessage = null,
+                selectedClientIds = emptySet(),
+            )
+        }
+    }
+
+    fun cancelReply() {
+        _state.update { it.copy(replyingTo = null) }
+    }
+
+    fun startEdit(message: ChatUiMessage) {
+        if (!message.outgoing || message.recalled || message.serverId == null || message.delivery != ChatDelivery.Sent) {
+            return
+        }
+        _state.update {
+            it.copy(
+                editingMessage = message,
+                replyingTo = null,
+                input = message.text.take(MAX_MESSAGE_LENGTH),
+                selectedClientIds = emptySet(),
+                sendError = null,
+            )
+        }
+    }
+
+    fun cancelEdit() {
+        _state.update { it.copy(editingMessage = null, input = "", sendError = null) }
+    }
+
+    fun mentionUser(senderName: String) {
+        val clean = senderName.trim()
+        if (clean.isEmpty()) return
+        val tag = "@$clean "
+        _state.update { current ->
+            val next = if (current.input.endsWith(tag)) {
+                current.input
+            } else {
+                val sep = if (current.input.isEmpty() || current.input.last().isWhitespace()) "" else " "
+                (current.input + sep + tag).take(MAX_MESSAGE_LENGTH)
+            }
+            current.copy(input = next, sendError = null)
+        }
+    }
+
+    fun enterMultiSelect(clientId: String) {
+        val target = _state.value.messages.firstOrNull { it.clientId == clientId } ?: return
+        if (target.recalled) return
+        _state.update {
+            it.copy(
+                selectedClientIds = setOf(clientId),
+                replyingTo = null,
+                editingMessage = null,
+            )
+        }
+    }
+
+    fun toggleSelect(clientId: String) {
+        val target = _state.value.messages.firstOrNull { it.clientId == clientId } ?: return
+        if (target.recalled) return
+        _state.update { current ->
+            val next = if (clientId in current.selectedClientIds) {
+                current.selectedClientIds - clientId
+            } else {
+                current.selectedClientIds + clientId
+            }
+            current.copy(selectedClientIds = next)
+        }
+    }
+
+    fun clearSelection() {
+        _state.update { it.copy(selectedClientIds = emptySet()) }
+    }
+
+    fun recallSelectedMessages() {
+        val selected = _state.value.selectedClientIds
+        val targets = _state.value.messages.filter {
+            it.clientId in selected && it.outgoing && !it.recalled && it.serverId != null && it.delivery == ChatDelivery.Sent
+        }
+        clearSelection()
+        targets.forEach { recallMessage(it.clientId) }
+    }
+
+    fun toggleSearch() {
+        _state.update { current ->
+            if (current.searchActive) current.copy(searchActive = false, searchQuery = "")
+            else current.copy(searchActive = true, selectedClientIds = emptySet())
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _state.update { it.copy(searchQuery = query.take(64)) }
+    }
+
+    fun closeSearch() {
+        _state.update { it.copy(searchActive = false, searchQuery = "") }
+    }
+
+    fun highlightMessage(serverId: Long) {
+        highlightJob?.cancel()
+        _state.update { it.copy(highlightedServerId = serverId) }
+        highlightJob = viewModelScope.launch {
+            delay(1_600L)
+            _state.update { if (it.highlightedServerId == serverId) it.copy(highlightedServerId = null) else it }
+        }
+    }
+
     fun sendMessage() {
+        val editing = _state.value.editingMessage
+        if (editing != null) {
+            submitEdit(editing)
+            return
+        }
         val text = _state.value.input.trim()
         if (text.isEmpty()) return
         if (_state.value.muted) {
@@ -240,6 +379,14 @@ class ChatViewModel @Inject constructor(
             return
         }
         resetIfSessionChanged(session)
+        val replyTarget = _state.value.replyingTo
+        val replyPreview = replyTarget?.serverId?.let { targetId ->
+            ChatReplyPreview(
+                id = targetId,
+                senderName = replyTarget.senderName,
+                text = if (replyTarget.text.length > 80) replyTarget.text.take(80) + "…" else replyTarget.text,
+            )
+        }
         val clientId = "c_" + UUID.randomUUID().toString().replace("-", "")
         val pending = ChatUiMessage(
             clientId = clientId,
@@ -251,15 +398,166 @@ class ChatViewModel @Inject constructor(
             outgoing = true,
             delivery = ChatDelivery.Sending,
             senderAvatarVersion = _state.value.profiles[session.userId]?.avatarVersion ?: 0,
+            replyTo = replyPreview,
         )
         _state.update {
             it.copy(
                 input = "",
+                replyingTo = null,
                 sendError = null,
                 messages = it.messages + pending,
             )
         }
         deliver(pending, session.token)
+    }
+
+    private fun submitEdit(target: ChatUiMessage) {
+        val serverId = target.serverId ?: return
+        val text = _state.value.input.trim()
+        if (text.isEmpty()) return
+        if (_state.value.muted) {
+            _state.update { it.copy(sendError = "你已被禁言，暂时无法编辑消息") }
+            return
+        }
+        if (text == target.text) {
+            cancelEdit()
+            return
+        }
+        if (serverId in _state.value.editingIds) return
+        val session = repository.currentSession()
+        if (session == null) {
+            expireSession(boundToken, null)
+            return
+        }
+        resetIfSessionChanged(session)
+        _state.update {
+            it.copy(
+                input = "",
+                editingMessage = null,
+                editingIds = it.editingIds + serverId,
+                actionError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val updated = repository.editMessage(serverId, text, session.token)
+                if (boundToken != session.token) return@launch
+                _state.update { current ->
+                    current.copy(
+                        messages = mergeChatMessages(
+                            current.messages,
+                            listOf(updated),
+                            current.userId.ifBlank { session.userId },
+                        ),
+                        editingIds = current.editingIds - serverId,
+                        actionError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (boundToken == session.token) {
+                    _state.update { it.copy(editingIds = it.editingIds - serverId) }
+                }
+                throw ce
+            } catch (_: ChatStaleSessionException) {
+                _state.update { it.copy(editingIds = it.editingIds - serverId) }
+                adoptActiveSessionOrExpire(session.token)
+            } catch (e: ChatAuthExpiredException) {
+                _state.update { it.copy(editingIds = it.editingIds - serverId) }
+                if (boundToken != session.token) return@launch
+                expireSession(session.token, e.message)
+            } catch (e: ChatException) {
+                if (boundToken != session.token) return@launch
+                _state.update {
+                    it.copy(
+                        editingIds = it.editingIds - serverId,
+                        actionError = e.message ?: "消息编辑失败，请稍后重试",
+                    )
+                }
+            } catch (_: Exception) {
+                if (boundToken != session.token) return@launch
+                _state.update {
+                    it.copy(
+                        editingIds = it.editingIds - serverId,
+                        actionError = "消息编辑失败，请稍后重试",
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleReaction(clientId: String, emoji: String) {
+        val message = _state.value.messages.firstOrNull { it.clientId == clientId } ?: return
+        val serverId = message.serverId ?: return
+        if (message.recalled || message.delivery != ChatDelivery.Sent) return
+        if (serverId in _state.value.reactingIds) return
+        val session = repository.currentSession()
+        if (session == null) {
+            expireSession(boundToken, null)
+            return
+        }
+        resetIfSessionChanged(session)
+        val previousReactions = message.reactions
+        val optimistic = applyOptimisticReaction(previousReactions, emoji)
+        _state.update { current ->
+            current.copy(
+                reactingIds = current.reactingIds + serverId,
+                actionError = null,
+                messages = current.messages.map {
+                    if (it.serverId == serverId) it.copy(reactions = optimistic) else it
+                },
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val updated = repository.toggleReaction(serverId, emoji, session.token)
+                if (boundToken != session.token) return@launch
+                _state.update { current ->
+                    current.copy(
+                        messages = mergeChatMessages(
+                            current.messages,
+                            listOf(updated),
+                            current.userId.ifBlank { session.userId },
+                        ),
+                        reactingIds = current.reactingIds - serverId,
+                        actionError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (boundToken == session.token) {
+                    _state.update { it.copy(reactingIds = it.reactingIds - serverId) }
+                }
+                throw ce
+            } catch (_: ChatStaleSessionException) {
+                _state.update { it.copy(reactingIds = it.reactingIds - serverId) }
+                adoptActiveSessionOrExpire(session.token)
+            } catch (e: ChatAuthExpiredException) {
+                _state.update { it.copy(reactingIds = it.reactingIds - serverId) }
+                if (boundToken != session.token) return@launch
+                expireSession(session.token, e.message)
+            } catch (e: ChatException) {
+                if (boundToken != session.token) return@launch
+                _state.update { current ->
+                    current.copy(
+                        reactingIds = current.reactingIds - serverId,
+                        actionError = e.message ?: "表情回应失败，请稍后重试",
+                        messages = current.messages.map {
+                            if (it.serverId == serverId) it.copy(reactions = previousReactions) else it
+                        },
+                    )
+                }
+            } catch (_: Exception) {
+                if (boundToken != session.token) return@launch
+                _state.update { current ->
+                    current.copy(
+                        reactingIds = current.reactingIds - serverId,
+                        actionError = "表情回应失败，请稍后重试",
+                        messages = current.messages.map {
+                            if (it.serverId == serverId) it.copy(reactions = previousReactions) else it
+                        },
+                    )
+                }
+            }
+        }
     }
 
     fun retryMessage(clientId: String) {
@@ -290,7 +588,12 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // 同一 clientId 重试时服务端可幂等去重，不会产生两条真实消息。
-                val sent = repository.sendMessage(pending.text, pending.clientId, expectedToken)
+                val replyId = pending.replyTo?.id
+                val sent = if (replyId != null) {
+                    repository.sendMessage(pending.text, pending.clientId, expectedToken, replyId)
+                } else {
+                    repository.sendMessage(pending.text, pending.clientId, expectedToken)
+                }
                 if (boundToken != expectedToken) return@launch
                 _state.update { current ->
                     val mapped = ChatUiMessage(
@@ -306,6 +609,9 @@ class ChatViewModel @Inject constructor(
                         recalled = sent.recalled,
                         recalledAt = sent.recalledAt,
                         senderAvatarVersion = sent.senderAvatarVersion,
+                        replyTo = sent.replyTo,
+                        editedAt = sent.editedAt,
+                        reactions = sent.reactions,
                     )
                     val withoutOld = current.messages.filterNot {
                         it.clientId == pending.clientId || (it.serverId != null && it.serverId == sent.id)
@@ -511,6 +817,7 @@ internal fun mergeChatMessages(
             val old = result[sameServer]
             // 撤回/管理员删除后的墓碑不接收乱序到达的旧明文快照，避免“已撤回”又被还原。
             val keepTombstone = old.recalled
+            val finalRecalled = old.recalled || message.recalled
             result[sameServer] = old.copy(
                 senderId = message.senderId,
                 senderName = message.senderName,
@@ -519,9 +826,12 @@ internal fun mergeChatMessages(
                 outgoing = message.senderId == userId,
                 delivery = ChatDelivery.Sent,
                 revision = maxOf(old.revision, message.revision),
-                recalled = old.recalled || message.recalled,
+                recalled = finalRecalled,
                 recalledAt = message.recalledAt ?: old.recalledAt,
                 senderAvatarVersion = maxOf(old.senderAvatarVersion, message.senderAvatarVersion),
+                replyTo = if (finalRecalled) null else message.replyTo ?: old.replyTo,
+                editedAt = if (finalRecalled) null else message.editedAt ?: old.editedAt,
+                reactions = if (finalRecalled) emptyList() else message.reactions,
             )
             continue
         }
@@ -549,8 +859,30 @@ internal fun mergeChatMessages(
             recalled = message.recalled,
             recalledAt = message.recalledAt,
             senderAvatarVersion = message.senderAvatarVersion,
+            replyTo = message.replyTo,
+            editedAt = message.editedAt,
+            reactions = message.reactions,
         )
         if (pendingIndex >= 0) result[pendingIndex] = mapped else result.add(mapped)
     }
     return sortChatMessages(result)
+}
+
+internal fun applyOptimisticReaction(
+    current: List<ChatReaction>,
+    emoji: String,
+): List<ChatReaction> {
+    val existing = current.indexOfFirst { it.emoji == emoji }
+    if (existing < 0) {
+        return current + ChatReaction(emoji = emoji, count = 1, me = true)
+    }
+    val item = current[existing]
+    val mutable = current.toMutableList()
+    if (item.me) {
+        if (item.count <= 1) mutable.removeAt(existing)
+        else mutable[existing] = item.copy(count = item.count - 1, me = false)
+    } else {
+        mutable[existing] = item.copy(count = item.count + 1, me = true)
+    }
+    return mutable
 }

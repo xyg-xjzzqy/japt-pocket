@@ -522,6 +522,7 @@ class ChatServerTests(unittest.TestCase):
             {
                 "id", "senderId", "senderName", "text", "sentAt",
                 "revision", "recalled", "recalledAt", "recalledBy",
+                "replyTo", "editedAt", "reactions",
             },
         )
         self.assertFalse(first["recalled"])
@@ -807,7 +808,11 @@ class ChatServerTests(unittest.TestCase):
         )
         self.assertEqual(
             message_columns,
-            {"id", "sender_id", "client_id", "text", "sent_at", "recalled_at", "recalled_by", "revision"},
+            {
+                "id", "sender_id", "client_id", "text", "sent_at", "recalled_at",
+                "recalled_by", "revision", "reply_to_id", "reply_preview_sender",
+                "reply_preview_text", "edited_at",
+            },
         )
         self.assertEqual(legacy_user["nickname"], "吉职同学4821")
         self.assertEqual(legacy_user["created_at"], 1_700_000_000_000)
@@ -820,7 +825,7 @@ class ChatServerTests(unittest.TestCase):
             [tuple(row) for row in legacy_message_rows],
             [(7, "旧消息七", 7, None, None), (15, "旧消息十五", 15, None, None)],
         )
-        self.assertEqual(meta, {"message_revision": 15, "reset_epoch": 0})
+        self.assertEqual(meta, {"message_revision": 15, "reset_epoch": 0, "pinned_message_id": 0})
 
         old_messages = store.list_messages(None, 100)
         self.assertEqual([message["text"] for message in old_messages], ["旧消息七", "旧消息十五"])
@@ -835,7 +840,7 @@ class ChatServerTests(unittest.TestCase):
                 row["key"]: row["value"]
                 for row in conn.execute("SELECT key, value FROM meta").fetchall()
             }
-        self.assertEqual(meta_after_reopen, {"message_revision": 15, "reset_epoch": 0})
+        self.assertEqual(meta_after_reopen, {"message_revision": 15, "reset_epoch": 0, "pinned_message_id": 0})
 
         # Legacy device-only users receive no inherited authority: they have no
         # approved student application and cannot enter without applying.
@@ -876,7 +881,7 @@ class ChatServerTests(unittest.TestCase):
                 row["key"]: row["value"]
                 for row in conn.execute("SELECT key, value FROM meta").fetchall()
             }
-        self.assertEqual(meta_after_clear, {"message_revision": 15, "reset_epoch": 1})
+        self.assertEqual(meta_after_clear, {"message_revision": 15, "reset_epoch": 1, "pinned_message_id": 0})
         new_message = store.send_message(new_user["id"], "legacy-message-0016", "清空后的第一条")
         self.assertEqual(new_message["revision"], 16)
         self.assertGreater(new_message["id"], 15)
@@ -889,7 +894,102 @@ class ChatServerTests(unittest.TestCase):
                 row["key"]: row["value"]
                 for row in conn.execute("SELECT key, value FROM meta").fetchall()
             }
-        self.assertEqual(meta_final, {"message_revision": 16, "reset_epoch": 1})
+        self.assertEqual(meta_final, {"message_revision": 16, "reset_epoch": 1, "pinned_message_id": 0})
+
+    def test_telegram_reply_edit_reactions_and_pin(self):
+        _, login_a, _ = self.login(nickname="青柠")
+        _, login_b, _ = self.login(device="device-0000000000000002", nickname="松果")
+        token_a, token_b = login_a["token"], login_b["token"]
+
+        # 1. Send original message
+        status, sent_a, _ = self.request(
+            "POST", "/api/v1/chat/messages",
+            {"text": "晚上一起去图书馆吗？", "clientId": "tg-msg-00000001"}, token_a,
+        )
+        self.assertEqual(status, 200)
+        msg_a = sent_a["message"]
+        self.assertIsNone(msg_a["replyTo"])
+        self.assertIsNone(msg_a["editedAt"])
+        self.assertEqual(msg_a["reactions"], [])
+
+        # 2. Reply to message A
+        status, sent_b, _ = self.request(
+            "POST", "/api/v1/chat/messages",
+            {"text": "好呀，七点见！", "clientId": "tg-msg-00000002", "replyToId": msg_a["id"]},
+            token_b,
+        )
+        self.assertEqual(status, 200)
+        msg_b = sent_b["message"]
+        self.assertEqual(
+            msg_b["replyTo"],
+            {"id": msg_a["id"], "senderName": "青柠", "text": "晚上一起去图书馆吗？"},
+        )
+
+        # 3. Edit own message (other user gets 403)
+        status, _, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/edit",
+            {"text": "越权修改"}, token_b,
+        )
+        self.assertEqual(status, 403)
+        status, edited_res, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/edit",
+            {"text": "晚上七点去图书馆自习吗？"}, token_a,
+        )
+        self.assertEqual(status, 200)
+        edited = edited_res["message"]
+        self.assertEqual(edited["text"], "晚上七点去图书馆自习吗？")
+        self.assertIsNotNone(edited["editedAt"])
+        self.assertGreater(edited["revision"], msg_b["revision"])
+
+        # 4. Toggle reactions from both users and verify per-viewer `me` flag
+        status, r1, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/reactions",
+            {"emoji": "👍"}, token_a,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(r1["message"]["reactions"], [{"emoji": "👍", "count": 1, "me": True}])
+
+        status, r2, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/reactions",
+            {"emoji": "👍"}, token_b,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(r2["message"]["reactions"], [{"emoji": "👍", "count": 2, "me": True}])
+
+        # Invalid emoji rejected
+        status, _, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/reactions",
+            {"emoji": "😈"}, token_a,
+        )
+        self.assertEqual(status, 400)
+
+        # Toggle off for user A -> user A sees me=False, count=1; user B sees me=True, count=1
+        status, r3, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/reactions",
+            {"emoji": "👍"}, token_a,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(r3["message"]["reactions"], [{"emoji": "👍", "count": 1, "me": False}])
+
+        status, page_b, _ = self.request("GET", "/api/v1/chat/messages", token=token_b)
+        self.assertEqual(status, 200)
+        fetched_a_for_b = next(m for m in page_b["messages"] if m["id"] == msg_a["id"])
+        self.assertEqual(fetched_a_for_b["reactions"], [{"emoji": "👍", "count": 1, "me": True}])
+
+        # 5. Admin pin & recall clears pin + reactions
+        pinned = self.store.monitor_pin_message(msg_a["id"])
+        self.assertEqual(pinned["id"], msg_a["id"])
+        status, page_pinned, _ = self.request("GET", "/api/v1/chat/messages", token=token_a)
+        self.assertEqual(page_pinned["pinnedMessage"]["id"], msg_a["id"])
+
+        status, recalled, _ = self.request(
+            "POST", f"/api/v1/chat/messages/{msg_a['id']}/recall", {}, token_a
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(recalled["message"]["recalled"])
+        self.assertEqual(recalled["message"]["reactions"], [])
+        status, page_after_recall, _ = self.request("GET", "/api/v1/chat/messages", token=token_a)
+        self.assertIsNone(page_after_recall["pinnedMessage"])
 
     def test_stalled_tls_handshake_does_not_block_other_clients(self):
         # Regression: wrapping the listening socket made accept() wait for a

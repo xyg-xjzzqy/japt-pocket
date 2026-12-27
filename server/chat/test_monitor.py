@@ -445,7 +445,7 @@ class MonitorServerTests(unittest.TestCase):
                 0,
             )
             meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-            self.assertEqual(meta, {"message_revision": 1, "reset_epoch": 0})
+            self.assertEqual(meta, {"message_revision": 1, "reset_epoch": 0, "pinned_message_id": 0})
 
     def test_monitor_users_listing_orders_nickname_search_and_mute_status(self):
         token_a, user_a = self.chat_login("monitor-users-device-001", nickname="AlphaOne")
@@ -774,6 +774,9 @@ class MonitorServerTests(unittest.TestCase):
             "recalled",
             "recalledAt",
             "recalledBy",
+            "replyTo",
+            "editedAt",
+            "reactions",
         }
 
         def search(params: dict) -> dict:
@@ -1033,7 +1036,7 @@ class MonitorServerTests(unittest.TestCase):
             ]
             self.assertEqual(visible_ids, [m1["id"], m4["id"], m5["id"], m6["id"]])
             meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-            self.assertEqual(meta, {"message_revision": 12, "reset_epoch": 0})
+            self.assertEqual(meta, {"message_revision": 12, "reset_epoch": 0, "pinned_message_id": 0})
 
         # Valid no-ops: unknown, already deleted and at most 200 ids.
         for ids in (
@@ -1051,7 +1054,7 @@ class MonitorServerTests(unittest.TestCase):
                 self.assertEqual(body, {"ok": True, "deleted": 0})
         with self.store.connection() as conn:
             meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-            self.assertEqual(meta, {"message_revision": 12, "reset_epoch": 0})
+            self.assertEqual(meta, {"message_revision": 12, "reset_epoch": 0, "pinned_message_id": 0})
             self.assertEqual(
                 conn.execute(
                     "SELECT COUNT(*) AS n FROM messages WHERE recalled_at IS NULL"
@@ -1213,7 +1216,7 @@ class MonitorServerTests(unittest.TestCase):
 
         self.assertEqual(
             database_state(),
-            ({"message_revision": 7, "reset_epoch": 0}, 4),
+            ({"message_revision": 7, "reset_epoch": 0, "pinned_message_id": 0}, 4),
         )
 
         for bad in (
@@ -1252,7 +1255,7 @@ class MonitorServerTests(unittest.TestCase):
         # Invalid requests changed nothing.
         self.assertEqual(
             database_state(),
-            ({"message_revision": 7, "reset_epoch": 0}, 4),
+            ({"message_revision": 7, "reset_epoch": 0, "pinned_message_id": 0}, 4),
         )
 
         status, cleared, headers, _ = self.request(
@@ -1266,7 +1269,7 @@ class MonitorServerTests(unittest.TestCase):
         self.assertEqual(cleared, {"ok": True, "resetEpoch": 1, "deleted": 4})
         self.assertEqual(
             database_state(),
-            ({"message_revision": 7, "reset_epoch": 1}, 0),
+            ({"message_revision": 7, "reset_epoch": 1, "pinned_message_id": 0}, 0),
         )
 
         # Old history (including old tombstones) cannot be fetched again.
@@ -1318,7 +1321,7 @@ class MonitorServerTests(unittest.TestCase):
         with reopened.connection() as conn:
             self.assertEqual(
                 dict(conn.execute("SELECT key, value FROM meta").fetchall()),
-                {"message_revision": 8, "reset_epoch": 1},
+                {"message_revision": 8, "reset_epoch": 1, "pinned_message_id": 0},
             )
 
         second = self.send(token_b, "message-clear-006", "第二次清空前最后一条")
@@ -1330,7 +1333,7 @@ class MonitorServerTests(unittest.TestCase):
         self.assertEqual(cleared, {"ok": True, "resetEpoch": 2, "deleted": 2})
         self.assertEqual(
             database_state(),
-            ({"message_revision": 9, "reset_epoch": 2}, 0),
+            ({"message_revision": 9, "reset_epoch": 2, "pinned_message_id": 0}, 0),
         )
         third = self.send(token_a, "message-clear-007", "第二次清空后的新消息")
         self.assertEqual(third["revision"], 10)

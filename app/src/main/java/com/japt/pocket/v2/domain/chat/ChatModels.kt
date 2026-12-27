@@ -12,6 +12,27 @@ data class ChatUser(
 )
 
 @Serializable
+data class ChatReplyPreview(
+    val id: Long,
+    val senderName: String = "",
+    val text: String = "",
+)
+
+@Serializable
+data class ChatReaction(
+    val emoji: String,
+    val count: Int = 1,
+    val me: Boolean = false,
+)
+
+@Serializable
+data class ChatPinnedMessage(
+    val id: Long,
+    val senderName: String = "",
+    val text: String = "",
+)
+
+@Serializable
 data class ChatMessage(
     val id: Long,
     val senderId: String,
@@ -23,6 +44,9 @@ data class ChatMessage(
     val recalledAt: Long? = null,
     val recalledBy: String? = null,
     val senderAvatarVersion: Int = 0,
+    val replyTo: ChatReplyPreview? = null,
+    val editedAt: Long? = null,
+    val reactions: List<ChatReaction> = emptyList(),
 )
 
 data class ChatMessagesPage(
@@ -31,6 +55,7 @@ data class ChatMessagesPage(
     val serverTime: Long = 0L,
     val me: ChatUser? = null,
     val resetEpoch: Long = 0L,
+    val pinnedMessage: ChatPinnedMessage? = null,
 )
 
 data class ChatSession(

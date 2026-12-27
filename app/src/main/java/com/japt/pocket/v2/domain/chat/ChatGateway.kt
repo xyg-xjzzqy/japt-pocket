@@ -34,9 +34,22 @@ interface ChatGateway {
         text: String,
         clientId: String,
         expectedToken: String? = null,
+        replyToId: Long? = null,
     ): ChatMessage
 
     suspend fun recallMessage(messageId: Long, expectedToken: String? = null): ChatMessage
+
+    suspend fun editMessage(
+        messageId: Long,
+        text: String,
+        expectedToken: String? = null,
+    ): ChatMessage
+
+    suspend fun toggleReaction(
+        messageId: Long,
+        emoji: String,
+        expectedToken: String? = null,
+    ): ChatMessage
 
     suspend fun updateNickname(nickname: String, expectedToken: String? = null): ChatUser
 
