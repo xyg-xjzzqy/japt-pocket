@@ -2,6 +2,8 @@ package com.japt.pocket.v2.data.dorm
 
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.japt.pocket.v2.core.qr.QrDecoder
 import com.japt.pocket.v2.data.electricity.DailyElectricUse
 import com.japt.pocket.v2.data.electricity.ElectricityReading
@@ -466,6 +468,45 @@ class DormLifeProtocolsTest {
         assertEquals("A1B2C3D4E5F6", QrDecoder.parseQzxyMac("a1:b2:c3:d4:e5:f6"))
         assertEquals("A1B2C3D4E5F6", QrDecoder.parseQzxyMac("https://qzxy.example/dev?mac=A1-B2-C3-D4-E5-F6"))
         assertNull(QrDecoder.parseQzxyMac("not-a-mac"))
+    }
+
+    @Test
+    fun `qr decoder decodes dot-matrix LCD QR code with white pixel grid gaps`() {
+        val payload = "https://h5.qiekj.com/skip?SN=869108068190652"
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 0, 0)
+        // 模拟暗环境饮水机蓝白点阵 LCD 屏：外围黑壳(15)、屏幕白底(225)、每个二维码模块拆成带白色网格缝的离散像素点(125)。
+        val cellPx = 8
+        val lcdW = matrix.width * cellPx + 80
+        val lcdH = matrix.height * cellPx + 80
+        val frameW = lcdW + 160
+        val frameH = lcdH + 220
+        val y = ByteArray(frameW * frameH) { 15.toByte() }
+        val lcdLeft = (frameW - lcdW) / 2
+        val lcdTop = (frameH - lcdH) / 2
+        for (py in lcdTop until lcdTop + lcdH) {
+            val row = py * frameW
+            for (px in lcdLeft until lcdLeft + lcdW) {
+                y[row + px] = 225.toByte()
+            }
+        }
+        val qrLeft = lcdLeft + 40
+        val qrTop = lcdTop + 40
+        for (my in 0 until matrix.height) {
+            for (mx in 0 until matrix.width) {
+                if (!matrix[mx, my]) continue
+                // 每个模块内部保留 2px 白色点阵网格缝，常规未滤波 ZXing 会拒识，暗像素桥接滤波后应稳定解出。
+                for (dy in 1 until cellPx - 1) {
+                    val py = qrTop + my * cellPx + dy
+                    val row = py * frameW
+                    for (dx in 1 until cellPx - 1) {
+                        val px = qrLeft + mx * cellPx + dx
+                        y[row + px] = 125.toByte()
+                    }
+                }
+            }
+        }
+        val decoded = QrDecoder.decodeCameraFrame(y, frameW, frameH, frameW, rotationDegrees = 90)
+        assertEquals(payload, decoded)
     }
 
     // ── 3. 胖乖生活签名、扫码识别与 JSON 解析 ─────────────────────────────────

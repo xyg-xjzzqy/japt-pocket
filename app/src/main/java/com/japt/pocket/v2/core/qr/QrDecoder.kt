@@ -43,9 +43,10 @@ object QrDecoder {
 
     /**
      * 相机 Y 平面亮度帧实时解码，返回原始二维码文本：
-     * 1. 优先裁切中心取景框区域（不旋转，QR 码旋转不变）用 QRCodeReader + TRY_HARDER 双二值化（Hybrid + GlobalHistogram）高速解码，
-     *    兼容反光/弧面饮水机贴纸、低对比度及反色码；
-     * 2. 未命中再尝试整帧未旋转 QR，最后旋转整帧走全格式解码（兼顾条码/DataMatrix）。
+     * 1. 优先裁切中心取景框 78% 区域（QR 码旋转不变，免旋转开销）依次尝试：
+     *    原始帧 -> 3×3 可分离暗像素桥接滤波（闭合点阵 LCD 屏的白色像素网格缝）-> 2×2 盒式降采样（消除摩尔纹）；
+     * 2. 未命中再尝试整帧未旋转 QR（原始 / 暗像素桥接 / 2×2 降采样）；
+     * 3. 最后旋转整帧走全格式解码（兼顾条码/DataMatrix）。
      */
     fun decodeCameraFrame(
         y: ByteArray,
@@ -60,7 +61,7 @@ object QrDecoder {
         }
         val minSide = minOf(width, height)
         if (minSide >= 160) {
-            val cropSize = (minSide * 0.72f).toInt().coerceIn(1, minSide)
+            val cropSize = (minSide * 0.78f).toInt().coerceIn(1, minSide)
             val cropLeft = (width - cropSize) / 2
             val cropTop = (height - cropSize) / 2
             val roiSource = PlanarYUVLuminanceSource(
@@ -74,20 +75,52 @@ object QrDecoder {
                 false,
             )
             decodeQrOnly(roiSource, accept)?.let { return it }
+
+            val roiBridged = minFilter3x3(y, rowStride, cropLeft, cropTop, cropSize, cropSize)
+            decodeQrOnly(
+                PlanarYUVLuminanceSource(roiBridged, cropSize, cropSize, 0, 0, cropSize, cropSize, false),
+                accept,
+            )?.let { return it }
+
+            if (cropSize >= 240) {
+                val dw = cropSize / 2
+                val dh = cropSize / 2
+                val roiDown = boxDownsample2x2(y, rowStride, cropLeft, cropTop, cropSize, cropSize)
+                decodeQrOnly(
+                    PlanarYUVLuminanceSource(roiDown, dw, dh, 0, 0, dw, dh, false),
+                    accept,
+                )?.let { return it }
+            }
         }
         val fullUnrotated = PlanarYUVLuminanceSource(y, rowStride, height, 0, 0, width, height, false)
         decodeQrOnly(fullUnrotated, accept)?.let { return it }
+
+        val fullBridged = minFilter3x3(y, rowStride, 0, 0, width, height)
+        decodeQrOnly(
+            PlanarYUVLuminanceSource(fullBridged, width, height, 0, 0, width, height, false),
+            accept,
+        )?.let { return it }
+
+        if (minSide >= 240) {
+            val dw = width / 2
+            val dh = height / 2
+            val fullDown = boxDownsample2x2(y, rowStride, 0, 0, width, height)
+            decodeQrOnly(
+                PlanarYUVLuminanceSource(fullDown, dw, dh, 0, 0, dw, dh, false),
+                accept,
+            )?.let { return it }
+        }
 
         val frame = rotate(y, width, height, rotationDegrees, rowStride)
         return decode(frame.toLuminanceSource(), tryHarder = true, accept = accept)
     }
 
-    /** 相册 Bitmap 解码（支持 2048px 高清缩放、双二值化及远景居中裁切重试）。 */
+    /** 相册 Bitmap 解码（支持蓝底点阵 LCD 暗像素桥接滤波、双二值化、2×2 降采样及居中裁切重试）。 */
     fun decodeBitmap(
         bitmap: Bitmap,
         accept: (String) -> String? = { it.trim().takeIf(String::isNotBlank) },
     ): String? {
-        val maxSide = 2048
+        val maxSide = 1600
         val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
         val scaled = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -107,13 +140,43 @@ object QrDecoder {
             scaled.getPixels(pixels, 0, w, 0, 0, w, h)
             val fullSource = RGBLuminanceSource(w, h, pixels)
             decode(fullSource, tryHarder = true, accept = accept)?.let { return it }
+
+            // 蓝白点阵 LCD 屏中蓝色点阵在红通道最暗，使用偏红灰度 + 3×3 暗像素桥接闭合像素缝隙。
+            val gray = ByteArray(pixels.size)
+            for (i in pixels.indices) {
+                val c = pixels[i]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                gray[i] = ((r * 3 + g * 2 + b) / 6).toByte()
+            }
+            val bridged = minFilter3x3(gray, w, 0, 0, w, h)
+            decodeQrOnly(
+                PlanarYUVLuminanceSource(bridged, w, h, 0, 0, w, h, false),
+                accept,
+            )?.let { return it }
+
             val minSide = minOf(w, h)
+            if (minSide >= 320) {
+                val dw = w / 2
+                val dh = h / 2
+                val down = boxDownsample2x2(gray, w, 0, 0, w, h)
+                decodeQrOnly(
+                    PlanarYUVLuminanceSource(down, dw, dh, 0, 0, dw, dh, false),
+                    accept,
+                )?.let { return it }
+            }
             if (minSide >= 600) {
-                val cropSize = (minSide * 0.65f).toInt()
+                val cropSize = (minSide * 0.72f).toInt()
                 val left = (w - cropSize) / 2
                 val top = (h - cropSize) / 2
                 val cropped = fullSource.crop(left, top, cropSize, cropSize)
-                decode(cropped, tryHarder = true, accept = accept)
+                decode(cropped, tryHarder = true, accept = accept)?.let { return it }
+                val cropBridged = minFilter3x3(gray, w, left, top, cropSize, cropSize)
+                decodeQrOnly(
+                    PlanarYUVLuminanceSource(cropBridged, cropSize, cropSize, 0, 0, cropSize, cropSize, false),
+                    accept,
+                )
             } else {
                 null
             }
@@ -201,6 +264,76 @@ object QrDecoder {
         block()
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * 可分离 3×3 暗像素最小滤波（形态学亮腐蚀 / 暗膨胀）：
+     * 专门用于闭合点阵 LCD 屏（如饮水机蓝白点阵屏）像素间的 1~2px 白色网格缝隙，恢复定位框 1:1:3:1:1 连续比例。
+     */
+    internal fun minFilter3x3(
+        y: ByteArray,
+        rowStride: Int,
+        left: Int,
+        top: Int,
+        cropW: Int,
+        cropH: Int,
+    ): ByteArray {
+        val tmp = ByteArray(cropW * cropH)
+        for (row in 0 until cropH) {
+            val srcRow = (top + row) * rowStride + left
+            val dstRow = row * cropW
+            for (col in 0 until cropW) {
+                val c0 = y[srcRow + (if (col > 0) col - 1 else 0)].toInt() and 0xFF
+                val c1 = y[srcRow + col].toInt() and 0xFF
+                val c2 = y[srcRow + (if (col + 1 < cropW) col + 1 else cropW - 1)].toInt() and 0xFF
+                var m = if (c0 < c1) c0 else c1
+                if (c2 < m) m = c2
+                tmp[dstRow + col] = m.toByte()
+            }
+        }
+        val out = ByteArray(cropW * cropH)
+        for (row in 0 until cropH) {
+            val r0 = (if (row > 0) row - 1 else 0) * cropW
+            val r1 = row * cropW
+            val r2 = (if (row + 1 < cropH) row + 1 else cropH - 1) * cropW
+            for (col in 0 until cropW) {
+                val v0 = tmp[r0 + col].toInt() and 0xFF
+                val v1 = tmp[r1 + col].toInt() and 0xFF
+                val v2 = tmp[r2 + col].toInt() and 0xFF
+                var m = if (v0 < v1) v0 else v1
+                if (v2 < m) m = v2
+                out[r1 + col] = m.toByte()
+            }
+        }
+        return out
+    }
+
+    /** 2×2 盒式平均降采样：平滑点阵屏幕网格与高频摩尔纹。 */
+    internal fun boxDownsample2x2(
+        y: ByteArray,
+        rowStride: Int,
+        left: Int,
+        top: Int,
+        cropW: Int,
+        cropH: Int,
+    ): ByteArray {
+        val outW = cropW / 2
+        val outH = cropH / 2
+        val out = ByteArray(outW * outH)
+        for (oy in 0 until outH) {
+            val s0 = (top + oy * 2) * rowStride + left
+            val s1 = s0 + rowStride
+            val oRow = oy * outW
+            for (ox in 0 until outW) {
+                val sx = ox * 2
+                val sum = (y[s0 + sx].toInt() and 0xFF) +
+                    (y[s0 + sx + 1].toInt() and 0xFF) +
+                    (y[s1 + sx].toInt() and 0xFF) +
+                    (y[s1 + sx + 1].toInt() and 0xFF)
+                out[oRow + ox] = (sum ushr 2).toByte()
+            }
+        }
+        return out
     }
 
     internal fun rotate(
