@@ -146,7 +146,10 @@ object ScheduleSnapshotBuilder {
 class WidgetSnapshotStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val json = AppJson.LenientWithDefaults
 
     /** 跨进程持久化的账号代次；所有读写都在 [WidgetSessionState] 同一把锁下进行。 */

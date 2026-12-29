@@ -169,7 +169,7 @@ internal class PddServerTimeClient(
     companion object {
         const val SERVER_TIME_URL = "https://api.pinduoduo.com/api/server/_stm"
 
-        internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        internal fun defaultHttpClient(): OkHttpClient = com.aggapp.platform.api.AggHttpPool.newBuilder()
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.SECONDS)
             .writeTimeout(2, TimeUnit.SECONDS)

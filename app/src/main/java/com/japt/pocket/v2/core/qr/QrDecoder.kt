@@ -5,14 +5,17 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.LuminanceSource
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.Reader
 import com.google.zxing.Result
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.datamatrix.DataMatrixReader
 import com.google.zxing.multi.GenericMultipleBarcodeReader
 import com.google.zxing.multi.qrcode.QRCodeMultiReader
+import com.google.zxing.oned.Code128Reader
+import com.google.zxing.oned.Code39Reader
 import com.google.zxing.qrcode.QRCodeReader
 
 /**
@@ -26,6 +29,51 @@ object QrDecoder {
         BarcodeFormat.CODE_128,
         BarcodeFormat.CODE_39,
     )
+    private val QR_HINTS: Map<DecodeHintType, Any> = mapOf(
+        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+        DecodeHintType.TRY_HARDER to true,
+        DecodeHintType.CHARACTER_SET to "UTF-8",
+    )
+    private val MULTI_HINTS_NORMAL: Map<DecodeHintType, Any> = mapOf(
+        DecodeHintType.POSSIBLE_FORMATS to FORMATS,
+        DecodeHintType.CHARACTER_SET to "UTF-8",
+    )
+    private val MULTI_HINTS_HARDER: Map<DecodeHintType, Any> = mapOf(
+        DecodeHintType.POSSIBLE_FORMATS to FORMATS,
+        DecodeHintType.CHARACTER_SET to "UTF-8",
+        DecodeHintType.TRY_HARDER to true,
+    )
+
+    /** 仅组合业务实际支持的 4 种解码器，替代全量 MultiFormatReader，便于 R8 裁掉 Aztec/PDF417/RSS/UPC 等冗余解码器并免除每帧重建。 */
+    private class ScopedBarcodeReader : Reader {
+        private val readers: Array<Reader> = arrayOf(
+            QRCodeReader(),
+            DataMatrixReader(),
+            Code128Reader(),
+            Code39Reader(),
+        )
+
+        override fun decode(image: BinaryBitmap): Result = decode(image, MULTI_HINTS_NORMAL)
+
+        override fun decode(image: BinaryBitmap, hints: Map<DecodeHintType, *>?): Result {
+            for (reader in readers) {
+                try {
+                    return reader.decode(image, hints)
+                } catch (_: Exception) {
+                    // try next format reader
+                }
+            }
+            throw com.google.zxing.NotFoundException.getNotFoundInstance()
+        }
+
+        override fun reset() {
+            for (reader in readers) reader.reset()
+        }
+    }
+
+    private val threadQrReader = ThreadLocal.withInitial { QRCodeReader() }
+    private val threadMultiReader = ThreadLocal.withInitial { ScopedBarcodeReader() }
+    private val threadQrMultiReader = ThreadLocal.withInitial { QRCodeMultiReader() }
     private val HEX_12 = Regex("[0-9A-F]{12}")
     private val HEX_12_FIND = Regex("(?:[0-9A-Fa-f]{2}[:\\-]?){5}[0-9A-Fa-f]{2}")
 
@@ -189,23 +237,26 @@ object QrDecoder {
         source: LuminanceSource,
         accept: (String) -> String?,
     ): String? {
-        val hints = mapOf<DecodeHintType, Any>(
-            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-            DecodeHintType.TRY_HARDER to true,
-            DecodeHintType.CHARACTER_SET to "UTF-8",
-        )
-        val qrReader = QRCodeReader()
+        val qrReader = threadQrReader.get() ?: QRCodeReader()
         return try {
-            val candidates = listOf(
-                BinaryBitmap(HybridBinarizer(source)),
-                BinaryBitmap(GlobalHistogramBinarizer(source)),
-                BinaryBitmap(HybridBinarizer(source.invert())),
-                BinaryBitmap(GlobalHistogramBinarizer(source.invert())),
-            )
-            for (img in candidates) {
-                qrReader.reset()
-                decodeOrNull { qrReader.decode(img, hints) }?.text?.let(accept)?.let { return it }
-            }
+            // 按命中概率惰性构造 BinaryBitmap，首张直出命中时跳过后续 3 次二值化与反色分配。
+            qrReader.reset()
+            decodeOrNull { qrReader.decode(BinaryBitmap(HybridBinarizer(source)), QR_HINTS) }
+                ?.text?.let(accept)?.let { return it }
+
+            qrReader.reset()
+            decodeOrNull { qrReader.decode(BinaryBitmap(GlobalHistogramBinarizer(source)), QR_HINTS) }
+                ?.text?.let(accept)?.let { return it }
+
+            val inverted = source.invert()
+            qrReader.reset()
+            decodeOrNull { qrReader.decode(BinaryBitmap(HybridBinarizer(inverted)), QR_HINTS) }
+                ?.text?.let(accept)?.let { return it }
+
+            qrReader.reset()
+            decodeOrNull { qrReader.decode(BinaryBitmap(GlobalHistogramBinarizer(inverted)), QR_HINTS) }
+                ?.text?.let(accept)?.let { return it }
+
             null
         } finally {
             qrReader.reset()
@@ -217,30 +268,27 @@ object QrDecoder {
         tryHarder: Boolean,
         accept: (String) -> String?,
     ): String? {
-        val hints = mutableMapOf<DecodeHintType, Any>(
-            DecodeHintType.POSSIBLE_FORMATS to FORMATS,
-            DecodeHintType.CHARACTER_SET to "UTF-8",
-        )
-        if (tryHarder) hints[DecodeHintType.TRY_HARDER] = true
-        val reader = MultiFormatReader().apply { setHints(hints) }
+        val hints = if (tryHarder) MULTI_HINTS_HARDER else MULTI_HINTS_NORMAL
+        val reader = threadMultiReader.get() ?: ScopedBarcodeReader()
         return try {
             val normalHybrid = BinaryBitmap(HybridBinarizer(source))
-            val first = decodeOrNull { reader.decodeWithState(normalHybrid) }
+            val first = decodeOrNull { reader.decode(normalHybrid, hints) }
             first?.text?.let(accept)?.let { return it }
 
             val normalGlobal = BinaryBitmap(GlobalHistogramBinarizer(source))
-            val firstGlobal = decodeOrNull { reader.decodeWithState(normalGlobal) }
+            val firstGlobal = decodeOrNull { reader.decode(normalGlobal, hints) }
             firstGlobal?.text?.let(accept)?.let { return it }
 
-            val invertedHybrid = BinaryBitmap(HybridBinarizer(source.invert()))
-            val firstInv = decodeOrNull { reader.decodeWithState(invertedHybrid) }
+            val inverted = source.invert()
+            val invertedHybrid = BinaryBitmap(HybridBinarizer(inverted))
+            val firstInv = decodeOrNull { reader.decode(invertedHybrid, hints) }
             firstInv?.text?.let(accept)?.let { return it }
 
-            val invertedGlobal = BinaryBitmap(GlobalHistogramBinarizer(source.invert()))
-            val firstInvGlobal = decodeOrNull { reader.decodeWithState(invertedGlobal) }
+            val invertedGlobal = BinaryBitmap(GlobalHistogramBinarizer(inverted))
+            val firstInvGlobal = decodeOrNull { reader.decode(invertedGlobal, hints) }
             firstInvGlobal?.text?.let(accept)?.let { return it }
 
-            val qrMulti = QRCodeMultiReader()
+            val qrMulti = threadQrMultiReader.get() ?: QRCodeMultiReader()
             for (img in listOf(normalHybrid, normalGlobal, invertedHybrid, invertedGlobal)) {
                 decodeOrNull { qrMulti.decodeMultiple(img, hints) }
                     ?.firstNotNullOfOrNull { accept(it.text) }

@@ -11,6 +11,8 @@ import com.japt.pocket.v2.domain.traffic.BusQueryGateway
 import com.japt.pocket.v2.domain.traffic.BusStation
 import com.japt.pocket.v2.domain.traffic.BusStationBoard
 import com.japt.pocket.v2.domain.traffic.BusStop
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -66,18 +68,24 @@ class BusRepository @Inject constructor(
             lat in -90.0..90.0 && lng in -180.0..180.0 &&
             !(lat == 0.0 && lng == 0.0)
 
-    override suspend fun loadNearby(cityId: String, lat: Double, lng: Double): List<BusNeighbourhood> {
-        val stations = try {
-            request(path = "/api/bus/stop!nearPhysicalStns.action", params = nearbyParams(cityId, lat, lng)) {
-                BusParser.nearbyStations(it)
+    override suspend fun loadNearby(cityId: String, lat: Double, lng: Double): List<BusNeighbourhood> = coroutineScope {
+        val stationsTask = async {
+            try {
+                request(path = "/api/bus/stop!nearPhysicalStns.action", params = nearbyParams(cityId, lat, lng)) {
+                    BusParser.nearbyStations(it)
+                }
+            } catch (_: BusQueryException) {
+                emptyList()
             }
-        } catch (e: BusQueryException) {
-            emptyList()
         }
-        val groups = request(path = "/api/bus/stop!nearlines.action", params = nearbyParams(cityId, lat, lng)) {
-            BusParser.neighbourhoods(it)
+        val groupsTask = async {
+            request(path = "/api/bus/stop!nearlines.action", params = nearbyParams(cityId, lat, lng)) {
+                BusParser.neighbourhoods(it)
+            }
         }
-        return groups.map { group ->
+        val groups = groupsTask.await()
+        val stations = stationsTask.await()
+        groups.map { group ->
             val nearest = stations.filter { it.id == group.station.id }
                 .minByOrNull { it.distanceMeters.takeIf { distance -> distance >= 0 } ?: Int.MAX_VALUE }
             val mergedStation = if (nearest == null) group.station else group.station.copy(

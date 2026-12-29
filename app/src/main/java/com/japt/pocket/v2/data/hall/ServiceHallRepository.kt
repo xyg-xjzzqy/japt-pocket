@@ -233,6 +233,7 @@ object ServiceHallParser {
     private val PROCESS_ID_REGEX = Regex("""(?:processId|lcid|flowId)=([A-Za-z0-9_-]{8,80})""", RegexOption.IGNORE_CASE)
     private val APPLY_PATH_REGEX = Regex("""/process/apply/([A-Za-z0-9_-]{8,80})""", RegexOption.IGNORE_CASE)
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
     fun parseCategories(data: JsonElement?): List<ServiceHallCategory> {
         if (data == null) return emptyList()
@@ -331,6 +332,6 @@ object ServiceHallParser {
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace(Regex("""\s+"""), " ")
+        .replace(MULTI_SPACE_REGEX, " ")
         .trim()
 }

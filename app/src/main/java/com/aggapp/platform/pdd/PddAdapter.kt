@@ -85,7 +85,7 @@ class PddAdapter private constructor(
 
     /** 登录兑换需拦截 302 自取 Set-Cookie，故关闭自动重定向 */
     private val http: OkHttpClient by lazy {
-        baseHttp ?: OkHttpClient.Builder()
+        baseHttp ?: com.aggapp.platform.api.AggHttpPool.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)

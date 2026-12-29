@@ -95,6 +95,9 @@ val LocalReduceTransparency = staticCompositionLocalOf { false }
  */
 val LocalPageGlassBackdrop = compositionLocalOf<Backdrop?> { null }
 
+private val PillCapsuleShape = Capsule()
+private val EmptyGlassBackdrop: Backdrop = emptyBackdrop()
+
 /** 将用户选择的玻璃材质档位映射到 Glasmio 原生 `NavigationGlassMaterial`（供底部悬浮胶囊栏使用）。 */
 @Composable
 @ReadOnlyComposable
@@ -136,13 +139,22 @@ fun Ios3dIconTile(
     val tileBg = if (dark) Color(0xFF2C2C2E) else Color(0xFFF5F5F7)
     val tileBorder = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
 
-    // Contextual Depth：父级按下/交互时图标微放大 1.05x，赋予轻盈视差纵深感。
-    val pressed = interactionSource?.collectIsPressedAsState()?.value == true
-    val iconScale by animateFloatAsState(
-        targetValue = if (pressed && !rememberReduceMotion()) 1.05f else 1f,
-        animationSpec = AppMotion.appleSpec(durationMillis = 320),
-        label = "apple_icon_depth_scale",
-    )
+    // Contextual Depth：仅当显式传入交互源时才启用按压微放大，静态图标块零协程零 Animatable 分配。
+    val iconModifier = if (interactionSource != null) {
+        val reduceMotion = rememberReduceMotion()
+        val pressed = interactionSource.collectIsPressedAsState().value
+        val iconScale by animateFloatAsState(
+            targetValue = if (pressed && !reduceMotion) 1.05f else 1f,
+            animationSpec = AppMotion.appleSpec(durationMillis = 320),
+            label = "apple_icon_depth_scale",
+        )
+        Modifier.graphicsLayer {
+            scaleX = iconScale
+            scaleY = iconScale
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
@@ -158,10 +170,7 @@ fun Ios3dIconTile(
             size = iconSize,
             tint = resolvedTint,
             weight = FontWeight.Medium,
-            modifier = Modifier.graphicsLayer {
-                scaleX = iconScale
-                scaleY = iconScale
-            },
+            modifier = iconModifier,
         )
     }
 }
@@ -280,7 +289,7 @@ fun IosGlassPillBadge(
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val shape = Capsule()
+    val shape = PillCapsuleShape
     Row(
         modifier = modifier
             .clip(shape)
@@ -366,8 +375,9 @@ fun AppleGlassPillButton(
     contentColor: Color? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val resolvedBackdrop = backdrop ?: LocalPageGlassBackdrop.current ?: emptyBackdrop()
-    val canSample = resolvedBackdrop != emptyBackdrop() && !LocalReduceTransparency.current
+    val explicitBackdrop = backdrop ?: LocalPageGlassBackdrop.current
+    val resolvedBackdrop = explicitBackdrop ?: EmptyGlassBackdrop
+    val canSample = explicitBackdrop != null && explicitBackdrop != EmptyGlassBackdrop && !LocalReduceTransparency.current
     val baseGlassColors = LocalGlassColors.current
     val accent = MaterialTheme.colorScheme.primary
     val effectiveColors = remember(baseGlassColors, darkOverlay, contentColor, accent) {
@@ -384,7 +394,7 @@ fun AppleGlassPillButton(
             modifier = modifier.height(height),
             backdrop = resolvedBackdrop,
             navigationSurfaceColor = if (darkOverlay) Color.Black.copy(alpha = 0.26f) else null,
-            shape = Capsule(),
+            shape = PillCapsuleShape,
             emphasis = GlassEmphasis.Regular,
             sampleBackdrop = canSample,
             onClick = onClick,
@@ -413,8 +423,9 @@ fun AppleGlassIconButton(
     contentColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val resolvedBackdrop = backdrop ?: LocalPageGlassBackdrop.current ?: emptyBackdrop()
-    val canSample = resolvedBackdrop != emptyBackdrop() && !LocalReduceTransparency.current
+    val explicitBackdrop = backdrop ?: LocalPageGlassBackdrop.current
+    val resolvedBackdrop = explicitBackdrop ?: EmptyGlassBackdrop
+    val canSample = explicitBackdrop != null && explicitBackdrop != EmptyGlassBackdrop && !LocalReduceTransparency.current
     val baseGlassColors = LocalGlassColors.current
     val accent = MaterialTheme.colorScheme.primary
     val effectiveColors = remember(baseGlassColors, darkOverlay, contentColor, accent) {

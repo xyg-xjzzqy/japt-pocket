@@ -50,7 +50,7 @@ class PddQrClient @Inject constructor(
     private var sessionKey: Pair<ByteArray, ByteArray>? = null
 
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.aggapp.platform.api.AggHttpPool.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)

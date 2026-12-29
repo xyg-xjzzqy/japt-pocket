@@ -426,19 +426,22 @@ class ParcelViewModel internal constructor(
         val creds = sessionStore.credentials.value.filter { (p, c) -> c.isUsableFor(p) }
         if (creds.isEmpty()) return
         viewModelScope.launch {
+            // 四平台各自指向不同域名，并发探活缩短健康检查总耗时。
             for ((platform, cred) in creds) {
-                val result = try {
-                    withContext(workDispatcher) { repository.checkAlive(platform, cred) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    ParcelResult.Failure(ParcelErrorPolicy.classify(platform, e))
-                }
-                // 检查期间已退出/换号则丢弃结论
-                if (sessionStore.credentials.value[platform] != cred) continue
-                when (result) {
-                    is ParcelResult.Success -> setNeedRelogin(platform, !result.value)
-                    is ParcelResult.Failure -> Unit
+                launch {
+                    val result = try {
+                        withContext(workDispatcher) { repository.checkAlive(platform, cred) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        ParcelResult.Failure(ParcelErrorPolicy.classify(platform, e))
+                    }
+                    // 检查期间已退出/换号则丢弃结论
+                    if (sessionStore.credentials.value[platform] != cred) return@launch
+                    when (result) {
+                        is ParcelResult.Success -> setNeedRelogin(platform, !result.value)
+                        is ParcelResult.Failure -> Unit
+                    }
                 }
             }
         }

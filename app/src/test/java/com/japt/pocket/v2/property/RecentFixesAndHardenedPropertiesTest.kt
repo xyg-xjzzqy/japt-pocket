@@ -294,7 +294,7 @@ class RecentFixesAndHardenedPropertiesTest {
 
             val repo = ChargingRepository(store, client, "https://wemp.issks.com".toHttpUrl())
             runBlocking {
-                val stale = async { repo.refreshAccount() }
+                val stale = async { runCatching { repo.refreshAccount() } }
                 refreshEntered.await()
                 repo.clearSession()
                 repo.loginWithSms(mB, "123456")

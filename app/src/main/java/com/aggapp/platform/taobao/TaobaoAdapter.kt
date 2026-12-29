@@ -52,14 +52,16 @@ class TaobaoAdapter @Inject constructor() : PlatformAdapter {
     override val platform = Platform.TAOBAO
     override val loginMode = LoginMode.PHONE_CODE
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .addInterceptor(com.aggapp.platform.api.NetDebug.interceptor) // debug 包请求日志（淘宝登录链路重点）
-        .build()
+    private val http: OkHttpClient by lazy {
+        com.aggapp.platform.api.AggHttpPool.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(com.aggapp.platform.api.NetDebug.interceptor) // debug 包请求日志（淘宝登录链路重点）
+            .build()
+    }
 
-    private val mtop = TaobaoMtopClient(http)
+    private val mtop: TaobaoMtopClient by lazy { TaobaoMtopClient(http) }
 
     /** 短信登录会话（_csrf + smsToken + 会话 Cookie），sendSmsCode 建立后由 loginWithSmsCode 消费 */
     @Volatile

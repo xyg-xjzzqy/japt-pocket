@@ -26,8 +26,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -138,12 +141,15 @@ import java.time.LocalTime
 private val WEEKDAY_LABELS = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private val WEEKDAY_SHORT = listOf("", "一", "二", "三", "四", "五", "六", "日")
 
+private val TransparentBlockBrush = SolidColor(Color.Transparent)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleScreen(
     onOpenLogin: (AuthKind) -> Unit,
     onOpenSettings: () -> Unit,
     jumpToCurrentWeekTick: Int = 0,
+    isTabActive: Boolean = true,
     viewModel: ScheduleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -158,7 +164,10 @@ fun ScheduleScreen(
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val reduceMotion = rememberReduceMotion()
 
-    LaunchedEffect(Unit) {
+    // 仅在课表页签实际可见时推进 60 秒时钟，避免隐藏在后台挂载态时白白触发整页重组。
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
+        nowTick = System.currentTimeMillis()
         while (true) {
             delay(60_000L)
             nowTick = System.currentTimeMillis()
@@ -718,11 +727,35 @@ private fun WeekGridView(
                         }
                     }
 
-                    // 课程画布
+                    // 课程画布（网格横线改为单次 drawBehind 绘制，形状与日列索引提升到循环外）
+                    val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
+                    val cornerDp = state.prefs.gridRoundness.coerceAtLeast(10).dp
+                    val blockShape = remember(cornerDp) { ContinuousRoundedRectangle(cornerDp) }
+                    val dayColIndexByDay = remember(visibleDays) {
+                        IntArray(8) { -1 }.apply {
+                            visibleDays.forEachIndexed { colIdx, dayVal ->
+                                if (dayVal in 1..7) this[dayVal] = colIdx
+                            }
+                        }
+                    }
+                    val scheme = MaterialTheme.colorScheme
                     BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
-                            .height(rowHeight * rows),
+                            .height(rowHeight * rows)
+                            .drawBehind {
+                                val rowPx = rowHeight.toPx()
+                                val strokePx = 0.5.dp.toPx()
+                                for (r in 1 until rows) {
+                                    val yPx = rowPx * r
+                                    drawLine(
+                                        color = gridLineColor,
+                                        start = Offset(0f, yPx),
+                                        end = Offset(size.width, yPx),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
+                            },
                     ) {
                         val colWidth = maxWidth / visibleDays.size
                         val spacing = state.prefs.gridSpacing.dp
@@ -735,106 +768,93 @@ private fun WeekGridView(
                                     .width(colWidth)
                                     .height(rowHeight * rows)
                                     .clip(RoundedCornerShape(AppRadii.Control))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.08f else 0.04f)),
-                            )
-                        }
-
-                        // 极淡无存在感节次网格横线
-                        for (r in 1 until rows) {
-                            HorizontalDivider(
-                                modifier = Modifier
-                                    .offset(y = rowHeight * r)
-                                    .fillMaxWidth(),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f),
+                                    .background(scheme.primary.copy(alpha = if (isDark) 0.08f else 0.04f)),
                             )
                         }
 
                         blocks.forEach { block ->
-                            val dayColIdx = visibleDays.indexOf(block.day)
+                            val dayColIdx = if (block.day in 1..7) dayColIndexByDay[block.day] else -1
                             if (dayColIdx < 0) return@forEach
-                            val subWidth = colWidth / block.columnCount
-                            val x = colWidth * dayColIdx + subWidth * block.column
-                            val y = rowHeight * (block.rowStart - 1)
-                            val h = rowHeight * block.rowSpan
+                            key(block.session.course.id, block.day, block.rowStart, block.column) {
+                                val subWidth = colWidth / block.columnCount
+                                val x = colWidth * dayColIdx + subWidth * block.column
+                                val y = rowHeight * (block.rowStart - 1)
+                                val h = rowHeight * block.rowSpan
 
-                            val isLive = state.prefs.liveOutlineEnabled &&
-                                block.session.date == today &&
-                                NextCourseResolver.isOngoing(block.session, nowTime)
-                            val scheme = MaterialTheme.colorScheme
-                            val accent = if (isLive) {
-                                scheme.primary
-                            } else if (state.prefs.colorMode == CourseColorMode.COLORFUL) {
-                                Color(CoursePalette.colorArgbFor(block.session.course))
-                            } else {
-                                scheme.primary
-                            }
-                            val bgColor = when {
-                                isLive -> scheme.primaryContainer
-                                state.prefs.colorMode == CourseColorMode.SINGLE -> scheme.surfaceContainerLowest
-                                else -> accent.copy(alpha = if (isDark) 0.16f else 0.10f)
-                                    .opaqueCardColor(scheme.surfaceContainerLowest)
-                            }
-                            val titleColor = if (isLive) scheme.primary else scheme.onSurface
-                            val roomColor = scheme.onSurfaceVariant
+                                val isLive = state.prefs.liveOutlineEnabled &&
+                                    block.session.date == today &&
+                                    NextCourseResolver.isOngoing(block.session, nowTime)
+                                val accent = if (isLive) {
+                                    scheme.primary
+                                } else if (state.prefs.colorMode == CourseColorMode.COLORFUL) {
+                                    Color(CoursePalette.colorArgbFor(block.session.course))
+                                } else {
+                                    scheme.primary
+                                }
+                                val bgColor = when {
+                                    isLive -> scheme.primaryContainer
+                                    state.prefs.colorMode == CourseColorMode.SINGLE -> scheme.surfaceContainerLowest
+                                    else -> accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+                                        .opaqueCardColor(scheme.surfaceContainerLowest)
+                                }
+                                val titleColor = if (isLive) scheme.primary else scheme.onSurface
+                                val roomColor = scheme.onSurfaceVariant
+                                val blockInteraction = remember { MutableInteractionSource() }
 
-                            val cornerDp = state.prefs.gridRoundness.coerceAtLeast(10).dp
-                            val blockShape = ContinuousRoundedRectangle(cornerDp)
-                            val blockInteraction = remember { MutableInteractionSource() }
-
-                            Surface(
-                                modifier = Modifier
-                                    .offset(x = x, y = y)
-                                    .width(subWidth)
-                                    .height(h)
-                                    .padding(spacing / 2)
-                                    .hyperSpringPress(blockInteraction, pressedScale = 0.96f, shape = blockShape)
-                                    .ios3dSurfaceDepth(shape = blockShape, elevation = 3.dp),
-                                shape = blockShape,
-                                color = bgColor,
-                                contentColor = titleColor,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                                interactionSource = blockInteraction,
-                                onClick = { onClickCourse(block.session.course) },
-                            ) {
-                                Box(
+                                Surface(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .ios3dCourseBlockGloss(
-                                            shape = blockShape,
-                                            topGloss = Color.Transparent,
-                                            rimBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
-                                            isLive = isLive,
-                                            accentColor = scheme.primary,
-                                        ),
+                                        .offset(x = x, y = y)
+                                        .width(subWidth)
+                                        .height(h)
+                                        .padding(spacing / 2)
+                                        .hyperSpringPress(blockInteraction, pressedScale = 0.96f, shape = blockShape)
+                                        .ios3dSurfaceDepth(shape = blockShape, elevation = 3.dp),
+                                    shape = blockShape,
+                                    color = bgColor,
+                                    contentColor = titleColor,
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
+                                    interactionSource = blockInteraction,
+                                    onClick = { onClickCourse(block.session.course) },
                                 ) {
-                                    Column(
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(horizontal = 5.dp, vertical = 5.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
+                                            .ios3dCourseBlockGloss(
+                                                shape = blockShape,
+                                                topGloss = Color.Transparent,
+                                                rimBrush = TransparentBlockBrush,
+                                                isLive = isLive,
+                                                accentColor = scheme.primary,
+                                            ),
                                     ) {
-                                        Text(
-                                            text = block.session.course.name,
-                                            fontSize = state.prefs.courseFontSp.sp,
-                                            lineHeight = (state.prefs.courseFontSp + 3f).sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = titleColor,
-                                            maxLines = if (block.rowSpan >= 2) 3 else 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
-                                            block.session.course.room.isNotBlank()
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 5.dp, vertical = 5.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(
-                                                text = block.session.course.room,
-                                                fontSize = state.prefs.roomFontSp.sp,
-                                                lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
-                                                color = roomColor,
-                                                maxLines = 2,
+                                                text = block.session.course.name,
+                                                fontSize = state.prefs.courseFontSp.sp,
+                                                lineHeight = (state.prefs.courseFontSp + 3f).sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = titleColor,
+                                                maxLines = if (block.rowSpan >= 2) 3 else 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (state.prefs.courseTextMode == CourseTextMode.NAME_ROOM &&
+                                                block.session.course.room.isNotBlank()
+                                            ) {
+                                                Text(
+                                                    text = block.session.course.room,
+                                                    fontSize = state.prefs.roomFontSp.sp,
+                                                    lineHeight = (state.prefs.roomFontSp + 2.5f).sp,
+                                                    color = roomColor,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
                                 }

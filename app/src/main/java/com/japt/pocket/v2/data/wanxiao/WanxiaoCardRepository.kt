@@ -15,6 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -399,18 +402,7 @@ class WanxiaoCardRepository @Inject constructor(
         if (!lease.isValid()) throw StaleSessionException()
         val diag = mutableListOf<String>()
 
-        // WX_BASE_INFO 仅提供学校/姓名等补充信息；它失败不阻断余额查询，但绝不拿旧账号缓存补齐。
-        val wxInfo = runCatching {
-            if (!lease.isValid()) throw StaleSessionException()
-            val raw = postXyk(token, "WX_BASE_INFO", "{}")
-            if (!lease.isValid()) throw StaleSessionException()
-            parseWxBaseInfo(raw)
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            diag += "WX_BASE_INFO：${e.message?.take(60) ?: "跳过"}"
-        }.getOrNull()
-
-        if (!lease.isValid()) throw StaleSessionException()
+        // 先执行核心余额查询兼作会话鉴权门控：若 token 已失效立刻触发静默续签，不再白白浪费 WX_BASE_INFO。
         val baseRaw = postXyk(token, "XYK_BASE_INFO", "{}")
         if (!lease.isValid()) throw StaleSessionException()
         if (isAuthExpiredResponse(baseRaw)) {
@@ -419,7 +411,51 @@ class WanxiaoCardRepository @Inject constructor(
         val baseInfo = parseXykBaseInfo(baseRaw)
         diag += "XYK_BASE_INFO：总余额 ¥${"%.2f".format(baseInfo.totalBalance)}（主钱包 ¥${"%.2f".format(baseInfo.mainFare)} + 补助 ¥${"%.2f".format(baseInfo.subsidyFare)}，状态 ${baseInfo.cardStatus}）"
 
-        val trades = fetchRecentTrades(token, diag, lease)
+        // 第二阶段并发拉取补充个人信息 + 近两个月交易流水（4 RTT → 2 RTT）。
+        val (wxInfo, wxDiag, trades, tradeDiags) = coroutineScope {
+            val wxTask = async(Dispatchers.IO) {
+                try {
+                    if (!lease.isValid()) throw StaleSessionException()
+                    val raw = postXyk(token, "WX_BASE_INFO", "{}")
+                    if (!lease.isValid()) throw StaleSessionException()
+                    parseWxBaseInfo(raw) to null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    null to "WX_BASE_INFO：${e.message?.take(60) ?: "跳过"}"
+                }
+            }
+            val fmt = DateTimeFormatter.ISO_LOCAL_DATE
+            val today = LocalDate.now()
+            val curYm = YearMonth.from(today)
+            val prevYm = curYm.minusMonths(1)
+            val ranges = listOf(
+                curYm.atDay(1).format(fmt) to today.format(fmt),
+                prevYm.atDay(1).format(fmt) to prevYm.atEndOfMonth().format(fmt),
+            )
+            val rangeTasks = ranges.map { (begin, end) ->
+                async(Dispatchers.IO) {
+                    val result = collectTradePages { beginIndex, count ->
+                        if (!lease.isValid()) throw StaleSessionException()
+                        val param = buildTradeDetailParam(begin, end, beginIndex, count)
+                        val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
+                        if (!lease.isValid()) throw StaleSessionException()
+                        if (isAuthExpiredResponse(raw)) {
+                            throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
+                        }
+                        parseTradeDetail(raw)
+                    }
+                    val limitNote = if (result.reachedPageLimit) "，已达 $TRADE_DETAIL_MAX_PAGES 页上限" else ""
+                    result.items to "XYK_TRADE_DETAIL($begin~$end)：${result.items.size} 笔（${result.pagesFetched} 页$limitNote）"
+                }
+            }
+            val (parsedWx, wxNote) = wxTask.await()
+            val rangeResults = rangeTasks.awaitAll()
+            val mergedTrades = mergeRecentTrades(rangeResults.flatMap { it.first })
+            Quad(parsedWx, wxNote, mergedTrades, rangeResults.map { it.second })
+        }
+        if (wxDiag != null) diag += wxDiag
+        diag += tradeDiags
         if (!lease.isValid()) throw StaleSessionException()
         val phone = lease.account
         val snap = WanxiaoCardSnapshot(
@@ -456,37 +492,7 @@ class WanxiaoCardRepository @Inject constructor(
         return snap
     }
 
-    private fun fetchRecentTrades(
-        token: String,
-        diag: MutableList<String>,
-        lease: SessionLease,
-    ): List<WanxiaoCardTransaction> {
-        val fmt = DateTimeFormatter.ISO_LOCAL_DATE
-        val today = LocalDate.now()
-        val curYm = YearMonth.from(today)
-        val prevYm = curYm.minusMonths(1)
-        val ranges = listOf(
-            curYm.atDay(1).format(fmt) to today.format(fmt),
-            prevYm.atDay(1).format(fmt) to prevYm.atEndOfMonth().format(fmt),
-        )
-        val collected = mutableListOf<WanxiaoCardTransaction>()
-        for ((begin, end) in ranges) {
-            val result = collectTradePages { beginIndex, count ->
-                if (!lease.isValid()) throw StaleSessionException()
-                val param = buildTradeDetailParam(begin, end, beginIndex, count)
-                val raw = postXyk(token, "XYK_TRADE_DETAIL", param)
-                if (!lease.isValid()) throw StaleSessionException()
-                if (isAuthExpiredResponse(raw)) {
-                    throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
-                }
-                parseTradeDetail(raw)
-            }
-            collected += result.items
-            val limitNote = if (result.reachedPageLimit) "，已达 $TRADE_DETAIL_MAX_PAGES 页上限" else ""
-            diag += "XYK_TRADE_DETAIL($begin~$end)：${result.items.size} 笔（${result.pagesFetched} 页$limitNote）"
-        }
-        return mergeRecentTrades(collected)
-    }
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun postXyk(token: String, method: String, paramJson: String): String {
         var lastErr: Throwable? = null

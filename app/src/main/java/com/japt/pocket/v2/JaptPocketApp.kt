@@ -23,7 +23,7 @@ class JaptPocketApp : Application() {
     lateinit var tokenStore: Lazy<TokenStore>
 
     @Inject
-    lateinit var kernel: MicroKernel
+    lateinit var kernel: Lazy<MicroKernel>
 
     @Inject
     lateinit var scheduleWidgetSync: Lazy<ScheduleWidgetSync>
@@ -35,8 +35,7 @@ class JaptPocketApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // 主线程零磁盘 I/O：仅完成内存微内核标志位就绪，日志初始化、加密凭据预热与小组件全部后置到后台线程。
-        kernel.boot()
+        // 主线程零磁盘 I/O 与零网络/SSL/Room 初始化：日志、凭据预热、微内核与小组件全部后置到后台线程。
         appScope.launch(Dispatchers.IO) {
             runCatching {
                 AppDiagnosticLog.initialize(this@JaptPocketApp)
@@ -46,6 +45,8 @@ class JaptPocketApp : Application() {
         }
         appScope.launch {
             delay(STARTUP_BACKGROUND_WORK_DELAY_MS)
+            // KernelProvidesModule 已在首次构建时自动 boot()，此处仅做首帧后预热。
+            runCatching { kernel.get() }
             runCatching { ClassReminderNotifier.ensureChannel(this@JaptPocketApp) }
             val sync = runCatching { scheduleWidgetSync.get() }.getOrNull()
             if (sync != null) runCatching { sync.start(appScope) }

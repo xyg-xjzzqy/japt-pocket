@@ -206,18 +206,41 @@ object NextCourseResolver {
     }
 
     fun agendaOfDay(sessions: List<CourseSession>, now: LocalTime): Agenda {
-        val ordered = sessions.sortedWith(
-            compareBy({ it.start ?: LocalTime.MAX }, { it.sections.firstOrNull() ?: 0 }),
-        )
-        val ongoing = ordered.firstOrNull { it.hasTime && isOngoing(it, now) }
-        val finished = ordered.filter { it !== ongoing && it.hasTime && it.end != null && !it.end.isAfter(now) }
-        val upcoming = ordered.filter { it !== ongoing && it !in finished }
+        if (sessions.isEmpty()) return Agenda(null, null, emptyList(), emptyList())
+        val ordered = if (isSortedByStart(sessions)) {
+            sessions
+        } else {
+            sessions.sortedWith(SESSION_ORDER)
+        }
+        var ongoing: CourseSession? = null
+        val finished = ArrayList<CourseSession>(ordered.size)
+        val upcoming = ArrayList<CourseSession>(ordered.size)
+        for (i in ordered.indices) {
+            val s = ordered[i]
+            if (ongoing == null && s.hasTime && isOngoing(s, now)) {
+                ongoing = s
+            } else if (s.hasTime && s.end != null && !s.end.isAfter(now)) {
+                finished.add(s)
+            } else {
+                upcoming.add(s)
+            }
+        }
         return Agenda(
             ongoing = ongoing,
             next = upcoming.firstOrNull(),
             upcoming = upcoming,
             finished = finished,
         )
+    }
+
+    private val SESSION_ORDER: Comparator<CourseSession> =
+        compareBy<CourseSession>({ it.start ?: LocalTime.MAX }, { it.sections.firstOrNull() ?: 0 })
+
+    private fun isSortedByStart(sessions: List<CourseSession>): Boolean {
+        for (i in 1 until sessions.size) {
+            if (SESSION_ORDER.compare(sessions[i - 1], sessions[i]) > 0) return false
+        }
+        return true
     }
 
     fun isOngoing(session: CourseSession, now: LocalTime): Boolean {
@@ -258,63 +281,128 @@ object GridLayout {
         val rowEnd: Int get() = rowStart + rowSpan - 1
     }
 
+    private val INTERVAL_ORDER: Comparator<Pair<CourseSession, IntRange>> =
+        compareBy({ it.second.first }, { it.second.last })
+
     fun layout(sessions: List<CourseSession>): List<GridBlock> {
-        val out = mutableListOf<GridBlock>()
-        sessions.filter { it.course.isPlaced }
-            .groupBy { it.day }
-            .forEach { (day, daySessions) ->
-                val intervals = daySessions
-                    .mapNotNull { s -> rowRange(s.sections)?.let { s to it } }
-                    .sortedWith(compareBy({ it.second.first }, { it.second.last }))
-                var i = 0
-                while (i < intervals.size) {
-                    var clusterEnd = intervals[i].second.last
-                    var j = i + 1
-                    while (j < intervals.size && intervals[j].second.first <= clusterEnd) {
-                        clusterEnd = maxOf(clusterEnd, intervals[j].second.last)
-                        j++
-                    }
-                    assignColumns(intervals.subList(i, j), day, out)
-                    i = j
-                }
+        if (sessions.isEmpty()) return emptyList()
+        val buckets = arrayOfNulls<ArrayList<Pair<CourseSession, IntRange>>>(8)
+        var extraDays: MutableMap<Int, ArrayList<Pair<CourseSession, IntRange>>>? = null
+        for (i in sessions.indices) {
+            val s = sessions[i]
+            if (!s.course.isPlaced) continue
+            val range = rowRange(s.sections) ?: continue
+            val d = s.day
+            val list = if (d in 1..7) {
+                buckets[d] ?: ArrayList<Pair<CourseSession, IntRange>>(6).also { buckets[d] = it }
+            } else {
+                val map = extraDays ?: sortedMapOf<Int, ArrayList<Pair<CourseSession, IntRange>>>().also { extraDays = it }
+                map.getOrPut(d) { ArrayList(4) }
             }
-        return out.sortedWith(compareBy({ it.day }, { it.rowStart }, { it.column }))
+            list.add(s to range)
+        }
+        val out = ArrayList<GridBlock>(sessions.size)
+        fun processDay(day: Int, intervals: ArrayList<Pair<CourseSession, IntRange>>) {
+            if (intervals.size > 1) intervals.sortWith(INTERVAL_ORDER)
+            var i = 0
+            val n = intervals.size
+            while (i < n) {
+                var clusterEnd = intervals[i].second.last
+                var j = i + 1
+                while (j < n && intervals[j].second.first <= clusterEnd) {
+                    val end = intervals[j].second.last
+                    if (end > clusterEnd) clusterEnd = end
+                    j++
+                }
+                assignColumns(intervals, i, j, day, out)
+                i = j
+            }
+        }
+        for (day in 1..7) {
+            val list = buckets[day]
+            if (list != null && list.isNotEmpty()) processDay(day, list)
+        }
+        extraDays?.forEach { (day, list) ->
+            if (list.isNotEmpty()) processDay(day, list)
+        }
+        return out
     }
 
-    fun rowRange(sections: List<Int>): IntRange? =
-        if (sections.isEmpty()) null else sections.min()..sections.max()
+    fun rowRange(sections: List<Int>): IntRange? {
+        if (sections.isEmpty()) return null
+        var lo = sections[0]
+        var hi = lo
+        for (i in 1 until sections.size) {
+            val v = sections[i]
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+        }
+        return lo..hi
+    }
 
     fun rowCount(sessions: List<CourseSession>, timeTableMaxIndex: Int): Int {
-        val used = sessions.mapNotNull { rowRange(it.sections)?.last }.maxOrNull() ?: 0
+        var used = 0
+        for (i in sessions.indices) {
+            val sections = sessions[i].sections
+            for (j in sections.indices) {
+                if (sections[j] > used) used = sections[j]
+            }
+        }
         return maxOf(timeTableMaxIndex, used).coerceAtLeast(1)
     }
 
     private fun assignColumns(
-        cluster: List<Pair<CourseSession, IntRange>>,
+        intervals: List<Pair<CourseSession, IntRange>>,
+        fromIndex: Int,
+        toIndex: Int,
         day: Int,
         out: MutableList<GridBlock>,
     ) {
-        val columns = mutableListOf<MutableList<IntRange>>()
-        val placed = cluster.map { (session, range) ->
-            var col = columns.indexOfFirst { used ->
-                used.none { it.first <= range.last && range.first <= it.last }
+        val count = toIndex - fromIndex
+        if (count == 1) {
+            val (session, range) = intervals[fromIndex]
+            out.add(
+                GridBlock(
+                    session = session,
+                    day = day,
+                    rowStart = range.first,
+                    rowSpan = range.last - range.first + 1,
+                    column = 0,
+                    columnCount = 1,
+                ),
+            )
+            return
+        }
+        // 记录每列当前最晚结束行号；由于 cluster 按 start 升序，只需比较 lastEnd < range.first 即可 O(1) 判定冲突。
+        val colEnds = IntArray(count)
+        var colCount = 0
+        val assignedCols = IntArray(count)
+        for (idx in 0 until count) {
+            val range = intervals[fromIndex + idx].second
+            var col = -1
+            for (c in 0 until colCount) {
+                if (colEnds[c] < range.first) {
+                    col = c
+                    break
+                }
             }
             if (col < 0) {
-                columns.add(mutableListOf())
-                col = columns.size - 1
+                col = colCount++
             }
-            columns[col].add(range)
-            Triple(session, range, col)
+            colEnds[col] = range.last
+            assignedCols[idx] = col
         }
-        val total = columns.size
-        placed.forEach { (session, range, col) ->
-            out += GridBlock(
-                session = session,
-                day = day,
-                rowStart = range.first,
-                rowSpan = range.last - range.first + 1,
-                column = col,
-                columnCount = total,
+        for (idx in 0 until count) {
+            val (session, range) = intervals[fromIndex + idx]
+            out.add(
+                GridBlock(
+                    session = session,
+                    day = day,
+                    rowStart = range.first,
+                    rowSpan = range.last - range.first + 1,
+                    column = assignedCols[idx],
+                    columnCount = colCount,
+                ),
             )
         }
     }

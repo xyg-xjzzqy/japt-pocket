@@ -141,10 +141,13 @@ data class SampledSubpath(
     }
 }
 
-data class CompiledGlyph(
+class CompiledGlyph(
     val analytical: List<AnalyticalSubpath>,
-    val sampled: List<SampledSubpath>,
-)
+    sampledProvider: () -> List<SampledSubpath>,
+) {
+    /** 仅当图标真正发生变形时才按需计算 48 点弧长重采样，静态图标零重采样开销。 */
+    val sampled: List<SampledSubpath> by lazy(LazyThreadSafetyMode.PUBLICATION, sampledProvider)
+}
 
 enum class SubpathAlphaMode {
     SOLID,
@@ -209,8 +212,10 @@ object MorphIconEngine {
                 ),
             )
         }
-        val sampled = analytical.map { resampleAnalytical(it, SAMPLE_COUNT) }
-        return CompiledGlyph(analytical = analytical, sampled = sampled)
+        return CompiledGlyph(
+            analytical = analytical,
+            sampledProvider = { analytical.map { resampleAnalytical(it, SAMPLE_COUNT) } },
+        )
     }
 
     fun toAnalyticalSubpaths(spec: StrokeSpec): List<AnalyticalSubpath> = when (spec) {

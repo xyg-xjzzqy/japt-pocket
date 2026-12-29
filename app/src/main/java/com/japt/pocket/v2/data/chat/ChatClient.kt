@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.chat
 
+import com.japt.pocket.v2.core.network.NetworkClientFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -62,25 +63,31 @@ class ChatClient @Inject constructor() {
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    private val sslContext: SSLContext = SSLContext.getInstance("TLS").apply {
-        init(null, arrayOf<TrustManager>(pinningTrustManager), null)
+    private val sslContext: SSLContext by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(pinningTrustManager), null)
+        }
     }
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(16, TimeUnit.SECONDS)
-        .sslSocketFactory(sslContext.socketFactory, pinningTrustManager)
-        .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS))
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client: OkHttpClient by lazy {
+        NetworkClientFactory.sharedNewBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(16, TimeUnit.SECONDS)
+            .sslSocketFactory(sslContext.socketFactory, pinningTrustManager)
+            .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS))
+            .retryOnConnectionFailure(false)
+            .build()
+    }
 
-    private val mediaClient: OkHttpClient = client.newBuilder()
-        .readTimeout(24, TimeUnit.SECONDS)
-        .writeTimeout(24, TimeUnit.SECONDS)
-        .callTimeout(36, TimeUnit.SECONDS)
-        .build()
+    private val mediaClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(24, TimeUnit.SECONDS)
+            .writeTimeout(24, TimeUnit.SECONDS)
+            .callTimeout(36, TimeUnit.SECONDS)
+            .build()
+    }
 
     internal suspend fun applyAccess(
         studentId: String,

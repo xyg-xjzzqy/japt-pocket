@@ -18,7 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,7 +64,7 @@ class PlatformRegistry @Inject constructor(
 @Singleton
 class SessionRepository @Inject constructor(@ApplicationContext context: Context) {
     private val store = CredentialStore(context)
-    private val _credentials = MutableStateFlow(load())
+    private val _credentials = MutableStateFlow<Map<Platform, Credential>>(emptyMap())
     val credentials: StateFlow<Map<Platform, Credential>> = _credentials.asStateFlow()
     private val _loginStates = MutableStateFlow<Map<Platform, PlatformLoginState>>(emptyMap())
     val loginStates: StateFlow<Map<Platform, PlatformLoginState>> = _loginStates.asStateFlow()
@@ -75,6 +77,19 @@ class SessionRepository @Inject constructor(@ApplicationContext context: Context
     /** 凭据表版本：续验期间若登录/退出/恢复改过凭据，旧的网络检查结果必须整体丢弃。 */
     @Volatile
     private var credentialRevision = 0L
+
+    init {
+        // 避免在 Hilt 构造 ParcelViewModel 的主线程上触发 EncryptedSharedPreferences / Keystore 同步解盘。
+        val initialRev = credentialRevision
+        scope.launch {
+            val loaded = load()
+            synchronized(this@SessionRepository) {
+                if (credentialRevision == initialRev) {
+                    _credentials.value = loaded
+                }
+            }
+        }
+    }
 
     private fun load(): Map<Platform, Credential> = buildMap {
         for (platform in Platform.entries) {
@@ -106,34 +121,40 @@ class SessionRepository @Inject constructor(@ApplicationContext context: Context
                         lastCheckAt = 0L,
                     )
                 }
-                for (p in Platform.entries) {
-                    if (revision != credentialRevision) return@withLock
-                    val cred = creds[p] ?: continue
-                    val adapter = adapters?.get(p) ?: continue
-                    // 仅明确返回 false 或抛出 NeedRelogin 视为失效；网络抖动/限频/解析异常绝不误判掉登录。
-                    val alive: Boolean? = try {
-                        adapter.checkAlive(cred)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: PlatformError.NeedRelogin) {
-                        false
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    // checkAlive 挂起期间可能已退出或换了另一份凭据；不能让旧请求覆盖新状态。
-                    if (revision != credentialRevision) return@withLock
+                // 四大快递平台属于彼此独立的第三方域名，并发探活（4 RTT + 600ms → 1 RTT）。
+                val results = coroutineScope {
+                    Platform.entries.mapNotNull { p ->
+                        val cred = creds[p] ?: return@mapNotNull null
+                        val adapter = adapters?.get(p) ?: return@mapNotNull null
+                        async(Dispatchers.IO) {
+                            // 仅明确返回 false 或抛出 NeedRelogin 视为失效；网络抖动/限频/解析异常绝不误判掉登录。
+                            val alive: Boolean? = try {
+                                adapter.checkAlive(cred)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: PlatformError.NeedRelogin) {
+                                false
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            p to alive
+                        }
+                    }.awaitAll()
+                }
+                if (revision != credentialRevision) return@withLock
+                val checkedAt = System.currentTimeMillis()
+                val updated = _loginStates.value.toMutableMap()
+                results.forEach { (p, alive) ->
                     if (alive != null) {
-                        _loginStates.value = _loginStates.value + (
-                            p to PlatformLoginState(
-                                p,
-                                loggedIn = alive,
-                                needRelogin = !alive,
-                                lastCheckAt = System.currentTimeMillis(),
-                            )
+                        updated[p] = PlatformLoginState(
+                            p,
+                            loggedIn = alive,
+                            needRelogin = !alive,
+                            lastCheckAt = checkedAt,
                         )
                     }
-                    delay(200)
                 }
+                _loginStates.value = updated
             }
         }
     }

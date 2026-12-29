@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.core.designsystem
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -11,7 +13,19 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -439,31 +453,115 @@ fun HyperPageHeader(
 /** Apple Style 全圆角主/次按钮形状（rounded-full）。 */
 val CorporateButtonShape = RoundedCornerShape(AppRadii.Pill)
 
-/** Apple Style 阻尼按压反馈（cubic-bezier(0.25, 0.1, 0.25, 1) + active:scale-[0.98]/[0.96] + 微妙不透明度过渡）。 */
+/**
+ * Apple Style 阻尼按压反馈（基于零重组 ModifierNodeElement）：
+ * - 静止态零 Animatable 分配、零 `composed {}` 子组合开销；
+ * - 按压与松手仅在首次按压时惰性创建单一 Animatable，并直接在 `placeWithLayer` 图层阶段驱动缩放与透明度，零重组零重测。
+ */
 fun Modifier.hyperSpringPress(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.98f,
-    shape: Shape = RoundedCornerShape(AppRadii.Card),
-): Modifier = composed {
+    shape: Shape = CorporateButtonShape,
+): Modifier {
     @Suppress("UNUSED_VARIABLE")
     val ignoredShape = shape
-    val reduceMotion = rememberReduceMotion()
-    if (reduceMotion) return@composed this
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = AppMotion.appleSpec(durationMillis = if (pressed) 140 else 360),
-        label = "apple_press_scale",
+    return this then HyperSpringPressElement(
+        interactionSource = interactionSource,
+        pressedScale = pressedScale,
     )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = AppMotion.appleSpec(durationMillis = if (pressed) 140 else 360),
-        label = "apple_press_alpha",
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-        alpha = pressAlpha
+}
+
+private data class HyperSpringPressElement(
+    val interactionSource: MutableInteractionSource,
+    val pressedScale: Float,
+) : ModifierNodeElement<HyperSpringPressNode>() {
+    override fun create(): HyperSpringPressNode = HyperSpringPressNode(interactionSource, pressedScale)
+
+    override fun update(node: HyperSpringPressNode) {
+        node.updateParams(interactionSource, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "hyperSpringPress"
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class HyperSpringPressNode(
+    private var interactionSource: MutableInteractionSource,
+    private var pressedScale: Float,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+    private var pressAnim: Animatable<Float, AnimationVector1D>? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        animJob?.cancel()
+        animJob = null
+    }
+
+    fun updateParams(newSource: MutableInteractionSource, newScale: Float) {
+        val sourceChanged = interactionSource !== newSource
+        interactionSource = newSource
+        pressedScale = newScale
+        if (sourceChanged && isAttached) {
+            startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        if (currentValueOf(LocalReduceMotion) == true) return@collect
+                        val anim = pressAnim ?: Animatable(0f).also {
+                            pressAnim = it
+                            invalidatePlacement()
+                        }
+                        animJob?.cancel()
+                        animJob = coroutineScope.launch {
+                            anim.animateTo(1f, animationSpec = AppMotion.appleSpec(durationMillis = 140))
+                        }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        val anim = pressAnim ?: return@collect
+                        animJob?.cancel()
+                        animJob = coroutineScope.launch {
+                            anim.animateTo(0f, animationSpec = AppMotion.appleSpec(durationMillis = 360))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val anim = pressAnim
+            if (anim == null) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val p = anim.value
+                    val s = 1f - (1f - pressedScale) * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - 0.10f * p
+                }
+            }
+        }
     }
 }
 
@@ -793,11 +891,13 @@ fun rememberShimmerBrush(): Brush {
     val base = MaterialTheme.colorScheme.surfaceContainerHighest
     if (rememberReduceMotion()) {
         // 静态回退不创建无限过渡，仍保留与普通骨架一致的占位底色。
-        return Brush.linearGradient(
-            colors = listOf(base, base),
-            start = Offset.Zero,
-            end = Offset(1f, 1f),
-        )
+        return remember(base) {
+            Brush.linearGradient(
+                colors = listOf(base, base),
+                start = Offset.Zero,
+                end = Offset(1f, 1f),
+            )
+        }
     }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val progress by transition.animateFloat(
@@ -810,8 +910,9 @@ fun rememberShimmerBrush(): Brush {
         label = "shimmer_offset",
     )
     val highlight = MaterialTheme.colorScheme.surfaceContainerLowest
+    val colors = remember(base, highlight) { listOf(base, highlight, base) }
     return Brush.linearGradient(
-        colors = listOf(base, highlight, base),
+        colors = colors,
         start = Offset(progress - 260f, 0f),
         end = Offset(progress, 260f),
     )

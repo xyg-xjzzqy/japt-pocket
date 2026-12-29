@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -109,6 +111,8 @@ import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -362,7 +366,24 @@ class GradeViewModel @Inject constructor(
                 )
             }
             try {
-                val discovered = gradeRepository.fetchAvailableSemesters()
+                // 并发拉取可选学期列表与全部学期成绩（2 RTT → 1 RTT），两路接口互不依赖。
+                var allProbeError: AppError? = null
+                val (discovered, allGrades) = coroutineScope {
+                    val semestersTask = async { gradeRepository.fetchAvailableSemesters() }
+                    val gradesTask = async {
+                        try {
+                            gradeRepository.fetchGrades("", "")
+                        } catch (e: AppError.Parse) {
+                            allProbeError = e
+                            emptyList()
+                        } catch (e: AppError.Business) {
+                            if (ZfResponseChecks.isPermissionDeniedMessage(e.message.orEmpty())) throw e
+                            allProbeError = e
+                            emptyList()
+                        }
+                    }
+                    semestersTask.await() to gradesTask.await()
+                }
                 ensureActive()
                 if (generation != runGeneration) return@launch
                 if (discovered.isNotEmpty()) {
@@ -370,22 +391,6 @@ class GradeViewModel @Inject constructor(
                         if (generation != runGeneration) cur
                         else cur.copy(semesters = mergeSemesters(discovered, cur.semesters))
                     }
-                }
-
-                // 优先直接爬取全部学期（一次拿全，省去学生猜学期）；若本校接口不支持空 xnm/xqm，则继续尝试具体学期兜底。
-                var allProbeError: AppError? = null
-                val allGrades: List<ZfGrade> = try {
-                    val fetched = gradeRepository.fetchGrades("", "")
-                    ensureActive()
-                    if (generation != runGeneration) return@launch
-                    fetched
-                } catch (e: AppError.Parse) {
-                    allProbeError = e
-                    emptyList()
-                } catch (e: AppError.Business) {
-                    if (ZfResponseChecks.isPermissionDeniedMessage(e.message.orEmpty())) throw e
-                    allProbeError = e
-                    emptyList()
                 }
 
                 if (allGrades.isNotEmpty()) {
@@ -727,6 +732,14 @@ fun GradeScreen(
             else -> filtered
         }
     }
+    val keyedVisibleGrades = remember(visibleGrades) {
+        val seen = HashMap<String, Int>(visibleGrades.size)
+        visibleGrades.map { g ->
+            val base = "${g.xnm}_${g.xqm}_${g.code}_${g.name}_${g.examType}_${g.scoreText}"
+            val occ = seen.merge(base, 1, Int::plus) ?: 1
+            (if (occ == 1) base else "${base}_$occ") to g
+        }
+    }
 
     var showSimulator by remember { mutableStateOf(false) }
 
@@ -893,10 +906,10 @@ fun GradeScreen(
                     )
                 }
             } else {
-                itemsIndexed(
-                    items = visibleGrades,
-                    key = { idx, g -> "${idx}_${g.xnm}_${g.xqm}_${g.code}_${g.name}_${g.examType}" },
-                ) { _, grade ->
+                items(
+                    items = keyedVisibleGrades,
+                    key = { (stableKey, _) -> stableKey },
+                ) { (_, grade) ->
                     GradeItemCard(
                         grade = grade,
                         showSemesterBadge = state.selected.isAll,
@@ -952,9 +965,6 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
     if (points.size < 2) return
 
     val lineColor = MaterialTheme.colorScheme.primary
-    val fillBrush = Brush.verticalGradient(
-        colors = listOf(lineColor.copy(alpha = 0.22f), Color.Transparent),
-    )
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f)
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -970,47 +980,50 @@ private fun GpaTrendChartCard(grades: List<ZfGrade>) {
             )
         }
         Spacer(Modifier.height(12.dp))
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(104.dp),
-        ) {
-            val minG = (points.minOf { it.gpa } - 0.35).coerceAtLeast(0.0)
-            val maxG = (points.maxOf { it.gpa } + 0.35).coerceAtLeast(minG + 0.5)
-            val padY = 14f
-            val usableH = (size.height - padY * 2).coerceAtLeast(1f)
-
-            for (i in 0..2) {
-                val y = padY + usableH * (i / 2f)
-                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-            }
-
-            val coords = points.mapIndexed { idx, pt ->
-                val x = size.width * (idx + 0.5f) / points.size.coerceAtLeast(1)
-                val norm = ((pt.gpa - minG) / (maxG - minG)).toFloat().coerceIn(0f, 1f)
-                val y = padY + usableH * (1f - norm)
-                Offset(x, y)
-            }
-
-            val fillPath = Path().apply {
-                moveTo(coords.first().x, size.height - padY)
-                coords.forEach { lineTo(it.x, it.y) }
-                lineTo(coords.last().x, size.height - padY)
-                close()
-            }
-            drawPath(fillPath, brush = fillBrush)
-
-            val strokePath = Path().apply {
-                coords.forEachIndexed { idx, p ->
-                    if (idx == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
-                }
-            }
-            drawPath(strokePath, color = lineColor, style = Stroke(width = 5f, cap = StrokeCap.Round))
-            coords.forEach { p ->
-                drawCircle(Color.White, radius = 9f, center = p)
-                drawCircle(lineColor, radius = 6f, center = p)
-            }
-        }
+                .height(104.dp)
+                .drawWithCache {
+                    val minG = (points.minOf { it.gpa } - 0.35).coerceAtLeast(0.0)
+                    val maxG = (points.maxOf { it.gpa } + 0.35).coerceAtLeast(minG + 0.5)
+                    val padY = 14f
+                    val usableH = (size.height - padY * 2).coerceAtLeast(1f)
+                    val coords = points.mapIndexed { idx, pt ->
+                        val x = size.width * (idx + 0.5f) / points.size.coerceAtLeast(1)
+                        val norm = ((pt.gpa - minG) / (maxG - minG)).toFloat().coerceIn(0f, 1f)
+                        val y = padY + usableH * (1f - norm)
+                        Offset(x, y)
+                    }
+                    val fillBrush = Brush.verticalGradient(
+                        colors = listOf(lineColor.copy(alpha = 0.22f), Color.Transparent),
+                    )
+                    val fillPath = Path().apply {
+                        moveTo(coords.first().x, size.height - padY)
+                        coords.forEach { lineTo(it.x, it.y) }
+                        lineTo(coords.last().x, size.height - padY)
+                        close()
+                    }
+                    val strokePath = Path().apply {
+                        coords.forEachIndexed { idx, p ->
+                            if (idx == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+                        }
+                    }
+                    val strokeStyle = Stroke(width = 5f, cap = StrokeCap.Round)
+                    onDrawBehind {
+                        for (i in 0..2) {
+                            val y = padY + usableH * (i / 2f)
+                            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                        }
+                        drawPath(fillPath, brush = fillBrush)
+                        drawPath(strokePath, color = lineColor, style = strokeStyle)
+                        coords.forEach { p ->
+                            drawCircle(Color.White, radius = 9f, center = p)
+                            drawCircle(lineColor, radius = 6f, center = p)
+                        }
+                    }
+                },
+        )
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
             points.forEach { pt ->

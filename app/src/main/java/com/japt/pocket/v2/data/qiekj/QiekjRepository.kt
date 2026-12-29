@@ -8,6 +8,8 @@ import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -313,56 +315,71 @@ class QiekjRepository @Inject constructor(
             result.getOrNull()
         }
 
-        val balData: JsonObject? = if (stopForRelogin) null else {
-            val result = refreshAttempt {
-                val obj = postForm("/user/balance", mapOf("shopId" to "", "token" to tk), tk)
-                ensureOk(obj, "刷新胖乖余额失败")
-                requireRefreshDataObject(obj, "账户余额")
-            }
-            currentCoroutineContext().ensureActive()
-            ensureCurrent(req)
-            record(result)
-            result.getOrNull()
-        }
+        var balData: JsonObject? = null
+        var signedNew: Boolean? = null
+        var latestDevices: List<QiekjDevice>? = null
+        var orders: List<QiekjOrderItem>? = null
 
-        val signedNew: Boolean? = if (stopForRelogin) null else {
-            val result = refreshAttempt {
-                val obj = postForm("/signin/todaySignIn", mapOf("token" to tk), tk)
-                ensureOk(obj, "刷新今日签到状态失败")
-                parseTodaySignedIn(obj)
+        if (!stopForRelogin) {
+            // 第一阶段 /user/info 已完成鉴权门控：其余 4 路只读接口并发拉取（5 RTT → 2 RTT），
+            // 仍按固定顺序汇总异常与部分更新语义。
+            val (balRes, signRes, devRes, ordRes) = coroutineScope {
+                val balTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val obj = postForm("/user/balance", mapOf("shopId" to "", "token" to tk), tk)
+                        ensureOk(obj, "刷新胖乖余额失败")
+                        requireRefreshDataObject(obj, "账户余额")
+                    }
+                }
+                val signTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val obj = postForm("/signin/todaySignIn", mapOf("token" to tk), tk)
+                        ensureOk(obj, "刷新今日签到状态失败")
+                        parseTodaySignedIn(obj)
+                    }
+                }
+                val devTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val devObj = postForm("/goods/latestUsed", mapOf("categoryCode" to "", "token" to tk), tk)
+                        ensureOk(devObj, "刷新常用设备失败")
+                        parseDevicesStrict(devObj["data"])
+                    }
+                }
+                val ordTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val ordObj = postForm(
+                            "/order/list",
+                            mapOf("page" to "1", "pageSize" to "20", "displayTag" to "0", "token" to tk),
+                            tk,
+                        )
+                        ensureOk(ordObj, "刷新胖乖订单失败")
+                        parseOrdersStrict(ordObj["data"])
+                    }
+                }
+                listOf(balTask.await(), signTask.await(), devTask.await(), ordTask.await())
             }
             currentCoroutineContext().ensureActive()
             ensureCurrent(req)
-            record(result)
-            result.getOrNull()
-        }
 
-        val latestDevices: List<QiekjDevice>? = if (stopForRelogin) null else {
-            val result = refreshAttempt {
-                val devObj = postForm("/goods/latestUsed", mapOf("categoryCode" to "", "token" to tk), tk)
-                ensureOk(devObj, "刷新常用设备失败")
-                parseDevicesStrict(devObj["data"])
-            }
-            currentCoroutineContext().ensureActive()
-            ensureCurrent(req)
-            record(result)
-            result.getOrNull()
-        }
+            @Suppress("UNCHECKED_CAST")
+            val typedBal = balRes as Result<JsonObject>
+            record(typedBal)
+            balData = typedBal.getOrNull()
 
-        val orders: List<QiekjOrderItem>? = if (stopForRelogin) null else {
-            val result = refreshAttempt {
-                val ordObj = postForm(
-                    "/order/list",
-                    mapOf("page" to "1", "pageSize" to "20", "displayTag" to "0", "token" to tk),
-                    tk,
-                )
-                ensureOk(ordObj, "刷新胖乖订单失败")
-                parseOrdersStrict(ordObj["data"])
-            }
-            currentCoroutineContext().ensureActive()
-            ensureCurrent(req)
-            record(result)
-            result.getOrNull()
+            @Suppress("UNCHECKED_CAST")
+            val typedSign = signRes as Result<Boolean>
+            record(typedSign)
+            signedNew = typedSign.getOrNull()
+
+            @Suppress("UNCHECKED_CAST")
+            val typedDev = devRes as Result<List<QiekjDevice>>
+            record(typedDev)
+            latestDevices = typedDev.getOrNull()
+
+            @Suppress("UNCHECKED_CAST")
+            val typedOrd = ordRes as Result<List<QiekjOrderItem>>
+            record(typedOrd)
+            orders = typedOrd.getOrNull()
         }
 
         currentCoroutineContext().ensureActive()

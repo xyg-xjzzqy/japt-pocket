@@ -2,20 +2,20 @@
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -dontnote kotlinx.serialization.**
 
-# kotlinx.serialization 生成的 $serializer 与 Companion
+# kotlinx.serialization 仅需保留生成的 $serializer 及 @Serializable 类的 Companion.serializer()，
+# 不再锁定全包所有非序列化类与未使用的 data class 辅助方法，释放 R8 深度裁剪与内联。
 -keep,includedescriptorclasses class com.japt.pocket.v2.**$$serializer { *; }
--keepclassmembers class com.japt.pocket.v2.** {
+-keepclassmembers @kotlinx.serialization.Serializable class com.japt.pocket.v2.** {
     *** Companion;
 }
--keepclasseswithmembers class com.japt.pocket.v2.** {
+-keepclasseswithmembers class com.japt.pocket.v2.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
-# Navigation Compose 2.8 @Serializable 路由类型（含 sealed interface 子类）
--keep class com.japt.pocket.v2.feature.navigation.AppDestination { *; }
--keep class com.japt.pocket.v2.feature.navigation.AppDestination$** { *; }
+# Navigation Compose 2.8 @Serializable 路由类型（修正为真实包名 core.navigation，含 sealed interface 子类）
+-keep class com.japt.pocket.v2.core.navigation.AppDestination { *; }
+-keep class com.japt.pocket.v2.core.navigation.AppDestination$** { *; }
 
-# 保护所有序列化数据模型与枚举名（DataStore / Room / EncryptedCacheStore JSON 反序列化）
--keep @kotlinx.serialization.Serializable class com.japt.pocket.v2.** { *; }
+# 保护 @Serializable / DataStore 枚举按名称序列化
 -keepclassmembers enum com.japt.pocket.v2.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);

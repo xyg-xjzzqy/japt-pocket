@@ -202,38 +202,45 @@ fun MorphIcon(
     val reduceMotion = rememberReduceMotion()
     val layoutDirection = LocalLayoutDirection.current
 
-    // Track current settled glyph & active morph plan (supports real-time mid-flight interruption!).
+    // 静态图标快速路径：仅当图标、色调或填充态真实发生变化后才按需分配 Animatable 与协程，
+    // 消除列表中几十个静止图标的无效协程/Animatable 分配。
     var displayedGlyph by remember { mutableStateOf(icon) }
     var activePlan by remember { mutableStateOf<MorphPlan?>(null) }
-    val morphProgress = remember { Animatable(1f) }
-
-    LaunchedEffect(icon, reduceMotion) {
-        if (reduceMotion) {
-            // 即使目标变化刚把 displayedGlyph 提前更新，也必须清掉中途被取消的 plan 并归位，
-            // 否则移除动画开关会让图标永久停在半变形的中间帧。
-            activePlan = null
+    var morphEverTriggered by remember { mutableStateOf(false) }
+    if (icon != displayedGlyph) morphEverTriggered = true
+    val morphProgress = if (morphEverTriggered) {
+        val anim = remember { Animatable(1f) }
+        LaunchedEffect(icon, reduceMotion) {
+            if (reduceMotion) {
+                // 即使目标变化刚把 displayedGlyph 提前更新，也必须清掉中途被取消的 plan 并归位，
+                // 否则移除动画开关会让图标永久停在半变形的中间帧。
+                activePlan = null
+                displayedGlyph = icon
+                anim.snapTo(1f)
+                return@LaunchedEffect
+            }
+            if (icon == displayedGlyph) return@LaunchedEffect
+            // Snapshot current geometry (exact mid-flight state if interrupted, or cached settled glyph plan!).
+            val prevPlan = activePlan
+            activePlan = if (prevPlan != null && anim.value < 0.995f) {
+                MorphIconEngine.planMorph(
+                    MorphIconEngine.evaluate(prevPlan, anim.value),
+                    icon.compiled.sampled,
+                )
+            } else {
+                MorphIconEngine.planMorph(displayedGlyph, icon)
+            }
             displayedGlyph = icon
-            morphProgress.snapTo(1f)
-            return@LaunchedEffect
-        }
-        if (icon == displayedGlyph) return@LaunchedEffect
-        // Snapshot current geometry (exact mid-flight state if interrupted, or cached settled glyph plan!).
-        val prevPlan = activePlan
-        activePlan = if (prevPlan != null && morphProgress.value < 0.995f) {
-            MorphIconEngine.planMorph(
-                MorphIconEngine.evaluate(prevPlan, morphProgress.value),
-                icon.compiled.sampled,
+            anim.snapTo(0f)
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = AppMotion.settleSpec(),
             )
-        } else {
-            MorphIconEngine.planMorph(displayedGlyph, icon)
+            activePlan = null
         }
-        displayedGlyph = icon
-        morphProgress.snapTo(0f)
-        morphProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = AppMotion.settleSpec(),
-        )
-        activePlan = null
+        anim
+    } else {
+        null
     }
 
     // Optional crisp stroke-draw entrance (e.g. Home Hero status icon on initial open).
@@ -254,17 +261,33 @@ fun MorphIcon(
         1f
     }
 
-    // Soft duotone fill alpha & crisp tint transition.
-    val animatedTint by animateColorAsState(
-        targetValue = tint,
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(180),
-        label = "morph_tint",
-    )
-    val animatedFillAlpha by animateFloatAsState(
-        targetValue = if (active) duotoneFillAlpha else 0f,
-        animationSpec = if (reduceMotion) snap() else AppMotion.panelSpec(180),
-        label = "morph_duotone_alpha",
-    )
+    // Soft duotone fill alpha & crisp tint transition (lazy: zero Animatable on static icons).
+    val initialTint = remember { tint }
+    var tintEverChanged by remember { mutableStateOf(false) }
+    if (tint != initialTint) tintEverChanged = true
+    val animatedTint = if (tintEverChanged && !reduceMotion) {
+        animateColorAsState(
+            targetValue = tint,
+            animationSpec = AppMotion.panelSpec(180),
+            label = "morph_tint",
+        ).value
+    } else {
+        tint
+    }
+
+    val targetFillAlpha = if (active) duotoneFillAlpha else 0f
+    val initialFillAlpha = remember { targetFillAlpha }
+    var fillEverChanged by remember { mutableStateOf(false) }
+    if (targetFillAlpha != initialFillAlpha) fillEverChanged = true
+    val animatedFillAlpha = if (fillEverChanged && !reduceMotion) {
+        animateFloatAsState(
+            targetValue = targetFillAlpha,
+            animationSpec = AppMotion.panelSpec(180),
+            label = "morph_duotone_alpha",
+        ).value
+    } else {
+        targetFillAlpha
+    }
 
     // Subtle press spring micro-bounce & micro-tilt only when interactive interactionSource is provided.
     val pressScale: Float
@@ -371,7 +394,7 @@ fun MorphIcon(
             }
         }) {
             val plan = activePlan
-            val progress = morphProgress.value
+            val progress = morphProgress?.value ?: 1f
             val drawTrim = enterDrawProgress
 
             if (plan != null && progress < 0.999f && scratchPath != null && scratchPoints != null) {

@@ -142,8 +142,8 @@ data class UiPrefs(
 
     val visibleDays: List<Int>
         get() {
-            val ordered = (1..7).map { (firstDayOfWeek - 2 + it) % 7 + 1 }
-            return if (showWeekend) ordered else ordered.filter { it <= 5 }
+            val idx = (firstDayOfWeek.coerceIn(1, 7) - 1) * 2 + if (showWeekend) 1 else 0
+            return PRECOMPUTED_VISIBLE_DAYS[idx]
         }
 
     val cellHeightDp: Int
@@ -166,6 +166,16 @@ data class UiPrefs(
             GridDensity.STANDARD -> 9.5f
             GridDensity.COMFORTABLE -> 10.5f
         }
+
+    companion object {
+        // 14 种 (firstDayOfWeek 1..7) × (showWeekend false/true) 预计算表，避免重组时高频分配列表。
+        private val PRECOMPUTED_VISIBLE_DAYS: Array<List<Int>> = Array(14) { idx ->
+            val firstDay = (idx / 2) + 1
+            val includeWeekend = (idx % 2) == 1
+            val ordered = (1..7).map { (firstDay - 2 + it) % 7 + 1 }
+            if (includeWeekend) ordered else ordered.filter { it <= 5 }
+        }
+    }
 }
 
 private val Context.uiPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -197,19 +207,53 @@ class UiPrefsStore @Inject constructor(
         screenPrivacyEnabled = startupMirror.getBoolean(MIRROR_SCREEN_PRIVACY, false),
     )
 
+    private data class StartupMirrorSnapshot(
+        val themePreset: ThemePreset,
+        val schemeVariant: SchemeVariant,
+        val darkMode: DarkMode,
+        val startTab: StartTabPref,
+        val navBarStyle: NavBarStyle,
+        val visualStyle: VisualStyle,
+        val glassMaterialMode: GlassMaterialMode,
+        val reduceTransparency: Boolean,
+        val accentEnabled: Boolean,
+        val screenPrivacyEnabled: Boolean,
+    )
+
+    @Volatile
+    private var lastMirroredStartup: StartupMirrorSnapshot? = null
+
     private fun mirrorStartupPrefs(prefs: UiPrefs) {
-        startupMirror.edit()
-            .putString(MIRROR_THEME_PRESET, prefs.themePreset.name)
-            .putString(MIRROR_SCHEME_VARIANT, prefs.schemeVariant.name)
-            .putString(MIRROR_DARK_MODE, prefs.darkMode.name)
-            .putString(MIRROR_START_TAB, prefs.startTab.name)
-            .putString(MIRROR_NAV_BAR_STYLE, prefs.navBarStyle.name)
-            .putString(MIRROR_VISUAL_STYLE, prefs.visualStyle.name)
-            .putString(MIRROR_GLASS_MATERIAL_MODE, prefs.glassMaterialMode.name)
-            .putBoolean(MIRROR_REDUCE_TRANSPARENCY, prefs.reduceTransparency)
-            .putBoolean(MIRROR_ACCENT_ENABLED, prefs.accentEnabled)
-            .putBoolean(MIRROR_SCREEN_PRIVACY, prefs.screenPrivacyEnabled)
-            .apply()
+        val snap = StartupMirrorSnapshot(
+            themePreset = prefs.themePreset,
+            schemeVariant = prefs.schemeVariant,
+            darkMode = prefs.darkMode,
+            startTab = prefs.startTab,
+            navBarStyle = prefs.navBarStyle,
+            visualStyle = prefs.visualStyle,
+            glassMaterialMode = prefs.glassMaterialMode,
+            reduceTransparency = prefs.reduceTransparency,
+            accentEnabled = prefs.accentEnabled,
+            screenPrivacyEnabled = prefs.screenPrivacyEnabled,
+        )
+        // 仅当 10 个启动镜像字段之一真正变化时才触发 SharedPreferences 落盘，消除多订阅者重复写盘风暴。
+        if (snap == lastMirroredStartup) return
+        synchronized(this) {
+            if (snap == lastMirroredStartup) return
+            lastMirroredStartup = snap
+            startupMirror.edit()
+                .putString(MIRROR_THEME_PRESET, prefs.themePreset.name)
+                .putString(MIRROR_SCHEME_VARIANT, prefs.schemeVariant.name)
+                .putString(MIRROR_DARK_MODE, prefs.darkMode.name)
+                .putString(MIRROR_START_TAB, prefs.startTab.name)
+                .putString(MIRROR_NAV_BAR_STYLE, prefs.navBarStyle.name)
+                .putString(MIRROR_VISUAL_STYLE, prefs.visualStyle.name)
+                .putString(MIRROR_GLASS_MATERIAL_MODE, prefs.glassMaterialMode.name)
+                .putBoolean(MIRROR_REDUCE_TRANSPARENCY, prefs.reduceTransparency)
+                .putBoolean(MIRROR_ACCENT_ENABLED, prefs.accentEnabled)
+                .putBoolean(MIRROR_SCREEN_PRIVACY, prefs.screenPrivacyEnabled)
+                .apply()
+        }
     }
 
     val flow: Flow<UiPrefs> = store.data

@@ -41,6 +41,8 @@ import com.japt.pocket.v2.data.widget.WidgetSnapshotStore
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -227,66 +229,88 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         var sent = 0
         val checkedLabels = mutableListOf<String>()
 
-        // 1. 宿舍低电量预警
-        if (uiPrefs.campusCardModuleEnabled && notifPrefs.campusAlertEnabled) {
-            val existingElec = runCatching { electricityRepository.observeSnapshot().first() }.getOrNull()
-            if (existingElec?.config?.isConfigured == true) {
-                checkedLabels += "电费"
-                val latestSnap = try {
-                    electricityRepository.refresh()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    existingElec
-                }
-                val reading = latestSnap?.latest
-                if (reading != null) {
-                    val decision = synchronized(stateLock) {
-                        val st = readAlertStateLocked()
-                        val d = BackgroundAlertDiffEngine.evaluateElectricityAlert(
-                            remainingKwh = reading.remainingKwh,
-                            roomName = reading.roomFullName,
-                            thresholdKwh = notifPrefs.lowElectricityThresholdKwh,
-                            todayKey = todayKey,
-                            state = st,
-                        )
-                        saveAlertStateLocked(d.nextState)
-                        d
+        // 并发拉取宿舍电费与校园审批/待办（不同上游域），缩短后台 JobService 射频唤醒窗口。
+        val checkElec = uiPrefs.campusCardModuleEnabled && notifPrefs.campusAlertEnabled
+        val checkApproval = notifPrefs.approvalEnabled && authSession.isConnected(AuthKind.CAS)
+
+        val (elecPair, approvalPair) = coroutineScope {
+            val elecTask = if (checkElec) {
+                async {
+                    val existingElec = runCatching { electricityRepository.observeSnapshot().first() }.getOrNull()
+                    if (existingElec?.config?.isConfigured != true) return@async null
+                    val latestSnap = try {
+                        electricityRepository.refresh()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        existingElec
                     }
-                    decision.notification?.let { alert ->
-                        if (!inQuietHours && notificationDispatcher.sendDirectNotification(
-                                category = NotificationCategory.CAMPUS_ALERT,
-                                title = alert.title,
-                                body = alert.body,
-                                targetRoute = NotificationRoute.ELECTRICITY,
-                                smallIconRes = R.drawable.ic_stat_class,
-                                notificationId = NOTIF_ID_ELECTRICITY,
-                            )
-                        ) {
-                            sent++
-                        }
+                    latestSnap
+                }
+            } else {
+                null
+            }
+            val approvalTask = if (checkApproval) {
+                async {
+                    val msgOutcome = try {
+                        messageCenterRepository.refresh()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val affairs = try {
+                        portalAffairRepository.refresh(AffairTab.APPLY)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    msgOutcome to affairs
+                }
+            } else {
+                null
+            }
+            elecTask?.await() to approvalTask?.await()
+        }
+
+        // 1. 宿舍低电量预警
+        if (elecPair != null) {
+            checkedLabels += "电费"
+            val reading = elecPair.latest
+            if (reading != null) {
+                val decision = synchronized(stateLock) {
+                    val st = readAlertStateLocked()
+                    val d = BackgroundAlertDiffEngine.evaluateElectricityAlert(
+                        remainingKwh = reading.remainingKwh,
+                        roomName = reading.roomFullName,
+                        thresholdKwh = notifPrefs.lowElectricityThresholdKwh,
+                        todayKey = todayKey,
+                        state = st,
+                    )
+                    saveAlertStateLocked(d.nextState)
+                    d
+                }
+                decision.notification?.let { alert ->
+                    if (!inQuietHours && notificationDispatcher.sendDirectNotification(
+                            category = NotificationCategory.CAMPUS_ALERT,
+                            title = alert.title,
+                            body = alert.body,
+                            targetRoute = NotificationRoute.ELECTRICITY,
+                            smallIconRes = R.drawable.ic_stat_class,
+                            notificationId = NOTIF_ID_ELECTRICITY,
+                        )
+                    ) {
+                        sent++
                     }
                 }
             }
         }
 
         // 2. 审批进度与校园待办变更
-        if (notifPrefs.approvalEnabled && authSession.isConnected(AuthKind.CAS)) {
+        if (approvalPair != null) {
             checkedLabels += "审批待办"
-            val msgOutcome = try {
-                messageCenterRepository.refresh()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            val affairs = try {
-                portalAffairRepository.refresh(AffairTab.APPLY)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
+            val (msgOutcome, affairs) = approvalPair
             if (msgOutcome != null || affairs != null) {
                 val todos = msgOutcome?.snapshot?.todos.orEmpty().map {
                     ApprovalTodoSnapshot(id = it.id, title = it.title)

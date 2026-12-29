@@ -62,9 +62,11 @@ import com.japt.pocket.v2.data.widget.ParcelWidgetSnapshot
 import com.japt.pocket.v2.data.widget.WidgetSnapshotStore
 import com.japt.pocket.v2.domain.chat.ChatGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -131,7 +133,7 @@ class UnifiedInboxViewModel @Inject constructor(
             uiPrefs = uiPrefs,
             chatSignedIn = uiPrefs.chatEnabled && runCatching { chatGateway.currentSession() != null }.getOrDefault(false),
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.IO).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = UnifiedLocalSourcesState(),

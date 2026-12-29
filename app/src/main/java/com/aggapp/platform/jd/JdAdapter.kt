@@ -47,7 +47,7 @@ class JdAdapter @Inject constructor(
 
     /** 纯 JVM 模块直连京东 LOP 网关，单一 OkHttpClient 复用连接池 */
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.aggapp.platform.api.AggHttpPool.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)

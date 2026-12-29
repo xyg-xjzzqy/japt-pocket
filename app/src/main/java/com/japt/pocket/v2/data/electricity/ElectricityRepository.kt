@@ -16,6 +16,9 @@ import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -1093,11 +1096,11 @@ class ElectricityRepository @Inject constructor(
      * 使用独立临时 CookieJar 维持 `acw_tc`/`SERVERID`，自动分离电表与同宿舍预付费水表；
      * 水表按各自 roomVerify 记录，绝不把 A 表的水表挂到 B 表。
      */
-    private fun querySwaeAllBoundMeters(
+    private suspend fun querySwaeAllBoundMeters(
         schoolCode: String,
         studentAccount: String,
         lease: RepoLease? = null,
-    ): SwaeBoundBundle {
+    ): SwaeBoundBundle = coroutineScope {
         if (lease != null && !lease.isValid()) throw StaleSessionException()
         val swaeHttp = baseHttp.newBuilder().cookieJar(MemoryCookieJar()).build()
         val bindParam = buildJsonObject {
@@ -1112,37 +1115,46 @@ class ElectricityRepository @Inject constructor(
         val bindRaw = executeText(swaeHttp, swaePostRequest(bindUrl.toString()), "智能水电查询绑定房间失败")
         if (lease != null && !lease.isValid()) throw StaleSessionException()
         val boundRooms = parseGetBindRoomResponse(bindRaw)
-        if (boundRooms.isEmpty()) return SwaeBoundBundle(emptyList(), null)
+        if (boundRooms.isEmpty()) return@coroutineScope SwaeBoundBundle(emptyList(), null)
+
+        // 多块绑定电表（照明 + 空调等）并发拉取详情，按原始顺序归集结果与各自归属水表。
+        val meterResults = boundRooms.map { baseMeter ->
+            async(Dispatchers.IO) {
+                if (baseMeter.roomVerify.isBlank()) {
+                    baseMeter to null
+                } else {
+                    if (lease != null && !lease.isValid()) throw StaleSessionException()
+                    // 单表详情失败直接抛出：不拿绑定列表里的残缺字段冒充一次成功刷新。
+                    val idx = queryViaSwaeIndex(
+                        lease = lease,
+                        schoolCode = schoolCode,
+                        roomVerify = baseMeter.roomVerify,
+                        studentAccount = studentAccount,
+                        fallbackName = baseMeter.roomName,
+                        client = swaeHttp,
+                    )
+                    val enriched = baseMeter.copy(
+                        roomName = idx.reading.roomFullName.ifBlank { baseMeter.roomName },
+                        remainingKwh = idx.reading.remainingKwh,
+                        todayUseKwh = idx.reading.todayUseKwh ?: baseMeter.todayUseKwh,
+                        unitPriceYuan = idx.reading.unitPriceYuan ?: baseMeter.unitPriceYuan,
+                        statusLabel = idx.reading.lineStatusLabel.ifBlank { baseMeter.statusLabel },
+                        weeklyDailyUses = idx.weekly,
+                    )
+                    enriched to idx.waterMeter
+                }
+            }
+        }.awaitAll()
 
         val waterByMeter = LinkedHashMap<String, DormWaterMeter>()
-        val enrichedMeters = boundRooms.map { baseMeter ->
-            if (baseMeter.roomVerify.isBlank()) {
-                baseMeter
-            } else {
-                if (lease != null && !lease.isValid()) throw StaleSessionException()
-                // 单表详情失败直接抛出：不拿绑定列表里的残缺字段冒充一次成功刷新。
-                val idx = queryViaSwaeIndex(
-                    lease = lease,
-                    schoolCode = schoolCode,
-                    roomVerify = baseMeter.roomVerify,
-                    studentAccount = studentAccount,
-                    fallbackName = baseMeter.roomName,
-                    client = swaeHttp,
-                )
-                if (idx.waterMeter != null) {
-                    waterByMeter[baseMeter.roomVerify] = idx.waterMeter
-                }
-                baseMeter.copy(
-                    roomName = idx.reading.roomFullName.ifBlank { baseMeter.roomName },
-                    remainingKwh = idx.reading.remainingKwh,
-                    todayUseKwh = idx.reading.todayUseKwh ?: baseMeter.todayUseKwh,
-                    unitPriceYuan = idx.reading.unitPriceYuan ?: baseMeter.unitPriceYuan,
-                    statusLabel = idx.reading.lineStatusLabel.ifBlank { baseMeter.statusLabel },
-                    weeklyDailyUses = idx.weekly,
-                )
+        val enrichedMeters = ArrayList<BoundDormMeter>(meterResults.size)
+        meterResults.forEach { (meter, water) ->
+            enrichedMeters.add(meter)
+            if (water != null && meter.roomVerify.isNotBlank()) {
+                waterByMeter[meter.roomVerify] = water
             }
         }
-        return SwaeBoundBundle(enrichedMeters, waterByMeter.values.firstOrNull(), waterByMeter)
+        SwaeBoundBundle(enrichedMeters, waterByMeter.values.firstOrNull(), waterByMeter)
     }
 
     private fun queryViaSwaeIndex(

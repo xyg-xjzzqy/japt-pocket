@@ -461,15 +461,22 @@ fun AppNavHost(
                             val isActive = tab == selectedTopTab
                             val isLeaving = tab == leavingTab && !isActive
                             val isVisible = isActive || isLeaving
+                            val measuredOnce = remember { BooleanArray(1) }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (isActive) 1f else 0f)
                                     .layout { measurable, constraints ->
-                                        val placeable = measurable.measure(constraints)
-                                        layout(constraints.maxWidth, constraints.maxHeight) {
-                                            if (isVisible) {
-                                                placeable.place(0, 0)
+                                        // 离屏隐藏页签完成首次预热测量后不再随父容器布局反复重测，切回可见时再恢复正常测量。
+                                        if (!isVisible && measuredOnce[0]) {
+                                            layout(0, 0) {}
+                                        } else {
+                                            val placeable = measurable.measure(constraints)
+                                            measuredOnce[0] = true
+                                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                                if (isVisible) {
+                                                    placeable.place(0, 0)
+                                                }
                                             }
                                         }
                                     }
@@ -502,6 +509,7 @@ fun AppNavHost(
                                     )
                                     TopLevelTab.SCHEDULE -> ScheduleScreen(
                                         jumpToCurrentWeekTick = scheduleJumpCurrentWeekTick,
+                                        isTabActive = isActive && showBottomBar,
                                         onOpenLogin = ::openLogin,
                                         onOpenSettings = { navController.navigate(AppDestination.ScheduleSettings) },
                                     )

@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -428,16 +429,17 @@ internal fun HomeHeroWidgetStack(
                     }
                 },
         ) {
+            // 仅在滑动越过 0 符号位时触发一次重组；拖动和回弹过程 100% 停留在 GPU graphicsLayer 绘制阶段。
+            val dragDeltaSign by remember { derivedStateOf { if (dragFraction < 0f) -1 else 1 } }
             val incomingIndex = homeHeroDeckLoopedIndex(
                 currentIndex = selectedIndex,
-                delta = if (dragFraction < 0f) -1 else 1,
+                delta = dragDeltaSign,
                 pageCount = pages.size,
             )
             pages.forEachIndexed { page, kind ->
                 key(kind) {
                     val isCurrent = page == selectedIndex
                     val isIncoming = !isCurrent && page == incomingIndex
-                    val pxHeight = deckHeightPx
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -450,6 +452,7 @@ internal fun HomeHeroWidgetStack(
                             )
                             .graphicsLayer {
                                 val fraction = dragFraction
+                                val pxHeight = if (deckHeightPx > 0f) deckHeightPx else size.height
                                 when {
                                     isCurrent -> {
                                         val progress = fraction.absoluteValue.coerceIn(0f, 1f)

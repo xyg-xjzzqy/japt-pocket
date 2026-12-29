@@ -75,14 +75,16 @@ class SfAdapter @Inject constructor() : PlatformAdapter {
 
     private val json = Json.Default
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor(com.aggapp.platform.api.NetDebug.interceptor)
-        .build()
+    private val http: OkHttpClient by lazy {
+        com.aggapp.platform.api.AggHttpPool.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor(com.aggapp.platform.api.NetDebug.interceptor)
+            .build()
+    }
 
     /** MIMP H5 独立登录直连客户端（新主链路，sf.md §2.5/§4.4） */
-    private val mimp = SfMimpClient(http)
+    private val mimp: SfMimpClient by lazy { SfMimpClient(http) }
 
     /** 滑动续期后的最新 MIMP Cookie 缓存（key = 初始 Credential.token），避免重复使用过期 sessionId。 */
     private val refreshedMimpCookies = ConcurrentHashMap<String, String>()

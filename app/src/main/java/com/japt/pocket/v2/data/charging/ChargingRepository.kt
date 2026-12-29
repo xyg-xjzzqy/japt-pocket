@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -46,16 +48,24 @@ import javax.inject.Singleton
 @Singleton
 class ChargingRepository internal constructor(
     private val tokenStore: TokenStore,
-    private val client: OkHttpClient,
+    clientProvider: () -> OkHttpClient,
     private val baseUrl: HttpUrl,
 ) : ChargingGateway {
+
+    internal constructor(
+        tokenStore: TokenStore,
+        client: OkHttpClient,
+        baseUrl: HttpUrl,
+    ) : this(tokenStore, { client }, baseUrl)
 
     @Inject
     constructor(tokenStore: TokenStore) : this(
         tokenStore = tokenStore,
-        client = NetworkClientFactory.chargingClient(),
+        clientProvider = { NetworkClientFactory.chargingClient() },
         baseUrl = requireNotNull("https://wemp.issks.com".toHttpUrlOrNull()),
     )
+
+    private val client: OkHttpClient by lazy(clientProvider)
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val sessionLock = Any()
@@ -129,40 +139,43 @@ class ChargingRepository internal constructor(
             val outlets = payload { ChargingParser.parseStationOutlets(rawList) }
             if (outlets.isEmpty()) return@withContext emptyList()
             val token = savedToken()
+            val outletGate = Semaphore(OUTLET_QUERY_CONCURRENCY)
             coroutineScope {
                 outlets.map { outlet ->
                     async {
-                        try {
-                            val url = baseUrl.newBuilder()
-                                .addPathSegments("charge/v1/charging/outlet")
-                                .addPathSegment(outlet.outletNo)
-                                .build()
-                            val builder = Request.Builder().url(url).get()
-                            if (token != null) {
-                                applyOfficialHeaders(builder, token)
-                            } else {
-                                builder.header("Accept", "application/json")
+                        outletGate.withPermit {
+                            try {
+                                val url = baseUrl.newBuilder()
+                                    .addPathSegments("charge/v1/charging/outlet")
+                                    .addPathSegment(outlet.outletNo)
+                                    .build()
+                                val builder = Request.Builder().url(url).get()
+                                if (token != null) {
+                                    applyOfficialHeaders(builder, token)
+                                } else {
+                                    builder.header("Accept", "application/json")
+                                }
+                                val raw = execute(builder.build())
+                                payload { ChargingParser.parseOutletStatus(raw, outlet) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: ChargingException) {
+                                // 令牌过期必须告知界面重新登录，不能被当作单个插座的“状态未知”吞掉。
+                                if (e.authExpired) throw e
+                                ChargingOutletStatus(
+                                    outletNo = outlet.outletNo,
+                                    serialNo = outlet.serialNo,
+                                    name = outlet.name,
+                                    availability = OutletAvailability.UNKNOWN,
+                                )
+                            } catch (_: Exception) {
+                                ChargingOutletStatus(
+                                    outletNo = outlet.outletNo,
+                                    serialNo = outlet.serialNo,
+                                    name = outlet.name,
+                                    availability = OutletAvailability.UNKNOWN,
+                                )
                             }
-                            val raw = execute(builder.build())
-                            payload { ChargingParser.parseOutletStatus(raw, outlet) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: ChargingException) {
-                            // 令牌过期必须告知界面重新登录，不能被当作单个插座的“状态未知”吞掉。
-                            if (e.authExpired) throw e
-                            ChargingOutletStatus(
-                                outletNo = outlet.outletNo,
-                                serialNo = outlet.serialNo,
-                                name = outlet.name,
-                                availability = OutletAvailability.UNKNOWN,
-                            )
-                        } catch (_: Exception) {
-                            ChargingOutletStatus(
-                                outletNo = outlet.outletNo,
-                                serialNo = outlet.serialNo,
-                                name = outlet.name,
-                                availability = OutletAvailability.UNKNOWN,
-                            )
                         }
                     }
                 }.awaitAll()
@@ -441,6 +454,7 @@ class ChargingRepository internal constructor(
                 "ABI/arm64 MiniProgramEnv/android"
         private const val SECRET_TOKEN = "issks_charge_token"
         private const val SECRET_MOBILE = "issks_charge_mobile"
+        private const val OUTLET_QUERY_CONCURRENCY = 4
         private const val SECRET_LAST_RECORD = "issks_charge_last_record"
         private val CAMPUS_LOCATION = GeoPoint(latitude = 27.0974747, longitude = 114.9190854)
     }

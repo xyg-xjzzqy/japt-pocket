@@ -11,6 +11,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -281,9 +283,16 @@ class QzxyRepository @Inject constructor(
             AccountRequest(baseSession, epoch)
         }
 
-        // 顺带拉取学校名与多项目账户映射（不阻断登录成功）
-        val projects = runCatching { fetchProjectAccounts(baseSession) }.getOrDefault(emptyMap())
-        val schoolName = runCatching { fetchSchoolName(baseSession) }.getOrDefault("")
+        // 并发拉取学校名与多项目账户映射（不阻断登录成功）
+        val (projects, schoolName) = coroutineScope {
+            val projectsTask = async(Dispatchers.IO) {
+                runCatching { fetchProjectAccounts(baseSession) }.getOrDefault(emptyMap())
+            }
+            val schoolTask = async(Dispatchers.IO) {
+                runCatching { fetchSchoolName(baseSession) }.getOrDefault("")
+            }
+            projectsTask.await() to schoolTask.await()
+        }
         ensureLoginAttempt(attempt)
         val enriched = baseSession.copy(
             schoolName = schoolName.ifBlank { baseSession.schoolName },
@@ -347,87 +356,96 @@ class QzxyRepository @Inject constructor(
         var campusOk = false
         var campusSignedNew = false
         var campusYuanNew: Double? = null
-        if (!stopForRelogin) {
-            val result = refreshAttempt {
-                val obj = getAuthed("/settlement/campus/userInfo", s)
-                if (isUnsupportedCampusPayment(obj)) {
-                    // 学校没有接入一卡通免密支付时，该接口会返回 errorCode=12。
-                    // 这是账户在该项目的稳定能力缺失，不是会话/网络故障，也不影响趣智钱包、使用码和账单。
-                    null
-                } else {
-                    ensureSuccess(obj, "获取校园卡信息失败")
-                    parseCampusCardState(obj)
-                }
-            }.also {
-                currentCoroutineContext().ensureActive()
-                ensureCurrent(req)
-                record(it)
-            }
-            if (result.isSuccess) {
-                campusOk = true
-                // 与官方客户端一致：此配置不可用时清除旧的一卡通展示，回退到真实趣智钱包余额。
-                // 仅清除该项快照；不把“未接入一卡通”扩散成全页刷新失败。
-                val state = result.getOrNull()
-                campusSignedNew = state?.first ?: false
-                campusYuanNew = state?.second
-            }
-        }
-
         var useCodeOk = false
         var useCodeNew: QzxyUseCode? = null
-        if (!stopForRelogin) {
-            val result = refreshAttempt {
-                val obj = getAuthed("/account/useCode/new", s)
-                ensureSuccess(obj, "获取使用码失败")
-                parseUseCodeResponse(obj)
-            }.also {
-                currentCoroutineContext().ensureActive()
-                ensureCurrent(req)
-                record(it)
-            }
-            if (result.isSuccess) {
-                useCodeOk = true
-                useCodeNew = result.getOrThrow()
-            }
-        }
-
         var billsOk = false
         var billsNew: List<QzxyBillItem> = emptyList()
+
         if (!stopForRelogin) {
+            // 第一阶段钱包请求已验证会话有效：剩余 4 路独立只读请求并发拉取（5 RTT → 2 RTT），
+            // 按固定顺序归集结果与异常，完整保持单段失败保留旧缓存的语义。
             val ymNow = YearMonth.now()
             val ymPrev = ymNow.minusMonths(1)
             val fmt = DateTimeFormatter.ofPattern("yyyy-MM")
-            val collected = mutableListOf<QzxyBillItem>()
-            var billsFailed = false
-            for (ym in listOf(ymNow, ymPrev)) {
-                currentCoroutineContext().ensureActive()
-                ensureCurrent(req)
-                val result = refreshAttempt {
-                    val bObj = getAuthed(
-                        "/order/query/account/bill/list",
-                        s,
-                        extraQuery = mapOf("month" to ym.format(fmt), "billRequestType" to "2"),
-                    )
-                    ensureSuccess(bObj, "获取消费账单失败")
-                    parseBillsResponse(bObj)
-                }
-                currentCoroutineContext().ensureActive()
-                ensureCurrent(req)
-                val error = result.exceptionOrNull()
-                if (error != null) {
-                    billsFailed = true
-                    failures += error
-                    if (error is AppError.ReLoginRequired) {
-                        stopForRelogin = true
-                        break
+            val (campusResult, useCodeResult, billNowResult, billPrevResult) = coroutineScope {
+                val campusTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val obj = getAuthed("/settlement/campus/userInfo", s)
+                        if (isUnsupportedCampusPayment(obj)) {
+                            // 学校没有接入一卡通免密支付时，该接口会返回 errorCode=12。
+                            // 这是账户在该项目的稳定能力缺失，不是会话/网络故障，也不影响趣智钱包、使用码和账单。
+                            null
+                        } else {
+                            ensureSuccess(obj, "获取校园卡信息失败")
+                            parseCampusCardState(obj)
+                        }
                     }
-                } else {
-                    collected += result.getOrThrow()
                 }
+                val useCodeTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val obj = getAuthed("/account/useCode/new", s)
+                        ensureSuccess(obj, "获取使用码失败")
+                        parseUseCodeResponse(obj)
+                    }
+                }
+                val billNowTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val bObj = getAuthed(
+                            "/order/query/account/bill/list",
+                            s,
+                            extraQuery = mapOf("month" to ymNow.format(fmt), "billRequestType" to "2"),
+                        )
+                        ensureSuccess(bObj, "获取消费账单失败")
+                        parseBillsResponse(bObj)
+                    }
+                }
+                val billPrevTask = async(Dispatchers.IO) {
+                    refreshAttempt {
+                        val bObj = getAuthed(
+                            "/order/query/account/bill/list",
+                            s,
+                            extraQuery = mapOf("month" to ymPrev.format(fmt), "billRequestType" to "2"),
+                        )
+                        ensureSuccess(bObj, "获取消费账单失败")
+                        parseBillsResponse(bObj)
+                    }
+                }
+                listOf(campusTask.await(), useCodeTask.await(), billNowTask.await(), billPrevTask.await())
             }
-            if (!billsFailed) {
+
+            currentCoroutineContext().ensureActive()
+            ensureCurrent(req)
+
+            @Suppress("UNCHECKED_CAST")
+            val typedCampus = campusResult as Result<Pair<Boolean, Double?>?>
+            record(typedCampus)
+            if (typedCampus.isSuccess) {
+                campusOk = true
+                // 与官方客户端一致：此配置不可用时清除旧的一卡通展示，回退到真实趣智钱包余额。
+                // 仅清除该项快照；不把“未接入一卡通”扩散成全页刷新失败。
+                val state = typedCampus.getOrNull()
+                campusSignedNew = state?.first ?: false
+                campusYuanNew = state?.second
+            }
+
+            @Suppress("UNCHECKED_CAST")
+            val typedUseCode = useCodeResult as Result<QzxyUseCode?>
+            record(typedUseCode)
+            if (typedUseCode.isSuccess) {
+                useCodeOk = true
+                useCodeNew = typedUseCode.getOrThrow()
+            }
+
+            @Suppress("UNCHECKED_CAST")
+            val typedBillNow = billNowResult as Result<List<QzxyBillItem>>
+            @Suppress("UNCHECKED_CAST")
+            val typedBillPrev = billPrevResult as Result<List<QzxyBillItem>>
+            record(typedBillNow)
+            record(typedBillPrev)
+            if (typedBillNow.isSuccess && typedBillPrev.isSuccess) {
                 billsOk = true
-                billsNew = collected.distinctBy { "${it.orderId}_${it.consumeDate}" }
+                billsNew = (typedBillNow.getOrThrow() + typedBillPrev.getOrThrow())
+                    .distinctBy { "${it.orderId}_${it.consumeDate}" }
             }
         }
 

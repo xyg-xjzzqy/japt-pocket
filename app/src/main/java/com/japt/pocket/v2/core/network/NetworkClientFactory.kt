@@ -4,6 +4,8 @@ import android.os.Build
 import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
 import com.japt.pocket.v2.core.diagnostics.sanitizeDiagnosticPath
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -165,10 +167,28 @@ internal object NetworkClientFactory {
         }
     }
 
+    /**
+     * 进程级共享 OkHttp 根客户端：全应用所有业务客户端通过 `newBuilder()` 派生，
+     * 共享同一套 ConnectionPool 与 Dispatcher 线程池，同时保持各自的 CookieJar、TLS 固定证书、
+     * 拦截器与超时完全隔离（符合 OkHttp 官方最佳实践，消除 10+ 冗余连接池/线程池）。
+     */
+    private val sharedRootClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 8
+        }
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .dispatcher(dispatcher)
+            .build()
+    }
+
+    internal fun sharedNewBuilder(): OkHttpClient.Builder = sharedRootClient.newBuilder()
+
     private fun baseBuilder(
         minIntervalMs: Long = 250,
         transportRetries: Int = 0,
-    ): OkHttpClient.Builder = OkHttpClient.Builder()
+    ): OkHttpClient.Builder = sharedRootClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)

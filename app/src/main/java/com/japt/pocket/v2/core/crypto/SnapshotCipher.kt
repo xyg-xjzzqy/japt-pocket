@@ -23,44 +23,71 @@ interface TextCipher {
 @Singleton
 class AndroidKeystoreCipher @Inject constructor() : TextCipher {
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     override fun encrypt(plainText: String): String {
+        val plainBytes = plainText.toByteArray(Charsets.UTF_8)
+        return try {
+            encryptWithKey(getOrCreateKey(), plainBytes)
+        } catch (e: java.security.GeneralSecurityException) {
+            cachedKey = null
+            encryptWithKey(getOrCreateKey(), plainBytes)
+        }
+    }
+
+    override fun decrypt(cipherText: String): String? {
+        val combined = runCatching { Base64.getDecoder().decode(cipherText) }.getOrNull() ?: return null
+        if (combined.size <= IV_BYTES) return null
+        val iv = combined.copyOfRange(0, IV_BYTES)
+        val body = combined.copyOfRange(IV_BYTES, combined.size)
+        return runCatching { decryptWithKey(getOrCreateKey(), iv, body) }.getOrElse {
+            // 若缓存密钥句柄失效，刷新一次 Keystore 密钥句柄后重试解密。
+            cachedKey = null
+            runCatching { decryptWithKey(getOrCreateKey(), iv, body) }.getOrNull()
+        }
+    }
+
+    private fun encryptWithKey(key: SecretKey, plainBytes: ByteArray): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
-        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plainBytes)
         val combined = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
         return Base64.getEncoder().encodeToString(combined)
     }
 
-    override fun decrypt(cipherText: String): String? = runCatching {
-        val combined = Base64.getDecoder().decode(cipherText)
-        if (combined.size <= IV_BYTES) return null
-        val iv = combined.copyOfRange(0, IV_BYTES)
-        val body = combined.copyOfRange(IV_BYTES, combined.size)
+    private fun decryptWithKey(key: SecretKey, iv: ByteArray, body: ByteArray): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
-        String(cipher.doFinal(body), Charsets.UTF_8)
-    }.getOrNull()
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        return String(cipher.doFinal(body), Charsets.UTF_8)
+    }
 
-    @Synchronized
     private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = runCatching { keyStore.getKey(KEY_ALIAS, null) as? SecretKey }.getOrNull()
-        if (existing != null) return existing
+        cachedKey?.let { return it }
+        synchronized(this) {
+            cachedKey?.let { return it }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = runCatching { keyStore.getKey(KEY_ALIAS, null) as? SecretKey }.getOrNull()
+            if (existing != null) {
+                cachedKey = existing
+                return existing
+            }
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            generator.init(spec)
+            return generator.generateKey().also { cachedKey = it }
+        }
     }
 
     private companion object {

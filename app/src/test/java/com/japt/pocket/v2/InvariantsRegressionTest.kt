@@ -233,7 +233,7 @@ class InvariantsRegressionTest {
             .build()
 
         val repo = ChargingRepository(store, client, "https://wemp.issks.com".toHttpUrl())
-        val staleRefresh = async { repo.refreshAccount() }
+        val staleRefresh = async { runCatching { repo.refreshAccount() } }
         refreshEntered.await()
 
         // 退出并用另一手机号重登，但服务端恰巧签发了相同的 token（ABA）。

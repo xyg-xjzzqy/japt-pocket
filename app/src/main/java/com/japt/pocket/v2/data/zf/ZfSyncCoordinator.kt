@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapLatest
@@ -156,10 +158,21 @@ class ZfSyncCoordinator @Inject constructor(
             fallbackYear = ZfGradeParser.currentAcademicYear(LocalDate.now()),
         )
 
-        // 2. 网络阶段：校历、课表、学籍全部先拉取并校验；这一步任何失败都不会触碰 Room 或缓存。
-        val calendar = capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
-            ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
-        val rawKb = zfClient.fetchKb(target.xnm, target.xqm)
+        // 2. 网络阶段：校历、课表（以及强制刷新时的学籍）并发拉取并校验；任何失败都不会触碰 Room 或缓存。
+        val cachedProfile = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
+        val (calendar, rawKb, prefetchedDetailProfile) = coroutineScope {
+            val calendarTask = async {
+                capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
+                    ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+            }
+            val kbTask = async { zfClient.fetchKb(target.xnm, target.xqm) }
+            val profileTask = if (forceProfileRefresh) {
+                async { capture { zfClient.fetchStudentProfile() }.getOrNull() }
+            } else {
+                null
+            }
+            Triple(calendarTask.await(), kbTask.await(), profileTask?.await())
+        }
         val parsedKb = ZfScheduleParser.parseChecked(rawKb)
         val entries = when (parsedKb) {
             is ZfRowsResult.Data -> parsedKb.value
@@ -168,20 +181,22 @@ class ZfSyncCoordinator @Inject constructor(
 
         // 3. 从课表响应 xsxx 提取学生元数据，并按需补全 N100801 学院/学籍状态
         val kbProfile = ZfAcademicParser.parseStudentProfileFromKbJson(rawKb)
-        val cachedProfile = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
         var mergedProfile = when {
             kbProfile != null && cachedProfile != null -> kbProfile.mergeWith(cachedProfile)
             kbProfile != null -> kbProfile
             else -> cachedProfile
         }
-        if (forceProfileRefresh || mergedProfile == null || mergedProfile.college.isBlank()) {
-            val detailProfile = capture { zfClient.fetchStudentProfile() }.getOrNull()
-            if (detailProfile != null) {
-                mergedProfile = if (mergedProfile != null) {
-                    detailProfile.mergeWith(mergedProfile)
-                } else {
-                    detailProfile
-                }
+        val detailProfile = when {
+            forceProfileRefresh -> prefetchedDetailProfile
+            mergedProfile == null || mergedProfile.college.isBlank() ->
+                capture { zfClient.fetchStudentProfile() }.getOrNull()
+            else -> null
+        }
+        if (detailProfile != null) {
+            mergedProfile = if (mergedProfile != null) {
+                detailProfile.mergeWith(mergedProfile)
+            } else {
+                detailProfile
             }
         }
 
@@ -285,20 +300,29 @@ class ZfSyncCoordinator @Inject constructor(
         }
         val target = ZfSyncPolicy.resolveTarget(activeTerm, active, ZfGradeParser.currentAcademicYear(LocalDate.now()))
         val cached = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
-        val cal = capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
-            ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
-        val detail = capture { zfClient.fetchStudentProfile() }.getOrNull()
+        // 5 路独立教务只读查询并发拉取（6 RTT → 2 RTT），所有写入仍在归属锁与代次校验下串行提交。
+        val (cal, detail, enrolledRes, evalRes, warnRes) = coroutineScope {
+            val calTask = async {
+                capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
+                    ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+            }
+            val detailTask = async { capture { zfClient.fetchStudentProfile() }.getOrNull() }
+            val enrolledTask = async { capture { zfClient.fetchEnrolledCourses(target.xnm, target.xqm) } }
+            val evalTask = async { capture { zfClient.fetchEvalPendingCount() } }
+            val warnTask = async { capture { zfClient.fetchAcademicWarnings() } }
+            AcademicFetchBundle(
+                calendar = calTask.await(),
+                profile = detailTask.await(),
+                enrolled = enrolledTask.await(),
+                eval = evalTask.await(),
+                warnings = warnTask.await(),
+            )
+        }
         val merged = when {
             detail != null && cached != null -> detail.mergeWith(cached)
             detail != null -> detail
             else -> cached
         }
-
-        // 本期选课清单（N255010 JSON）：只有接口明确成功才写入；失败保留旧快照，稍后向界面抛错。
-        val enrolledRes = capture { zfClient.fetchEnrolledCourses(target.xnm, target.xqm) }
-        // 评教任务与学业预警（N401605 / N105505 JSON）：分别记录是否真正校验成功，失败不伪造 0/无预警。
-        val evalRes = capture { zfClient.fetchEvalPendingCount() }
-        val warnRes = capture { zfClient.fetchAcademicWarnings() }
         val now = System.currentTimeMillis()
 
         cacheStore.withZfScheduleOwner(scope.owner, validate = scope::requireCurrent) {
@@ -383,6 +407,14 @@ class ZfSyncCoordinator @Inject constructor(
 
     private fun accountChanged(): CancellationException =
         CancellationException("教务账号已切换或退出，本次同步已取消。")
+
+    private data class AcademicFetchBundle(
+        val calendar: ZfCalendarInfo?,
+        val profile: ZfStudentProfile?,
+        val enrolled: Result<List<ZfEnrolledCourse>>,
+        val eval: Result<Int>,
+        val warnings: Result<List<String>>,
+    )
 
     private data class PublishedIdentity(
         val info: AuthAccountInfo,

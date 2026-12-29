@@ -11,14 +11,17 @@ import org.json.JSONObject
  * Keystore 主密钥 + EncryptedSharedPreferences；值序列化为 JSON（token + extra）。
  */
 class CredentialStore(context: Context) {
+    private val appContext = context.applicationContext
 
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "agg_credentials",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        EncryptedSharedPreferences.create(
+            appContext,
+            "agg_credentials",
+            MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }
 
     fun save(cred: SavedCredential) {
         val json = JSONObject().apply {

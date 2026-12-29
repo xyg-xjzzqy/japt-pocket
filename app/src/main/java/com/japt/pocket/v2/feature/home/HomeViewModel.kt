@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -182,38 +183,66 @@ class HomeViewModel @Inject constructor(
     private var lastCasAccountEpoch: Long? = null
     private var lastZfVersion: Long = Long.MIN_VALUE
 
-    private val courseFocusFlow = combine(
+    private data class DailySessionsCache(
+        val today: java.time.LocalDate? = null,
+        val todaySessions: List<CourseSession> = emptyList(),
+        val tomorrowSessions: List<CourseSession> = emptyList(),
+        val localWeek: Int = 0,
+        val totalWeeks: Int = 18,
+        val hasAnyCourseInSemester: Boolean = false,
+    )
+
+    private val currentDayFlow = clockTick
+        .map { CampusTime.todayAt(it) }
+        .distinctUntilChanged()
+
+    /** 仅当学期、课表、作息或自然日变化时重算今日/明日课表；每分钟时钟推进不再重复展开全学期课程。 */
+    private val dailySessionsFlow = combine(
         scheduleRepository.activeSemester,
         scheduleRepository.activeCourses,
         scheduleRepository.timeTables,
-        clockTick,
-    ) { semester, courses, tables, _ ->
+        currentDayFlow,
+    ) { semester, courses, tables, today ->
         if (semester == null) {
-            HomeCourseFocus()
+            DailySessionsCache()
         } else {
-            val campusNow = CampusTime.now(clock)
-            val today = campusNow.toLocalDate()
             val tomorrow = today.plusDays(1)
-            val now = campusNow.toLocalTime()
             val ttToday = TimeTableResolver.resolve(tables, today)
             val ttTomorrow = TimeTableResolver.resolve(tables, tomorrow)
-            val todaySessions = SessionExpander.sessionsOn(courses, semester, today, ttToday)
-            val tomorrowSessions = SessionExpander.sessionsOn(courses, semester, tomorrow, ttTomorrow)
-            val agenda = NextCourseResolver.agendaOfDay(todaySessions, now)
-            HomeCourseFocus(
-                ongoing = agenda.ongoing,
-                next = agenda.next,
-                todaySessions = todaySessions,
-                tomorrowFirst = tomorrowSessions.firstOrNull(),
-                tomorrowCount = tomorrowSessions.size,
-                remainingCount = agenda.upcoming.size + if (agenda.ongoing != null) 1 else 0,
-                totalTodayCount = agenda.total,
+            DailySessionsCache(
+                today = today,
+                todaySessions = SessionExpander.sessionsOn(courses, semester, today, ttToday),
+                tomorrowSessions = SessionExpander.sessionsOn(courses, semester, tomorrow, ttTomorrow),
                 localWeek = WeekCalculator.weekOf(semester, today),
                 totalWeeks = semester.totalWeeks,
                 hasAnyCourseInSemester = courses.isNotEmpty(),
             )
         }
     }.flowOn(Dispatchers.Default)
+
+    private val courseFocusFlow = combine(
+        dailySessionsFlow,
+        clockTick,
+    ) { daily, tickMillis ->
+        if (daily.today == null) {
+            HomeCourseFocus()
+        } else {
+            val now = CampusTime.localTimeAt(tickMillis)
+            val agenda = NextCourseResolver.agendaOfDay(daily.todaySessions, now)
+            HomeCourseFocus(
+                ongoing = agenda.ongoing,
+                next = agenda.next,
+                todaySessions = daily.todaySessions,
+                tomorrowFirst = daily.tomorrowSessions.firstOrNull(),
+                tomorrowCount = daily.tomorrowSessions.size,
+                remainingCount = agenda.upcoming.size + if (agenda.ongoing != null) 1 else 0,
+                totalTodayCount = agenda.total,
+                localWeek = daily.localWeek,
+                totalWeeks = daily.totalWeeks,
+                hasAnyCourseInSemester = daily.hasAnyCourseInSemester,
+            )
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     private val wanxiaoCardFlow = combine(
         wanxiaoCardRepository.observeSnapshot(),
@@ -242,41 +271,73 @@ class HomeViewModel @Inject constructor(
         )
     }
 
-    private val courseUiFlow = combine(
-        courseFocusFlow,
-        clockTick,
-        uiPrefsStore.flow,
+    /** 仅提取首页真正关心的偏好子集并去重，合并单一 uiPrefsStore.flow 订阅，避免无关设置变更触发重复解码。 */
+    private data class HomeRelevantPrefs(
+        val dismissedDate: String?,
+        val quickActionIds: String?,
+        val quickActionsExpanded: Boolean,
+        val layoutOrder: String?,
+        val layoutHidden: String?,
+        val syncRefreshStrategy: SyncRefreshStrategy,
+        val backgroundSyncEnabled: Boolean,
+        val campusCardModuleEnabled: Boolean,
+    )
+
+    private val homeRelevantPrefsFlow = uiPrefsStore.flow
+        .map { p ->
+            HomeRelevantPrefs(
+                dismissedDate = p.homeCourseEmptyDismissedDate,
+                quickActionIds = p.homeQuickActionIds,
+                quickActionsExpanded = p.homeQuickActionsExpanded,
+                layoutOrder = p.homeLayoutOrder,
+                layoutHidden = p.homeLayoutHidden,
+                syncRefreshStrategy = p.syncRefreshStrategy,
+                backgroundSyncEnabled = p.backgroundSyncEnabled,
+                campusCardModuleEnabled = p.campusCardModuleEnabled,
+            )
+        }
+        .distinctUntilChanged()
+
+    private val homeOverridesFlow = combine(
         dismissedCourseEmptyDateOverride,
         quickActionsOverride,
-    ) { focus, tick, prefs, dismissedOverride, quickOverride ->
-        HomeCourseUiData(
-            focus = focus,
-            clockTickMillis = tick,
-            dismissedDate = dismissedOverride ?: prefs.homeCourseEmptyDismissedDate,
-            quickActions = quickOverride ?: HomeQuickActions.decode(prefs.homeQuickActionIds),
-        )
-    }
-
-    private val homeLayoutUiFlow = combine(
-        uiPrefsStore.flow,
         homeLayoutOverride,
         homeLayoutEditCoordinator.editing,
         quickActionsExpandedOverride,
-    ) { prefs, layoutOverride, editing, expandedOverride ->
-        HomeLayoutUiData(
-            layout = layoutOverride ?: HomeLayout.decode(prefs.homeLayoutOrder, prefs.homeLayoutHidden),
-            editing = editing,
-            quickActionsExpanded = expandedOverride ?: prefs.homeQuickActionsExpanded,
+    ) { dismissed, quick, layout, editing, expanded ->
+        HomeUiOverrides(dismissed, quick, layout, editing, expanded)
+    }
+
+    private data class HomeUiOverrides(
+        val dismissedDate: String?,
+        val quickActions: List<HomeQuickAction>?,
+        val layout: HomeLayout?,
+        val editing: Boolean,
+        val quickActionsExpanded: Boolean?,
+    )
+
+    private val presentationUiFlow = combine(
+        courseFocusFlow,
+        clockTick,
+        homeRelevantPrefsFlow,
+        homeOverridesFlow,
+    ) { focus, tick, prefs, overrides ->
+        val courseUi = HomeCourseUiData(
+            focus = focus,
+            clockTickMillis = tick,
+            dismissedDate = overrides.dismissedDate ?: prefs.dismissedDate,
+            quickActions = overrides.quickActions ?: HomeQuickActions.decode(prefs.quickActionIds),
+        )
+        val layoutUi = HomeLayoutUiData(
+            layout = overrides.layout ?: HomeLayout.decode(prefs.layoutOrder, prefs.layoutHidden),
+            editing = overrides.editing,
+            quickActionsExpanded = overrides.quickActionsExpanded ?: prefs.quickActionsExpanded,
             syncRefreshStrategy = prefs.syncRefreshStrategy,
             backgroundSyncEnabled = prefs.backgroundSyncEnabled,
             campusCardModuleEnabled = prefs.campusCardModuleEnabled,
         )
+        HomePresentationUiData(courseUi, layoutUi)
     }
-
-    private val presentationUiFlow = combine(
-        courseUiFlow,
-        homeLayoutUiFlow,
-    ) { course, layout -> HomePresentationUiData(course, layout) }
 
     val state: StateFlow<HomeUiState> = combine(
         authSession.accountInfo,

@@ -86,6 +86,11 @@ android {
             "/META-INF/{AL2.0,LGPL2.1}",
             "/META-INF/DEPENDENCIES",
             "/META-INF/*.kotlin_module",
+            "/META-INF/*.version",
+            "/META-INF/NOTICE*",
+            "/META-INF/Glasmio-Capture-*",
+            "/META-INF/glasmio/**",
+            "/META-INF/androidx/**",
             "/META-INF/versions/**",
             "DebugProbesKt.bin",
             "kotlin-tooling-metadata.json",
@@ -135,13 +140,11 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.navigation.compose)
-    implementation(libs.glasmio.scaffold)
-    implementation(libs.glasmio.preference)
+    implementation(libs.glasmio.ui)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.tooling.preview)
 
     implementation(libs.material.color.utilities)
 
@@ -150,7 +153,6 @@ dependencies {
     implementation(libs.hilt.navigation.compose)
 
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.datastore.preferences)
