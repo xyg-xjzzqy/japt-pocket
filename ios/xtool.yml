@@ -1,0 +1,5 @@
+version: 1
+bundleID: com.japt.pocket.ios
+product: JaptPocket
+infoPath: Info.plist
+iconPath: Resources/AppIcon.png

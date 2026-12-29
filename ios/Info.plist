@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>吉通</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.4.3</string>
+    <key>CFBundleVersion</key>
+    <string>11</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>NSCameraUsageDescription</key>
+    <string>吉通需要使用相机扫描设备二维码，用于快速绑定趣智热水与胖乖生活设备。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>趣智热水需要使用蓝牙连接附近的趣智水控水表，用于查询水表状态、下发开阀指令及关闭水阀。</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>alipays</string>
+        <string>wanxiao</string>
+        <string>weixin</string>
+    </array>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- 学校门户 zhjz.japt.com.cn:14106 仍是明文 HTTP，校内网关多为自签/专有 TLS -->
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>japt.com.cn</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+    <key>UIRequiresFullScreen</key>
+    <true/>
+</dict>
+</plist>
