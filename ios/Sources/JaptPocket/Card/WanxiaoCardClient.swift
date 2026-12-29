@@ -442,10 +442,22 @@ final class WanxiaoCardClient {
     }
 
     private func callYkt(token: String, method: String, param: String) async throws -> [String: Any] {
-        let origins = ["https://server.59wanmei.com", "https://server.17wanxiao.com"]
+        let primaryUrl = ControlPlaneRuntime.shared.endpoint(
+            moduleId: ControlPlaneModuleIds.wanxiaoCard,
+            key: "xykPrimary",
+            defaultURL: "https://server.59wanmei.com/YKT_Interface/xyk"
+        )
+        let fallbackUrl = ControlPlaneRuntime.shared.endpoint(
+            moduleId: ControlPlaneModuleIds.wanxiaoCard,
+            key: "xykFallback",
+            defaultURL: "https://server.17wanxiao.com/YKT_Interface/xyk"
+        )
+        let endpointUrls = primaryUrl == fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl]
         var lastErr: Error = AppError.network("连接完美校园一卡通接口失败")
-        for (idx, origin) in origins.enumerated() {
-            var req = URLRequest(url: URL(string: "\(origin)/YKT_Interface/xyk")!)
+        for (idx, endpointUrl) in endpointUrls.enumerated() {
+            guard let parsedUrl = URL(string: endpointUrl) else { continue }
+            let origin = endpointUrl.components(separatedBy: "/YKT_Interface").first ?? "https://server.59wanmei.com"
+            var req = URLRequest(url: parsedUrl)
             req.httpMethod = "POST"
             req.httpBody = HTTP.formBody([("token", token), ("method", method), ("param", param)])
             req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
@@ -486,7 +498,7 @@ final class WanxiaoCardClient {
                 if let inner = bodyObj?["data"] as? [String: Any] { return inner }
                 if let arr = bodyObj?["data"] as? [[String: Any]] { return ["rows": arr] }
                 return bodyObj ?? root
-            } catch let e as URLError where idx + 1 < origins.count {
+            } catch let e as URLError where idx + 1 < endpointUrls.count {
                 lastErr = e
                 continue
             } catch {

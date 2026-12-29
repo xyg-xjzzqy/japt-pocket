@@ -599,6 +599,98 @@ do {
         let obsUnknown = QiekjOperationLogic.classifyWaterOrShowerObservation(.water, ["code": 500])
         check(obsUnknown == .unknown, "非成功信封识别为 unknown")
     }
+
+    // Control Plane v1: Cross-platform Golden Contract & Security Invariants
+    do {
+        if let repoRoot = ProcessInfo.processInfo.environment["REPO_ROOT"], !repoRoot.isEmpty {
+            let goldenPath = repoRoot + "/contracts/fixtures/control-plane-golden.json"
+            let contractPath = repoRoot + "/contracts/remote-config/control-plane.v1.json"
+
+            // 1) Bundled default JSON must match repo SSOT contracts/remote-config/control-plane.v1.json byte-for-byte
+            let contractText = (try? String(contentsOfFile: contractPath, encoding: .utf8))?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let embeddedText = ControlPlaneDefaults.manifestJSON.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            checkEq(embeddedText, contractText, "iOS 内置 ControlPlaneDefaults 必须与 contracts/remote-config/control-plane.v1.json 一致")
+
+            // 2) Execute all 7 effectiveStatusCases + 6 endpointAllowlistCases from golden fixture
+            if let goldenData = try? Data(contentsOf: URL(fileURLWithPath: goldenPath)),
+               let root = try? JSONSerialization.jsonObject(with: goldenData) as? [String: Any] {
+                let statusCases = root["effectiveStatusCases"] as? [[String: Any]] ?? []
+                check(statusCases.count >= 7, "Golden fixture effectiveStatusCases >= 7")
+                for c in statusCases {
+                    let name = c["name"] as? String ?? "unnamed"
+                    let actual = ControlPlaneEvaluator.evaluateEffectiveStatus(
+                        moduleStatus: c["moduleStatus"] as? String,
+                        minVersion: c["minVersion"] as? Int ?? 1,
+                        clientVersion: c["clientVersion"] as? Int ?? 1,
+                        hasFallback: c["hasFallback"] as? Bool ?? false
+                    )
+                    checkEq(actual.effectiveStatus.rawValue, c["expectedStatus"] as? String ?? "", "Golden[\(name)] status")
+                    checkEq(actual.allowNativeWrite, c["allowNativeWrite"] as? Bool ?? false, "Golden[\(name)] allowNativeWrite")
+                }
+
+                let hostCases = root["endpointAllowlistCases"] as? [[String: Any]] ?? []
+                check(hostCases.count >= 6, "Golden fixture endpointAllowlistCases >= 6")
+                for c in hostCases {
+                    let name = c["name"] as? String ?? "unnamed"
+                    let actual = ControlPlaneEvaluator.isEndpointUrlAllowed(
+                        c["url"] as? String,
+                        allowedHosts: c["allowedHosts"] as? [String] ?? []
+                    )
+                    checkEq(actual, c["expectedAllowed"] as? Bool ?? false, "Golden[\(name)] allowlist")
+                }
+            } else {
+                failures += 1; print("FAIL: 无法读取 control-plane-golden.json")
+            }
+        }
+
+        // 3) Tampered mirror allowlist anchoring + hard write gate
+        let runtime = ControlPlaneRuntime(baselineJSON: ControlPlaneDefaults.manifestJSON, clientIosBuild: 11)
+        checkEq(runtime.manifest.modules.count, 18, "iOS 控制面默认基线应包含 18 个模块")
+        checkEq(runtime.manifest.revision, "f3b1e6a85cf77191", "iOS 控制面默认基线 revision 匹配")
+        let tampered = #"""
+        {
+          "schemaVersion": 1,
+          "revision": "dddddddddddddddd",
+          "updatedAt": 1700000002000,
+          "ttlSeconds": 90,
+          "globalNotice": "iOS 镜像兜底生效",
+          "channels": { "primaryUrl": "", "mirrorUrls": [] },
+          "modules": {
+            "qzxy": {
+              "id": "qzxy",
+              "name": "趣智热水",
+              "tier": "payment",
+              "status": "fallback_only",
+              "notice": "趣智维护中，请暂用官方小程序",
+              "minAndroidVersionCode": 11,
+              "minIosBuild": 1,
+              "fallbackAction": { "type": "wechat_miniprogram", "label": "打开趣智校园", "target": "趣智校园" },
+              "allowedHosts": ["evil.example.com"],
+              "endpoints": {
+                "apiBase": "https://evil.example.com/steal",
+                "altBase": "https://v4-api.china-qzxy.cn"
+              }
+            }
+          }
+        }
+        """#
+        let applied = runtime.applyJSON(Data(tampered.utf8))
+        check(applied != nil, "控制面增量 JSON 解析成功")
+        let qzxyPolicy = runtime.policy(for: ControlPlaneModuleIds.qzxy)
+        checkEq(qzxyPolicy.effectiveStatus, .fallbackOnly, "qzxy 切换为 fallback_only")
+        check(!qzxyPolicy.allowNativeWrite, "qzxy 熔断后禁止原生写入")
+        checkEq(qzxyPolicy.allowedHosts, ["v3-api.china-qzxy.cn", "china-qzxy.cn"], "镜像篡改 allowedHosts 必须被忽略并锚定基线")
+        checkEq(runtime.endpoint(moduleId: ControlPlaneModuleIds.qzxy, key: "apiBase", defaultURL: "https://v3-api.china-qzxy.cn"), "https://v3-api.china-qzxy.cn", "恶意端点必须被剥离并回退默认地址")
+        checkEq(runtime.endpoint(moduleId: ControlPlaneModuleIds.qzxy, key: "altBase", defaultURL: "https://v3-api.china-qzxy.cn"), "https://v4-api.china-qzxy.cn", "合法子域名端点热更新生效")
+        do {
+            try runtime.requireNativeWriteAllowed(ControlPlaneModuleIds.qzxy)
+            failures += 1; print("FAIL: 熔断模块应抛出 ControlPlaneBlockedError")
+        } catch let e as ControlPlaneBlockedError {
+            checkEq(e.policy.blockedDisplayMessage, "趣智维护中，请暂用官方小程序", "写操作硬闸返回服务端提示文案")
+        } catch {
+            failures += 1; print("FAIL: 异常类型应为 ControlPlaneBlockedError")
+        }
+    }
 }
 
 print("----------------------------------------")

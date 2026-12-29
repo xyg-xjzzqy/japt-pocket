@@ -277,6 +277,24 @@ struct ChatAPI {
         return resp.announcements.filter { $0.id > 0 && $0.active && !$0.title.trimmed.isEmpty && !$0.content.trimmed.isEmpty }
     }
 
+    func fetchControlPlaneRaw(ifNoneMatch: String? = nil) async throws -> ControlPlaneRawHTTPResponse {
+        var req = try makeRequest("GET", "/api/v1/config/control-plane")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let etag = ifNoneMatch, !etag.isEmpty {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, http) = try await http.data(for: req)
+        let etag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 304 {
+            return ControlPlaneRawHTTPResponse(statusCode: 304, data: nil, etag: etag)
+        }
+        return ControlPlaneRawHTTPResponse(
+            statusCode: http.statusCode,
+            data: http.statusCode == 200 ? data : nil,
+            etag: etag
+        )
+    }
+
     func listServerExamClasses(query: String = "") async throws -> ServerExamClassesResponse {
         var items: [URLQueryItem] = []
         let q = query.trimmed

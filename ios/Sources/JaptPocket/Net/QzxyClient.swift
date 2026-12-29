@@ -5,7 +5,14 @@ import Foundation
 struct QzxyClient {
     static let shared = QzxyClient()
 
-    private let base = "https://v3-api.china-qzxy.cn"
+    private static let defaultBase = "https://v3-api.china-qzxy.cn"
+    private var base: String {
+        ControlPlaneRuntime.shared.endpoint(
+            moduleId: ControlPlaneModuleIds.qzxy,
+            key: "apiBase",
+            defaultURL: Self.defaultBase
+        )
+    }
     private static let projectKeys = "module_list,advertise_type,question_list,service_phone_list,banner_list_app,activity_list_app,aliCard_popup_config"
 
     private let session: URLSession = {
@@ -219,6 +226,7 @@ struct QzxyClient {
     /// 启动云端设备：下发起动指令 → 轮询确认订单号（最多 8 次）→ 兜底查 queryUsing。
     /// 返回确认到的订单号；可能为空字符串（调用方必须把空订单号视为「启动结果未知」）。
     func startCloudDevice(session: QzxySession, device: QzxyDevice) async throws -> String {
+        try ControlPlaneRuntime.shared.requireNativeWriteAllowed(ControlPlaneModuleIds.qzxy)
         let sn = device.snCode.isEmpty ? device.macPlain : device.snCode
         let startObj = try await authedPOST(
             "/order/tcpDevice/downRate/rateOrder", session: session,
@@ -455,6 +463,7 @@ struct QzxyClient {
     /// 向服务端请求蓝牙费率包：返回需写入 0x21 的 downData(HEX)、consumeDate 与订单号。
     func bleRateOrder(session: QzxySession, device: QzxyDevice, protocolType: String, randomNumberLower: String,
                       macType: String, signature: String) async throws -> BleRatePayload {
+        try ControlPlaneRuntime.shared.requireNativeWriteAllowed(ControlPlaneModuleIds.qzxy)
         let fields: [(String, String)] = [
             ("deviceId", device.deviceId),
             ("macAddress", device.macPlain),

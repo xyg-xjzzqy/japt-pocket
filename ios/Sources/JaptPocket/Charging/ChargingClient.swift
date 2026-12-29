@@ -5,7 +5,14 @@ import UIKit
 final class ChargingClient {
     static let shared = ChargingClient()
 
-    private let base = "https://wemp.issks.com"
+    private static let defaultBase = "https://wemp.issks.com"
+    private var base: String {
+        ControlPlaneRuntime.shared.endpoint(
+            moduleId: ControlPlaneModuleIds.charging,
+            key: "apiBase",
+            defaultURL: Self.defaultBase
+        )
+    }
     private let wechatReferer = "https://servicewechat.com/wx9a52264f55a86ce1/273/page-frame.html"
     private let wechatUA = "Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560073 MMWEBSDK/20261102 MicroMessenger/8.0.81.3240 WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64 MiniProgramEnv/android"
     private let keychainService = "com.japt.pocket.ios.charging"
@@ -305,6 +312,7 @@ final class ChargingClient {
     }
 
     func startCharging(outlet: ChargingOutletStatus, locationWgs84: GeoPoint?, expectedEpoch: Int64, safeOpenFlag: Int = 0) async throws -> ChargingOpenResult {
+        try ControlPlaneRuntime.shared.requireNativeWriteAllowed(ControlPlaneModuleIds.charging)
         let s = try requireTokenForWrite(expectedEpoch: expectedEpoch)
         guard outlet.availability == .available, outlet.hardwareOnline == true, outlet.recordId == nil else {
             throw ChargingError("当前插座不可启动，请刷新后再试")

@@ -46,28 +46,46 @@ struct RouteDestination: View {
     let route: AppRoute
     var body: some View {
         switch route {
-        case .grades: GradesView()
-        case .academic: AcademicView()
-        case .freeRoom: FreeRoomView()
+        case .grades:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.zfAcademic) { GradesView() }
+        case .academic:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.zfAcademic) { AcademicView() }
+        case .freeRoom:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.zfAcademic) { FreeRoomView() }
         case .campusGuide: CampusGuideView()
-        case .chat: ChatGateView()
-        case .trainTickets: TrainTicketsView()
-        case .qzxyWater: QzxyWaterView()
-        case .qiekjLife: QiekjLifeView()
-        case .messageCenter: MessageCenterView()
-        case .electricity: ElectricityView()
+        case .chat:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.chat) { ChatGateView() }
+        case .trainTickets:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.train) { TrainTicketsView() }
+        case .qzxyWater:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.qzxy) { QzxyWaterView() }
+        case .qiekjLife:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.qiekj) { QiekjLifeView() }
+        case .messageCenter:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.portal) { MessageCenterView() }
+        case .electricity:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.electricity) { ElectricityView() }
         case .countdown: CountdownView()
-        case .library: LibraryView()
-        case .notice: NoticeView()
-        case .examSchedule: ExamScheduleView()
-        case .campusCard: CampusCardView()
+        case .library:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.library) { LibraryView() }
+        case .notice:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.portal) { NoticeView() }
+        case .examSchedule:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.examSync) { ExamScheduleView() }
+        case .campusCard:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.wanxiaoCard) { CampusCardView() }
         case .logistics(let initialTab): LogisticsView(initialTab: initialTab)
-        case .serviceHall: ServiceHallView()
-        case .leave: LeaveView()
+        case .serviceHall:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.bpmLeave) { ServiceHallView() }
+        case .leave:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.bpmLeave) { LeaveView() }
         case .volunteer: VolunteerView()
-        case .parcel: ParcelView()
-        case .charging: ChargingView()
-        case .bus: BusView()
+        case .parcel:
+            ControlPlaneParcelRouteGate { ParcelView() }
+        case .charging:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.charging) { ChargingView() }
+        case .bus:
+            ControlPlaneRouteGate(moduleId: ControlPlaneModuleIds.bus) { BusView() }
         case .settings: SettingsView()
         case .about: AboutView()
         case .comingSoon(let title, let icon, let summary):

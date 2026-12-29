@@ -461,7 +461,21 @@ struct ParcelView: View {
         lastUpdatedAt = Date().timeIntervalSince1970
     }
 
+    private func controlPlaneModuleId(for p: ParcelPlatform) -> String {
+        switch p {
+        case .pdd: return ControlPlaneModuleIds.parcelPdd
+        case .taobao: return ControlPlaneModuleIds.parcelTaobao
+        case .jd: return ControlPlaneModuleIds.parcelJd
+        case .sf: return ControlPlaneModuleIds.parcelSf
+        }
+    }
+
     private func refreshPlatform(_ p: ParcelPlatform) async {
+        let policy = ControlPlaneRuntime.shared.policy(for: controlPlaneModuleId(for: p))
+        if policy.isRouteBlocked {
+            platformErrors[p] = (.unsupported, policy.blockedDisplayMessage)
+            return
+        }
         guard let cred = ParcelCredentialStore.shared.credential(for: p) else { return }
         do {
             let batch: ParcelListBatch

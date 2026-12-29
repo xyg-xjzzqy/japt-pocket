@@ -13,6 +13,14 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    if !app.controlPlaneManifest.globalNotice.trimmed.isEmpty {
+                        ControlPlaneDegradedBanner(
+                            badge: "服务提示",
+                            message: app.controlPlaneManifest.globalNotice,
+                            actionLabel: nil,
+                            onAction: nil
+                        )
+                    }
                     if let pinned = app.pinnedAnnouncement {
                         pinnedAnnouncementBanner(pinned)
                     }
@@ -35,6 +43,7 @@ struct HomeView: View {
             .background(AppBackdrop().ignoresSafeArea())
             .refreshable {
                 await app.refreshAll()
+                await app.refreshControlPlane(force: true)
                 await app.refreshAnnouncements(force: true)
             }
             .toolbar(.hidden, for: .navigationBar)

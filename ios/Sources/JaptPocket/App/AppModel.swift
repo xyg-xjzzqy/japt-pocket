@@ -31,6 +31,7 @@ final class AppModel: ObservableObject {
     @Published var activeAnnouncements: [ServerAnnouncement] = []
     @Published var pendingAnnouncementPopup: ServerAnnouncement?
     @Published var campusCardBalanceYuan: Double?
+    @Published var controlPlaneManifest: ControlPlaneManifest = ControlPlaneRuntime.shared.manifest
 
     // MARK: - Private
 
@@ -252,6 +253,16 @@ final class AppModel: ObservableObject {
         evaluatePendingAnnouncement()
     }
 
+    func controlPlanePolicy(for moduleId: String) -> EffectiveModulePolicy {
+        _ = controlPlaneManifest
+        return ControlPlaneRuntime.shared.policy(for: moduleId)
+    }
+
+    func refreshControlPlane(force: Bool = false) async {
+        let updated = await ControlPlaneService.shared.refresh(force: force)
+        controlPlaneManifest = updated
+    }
+
     private func evaluatePendingAnnouncement() {
         guard prefs.disclaimerAccepted else { return }
         let acked = Set(prefs.ackedAnnouncementKeys)
@@ -263,6 +274,8 @@ final class AppModel: ObservableObject {
     func onAppear() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        controlPlaneManifest = await ControlPlaneService.shared.restoreCachedManifest()
+        Task { await refreshControlPlane(force: false) }
         Task { await refreshAnnouncements(force: true) }
         if session.zfConnected && session.casConnected && prefs.autoSync {
             await refreshAll()

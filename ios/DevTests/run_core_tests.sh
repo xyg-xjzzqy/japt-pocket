@@ -15,7 +15,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 cp "$SRC/Core/AppError.swift" "$SRC/Core/CampusTime.swift" "$SRC/Core/JSONUtil.swift" \
-   "$SRC/Core/SchoolConfig.swift" "$SRC/Core/RSA.swift" "$SRC/Core/StringUtil.swift" "$WORK/"
+   "$SRC/Core/SchoolConfig.swift" "$SRC/Core/RSA.swift" "$SRC/Core/StringUtil.swift" \
+   "$SRC/Core/ControlPlaneCore.swift" "$WORK/"
 cp "$SRC/Models/ScheduleModels.swift" "$SRC/Models/GradeModels.swift" "$WORK/"
 cp "$SRC/Models/TrainModels.swift" "$WORK/"
 cp "$SRC/Models/MessageCenterModels.swift" "$WORK/"
@@ -36,7 +37,7 @@ cp "$SRC/Parsers/ZfResponseChecks.swift" "$SRC/Parsers/ZfScheduleParser.swift" \
 cp "$SCRIPT_DIR/main.swift" "$WORK/main.swift"
 cd "$WORK"
 swiftc -O ./*.swift -o coretests
-./coretests | tee run.log
+REPO_ROOT="$(cd "$IOS_DIR/.." && pwd)" ./coretests | tee run.log
 
 # RSA 输出与 Python 大数模幂逐一比对
 python3 - "$WORK/run.log" <<'PY'

@@ -258,6 +258,7 @@ struct QiekjClient {
 
     /// 后付解锁：饮水机 `/goods/water/unlock`，淋浴 `/goods/shower/unlock`（带 orderRisk 签名头）。返回原始信封。
     func unlockWaterOrShower(token: String, device: QiekjDevice, skuId: String) async throws -> [String: Any] {
+        try ControlPlaneRuntime.shared.requireNativeWriteAllowed(ControlPlaneModuleIds.qiekj)
         let isShower = device.category == .shower
         let catCode = device.categoryCode.isEmpty ? (isShower ? "08" : "04") : device.categoryCode
         let path = isShower ? "/goods/shower/unlock" : "/goods/water/unlock"
@@ -327,6 +328,7 @@ struct QiekjClient {
 
     /// 预付设备下单（`/trade/create`）：items = [{goodsId, skuId, quantity:1}]，promotions = []。
     func createTrade(token: String, device: QiekjDevice, skuId: String) async throws -> [String: Any] {
+        try ControlPlaneRuntime.shared.requireNativeWriteAllowed(ControlPlaneModuleIds.qiekj)
         let itemObj: [[String: Any]] = [["goodsId": device.goodsId, "skuId": skuId, "quantity": 1]]
         let itemsData = try JSONSerialization.data(withJSONObject: itemObj)
         let items = String(data: itemsData, encoding: .utf8) ?? "[]"
@@ -352,7 +354,12 @@ struct QiekjClient {
         let ts = String(Int64(Date().timeIntervalSince1970 * 1000))
         let normPath = path.hasPrefix("/") ? path : "/" + path
         let sign = QiekjSigner.signRequest(encodedPath: normPath, timestamp: ts, token: token)
-        guard let url = URL(string: QiekjSigner.baseURL + normPath) else { throw QiekjError.parse("胖乖接口地址无效") }
+        let apiBase = ControlPlaneRuntime.shared.endpoint(
+            moduleId: ControlPlaneModuleIds.qiekj,
+            key: "apiBase",
+            defaultURL: QiekjSigner.baseURL
+        )
+        guard let url = URL(string: apiBase + normPath) else { throw QiekjError.parse("胖乖接口地址无效") }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 15
