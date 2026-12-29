@@ -7,6 +7,8 @@ import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.core.usage.ActiveRunObservation
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +61,17 @@ class QzxyRepository @Inject constructor(
     @WebHttp private val http: OkHttpClient,
     private val tokenStore: TokenStore,
     private val cacheStore: EncryptedCacheStore,
+    private val controlPlane: ControlPlaneGateway,
 ) {
+    internal constructor(
+        context: Context,
+        http: OkHttpClient,
+        tokenStore: TokenStore,
+        cacheStore: EncryptedCacheStore,
+    ) : this(context, http, tokenStore, cacheStore, ControlPlaneGateway.PASS_THROUGH)
+
+    private fun apiBaseUrl(): String =
+        controlPlane.endpoint(ControlPlaneModuleIds.QZXY, "apiBase", BASE_URL)
     private val _session = MutableStateFlow(loadSession())
     val session: StateFlow<QzxySession> = _session.asStateFlow()
 
@@ -201,7 +213,7 @@ class QzxyRepository @Inject constructor(
     suspend fun sendSmsCode(phone: String, typeId: Int = 3) = withContext(Dispatchers.IO) {
         val clean = phone.trim()
         val secret = QzxyCrypto.smsSecret(clean)
-        val url = "$BASE_URL/user/verification/code/get".toHttpUrl().newBuilder()
+        val url = "${apiBaseUrl()}/user/verification/code/get".toHttpUrl().newBuilder()
             .addQueryParameter("telephone", clean)
             .addQueryParameter("secret", secret)
             .addQueryParameter("typeId", typeId.toString())
@@ -222,7 +234,7 @@ class QzxyRepository @Inject constructor(
             .add("type", "0")
             .add("version", "6.5.28")
             .build()
-        val req = Request.Builder().url("$BASE_URL/user/login").post(body).build()
+        val req = Request.Builder().url("${apiBaseUrl()}/user/login").post(body).build()
         handleLoginResponse(clean, executeJson(req, "趣智登录失败"), attempt)
     }
 
@@ -236,7 +248,7 @@ class QzxyRepository @Inject constructor(
             .add("phoneSystem", "android")
             .add("version", "6.5.28")
             .build()
-        val req = Request.Builder().url("$BASE_URL/user/registerAndLogin").post(body).build()
+        val req = Request.Builder().url("${apiBaseUrl()}/user/registerAndLogin").post(body).build()
         handleLoginResponse(clean, executeJson(req, "短信登录失败"), attempt)
     }
 
@@ -625,6 +637,7 @@ class QzxyRepository @Inject constructor(
 
     /** 云端 TCP 开阀（热水器 / 直饮水 / 联网吹风机套餐）并轮询 downRateResult 拿 orderNo。 */
     suspend fun startCloudDevice(device: QzxyDevice, modeId: Int? = null): QzxyActiveOrder = withContext(Dispatchers.IO) {
+        controlPlane.requireNativeWriteAllowed(ControlPlaneModuleIds.QZXY)
         val req = beginAccountRequest()
         val s = req.session
         ensureCurrent(req)
@@ -892,6 +905,7 @@ class QzxyRepository @Inject constructor(
         device: QzxyDevice,
         onProgress: (String) -> Unit = {},
     ): QzxyBleStartResult = withContext(Dispatchers.IO) {
+        controlPlane.requireNativeWriteAllowed(ControlPlaneModuleIds.QZXY)
         bleOperationMutex.withLock {
             val req = beginAccountRequest()
             val s = req.session
@@ -1584,7 +1598,7 @@ class QzxyRepository @Inject constructor(
         extraQuery: Map<String, String> = emptyMap(),
     ): JsonObject {
         val fields = session.authFields(targetProjectId)
-        val urlBuilder = "$BASE_URL$path".toHttpUrl().newBuilder()
+        val urlBuilder = "${apiBaseUrl()}$path".toHttpUrl().newBuilder()
         fields.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         extraQuery.forEach { (k, v) -> urlBuilder.setQueryParameter(k, v) }
         val pid = fields["projectId"].orEmpty()
@@ -1613,7 +1627,7 @@ class QzxyRepository @Inject constructor(
         fields.forEach { (k, v) -> if (k !in extraFields) form.add(k, v) }
         val pid = fields["projectId"].orEmpty()
         val req = Request.Builder()
-            .url("$BASE_URL$path")
+            .url("${apiBaseUrl()}$path")
             .applyProjectHeaders(pid)
             .post(form.build())
             .build()

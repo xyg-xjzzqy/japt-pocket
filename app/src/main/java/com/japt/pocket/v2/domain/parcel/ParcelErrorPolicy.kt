@@ -27,8 +27,9 @@ data class ParcelFailure(
     val platform: Platform,
     val kind: ParcelErrorKind,
     val retryAfterMillis: Long? = null,
+    val overrideMessage: String? = null,
 ) {
-    val message: String get() = ParcelErrorPolicy.message(kind, platform)
+    val message: String get() = overrideMessage?.takeIf { it.isNotBlank() } ?: ParcelErrorPolicy.message(kind, platform)
 }
 
 /**

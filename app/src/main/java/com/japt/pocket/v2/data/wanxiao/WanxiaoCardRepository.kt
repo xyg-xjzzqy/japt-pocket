@@ -10,6 +10,8 @@ import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.core.crypto.WanxiaoCrypto
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +79,14 @@ class WanxiaoCardRepository @Inject constructor(
     private val cacheStore: EncryptedCacheStore,
     private val tokenStore: TokenStore,
     private val authSession: AuthSessionController,
+    private val controlPlane: ControlPlaneGateway,
 ) {
+    internal constructor(
+        baseHttp: OkHttpClient,
+        cacheStore: EncryptedCacheStore,
+        tokenStore: TokenStore,
+        authSession: AuthSessionController,
+    ) : this(baseHttp, cacheStore, tokenStore, authSession, ControlPlaneGateway.PASS_THROUGH)
     private data class SessionLease(
         val casEpoch: Long,
         val generation: Long,
@@ -496,7 +505,11 @@ class WanxiaoCardRepository @Inject constructor(
 
     private fun postXyk(token: String, method: String, paramJson: String): String {
         var lastErr: Throwable? = null
-        for (url in listOf(URL_XYK_59WANMEI, URL_XYK_17WANXIAO)) {
+        val xykUrls = listOf(
+            controlPlane.endpoint(ControlPlaneModuleIds.WANXIAO_CARD, "xykPrimary", URL_XYK_59WANMEI),
+            controlPlane.endpoint(ControlPlaneModuleIds.WANXIAO_CARD, "xykFallback", URL_XYK_17WANXIAO),
+        ).distinct()
+        for (url in xykUrls) {
             val origin = url.substringBefore("/YKT_Interface")
             val referer = "$origin/YKT_Interface/v2/index.html" +
                 "?utm_source=app&utm_medium=card&UAinfo=wanxiao&versioncode=$WANXIAO_VERSION&systemType=Android&token=$token"

@@ -4,11 +4,14 @@ import com.japt.pocket.v2.core.kernel.KernelPlugin
 import com.japt.pocket.v2.core.kernel.MicroKernel
 import com.japt.pocket.v2.domain.charging.ChargingGateway
 import com.japt.pocket.v2.domain.chat.ChatGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ModuleManifestRegistry
 import com.japt.pocket.v2.domain.traffic.BusQueryGateway
 import com.japt.pocket.v2.domain.traffic.TrainQueryGateway
 import com.japt.pocket.v2.plugins.BusQueryPlugin
 import com.japt.pocket.v2.plugins.ChargingPlugin
 import com.japt.pocket.v2.plugins.ChatPlugin
+import com.japt.pocket.v2.plugins.ControlPlanePlugin
 import com.japt.pocket.v2.plugins.FeatureCapabilities
 import com.japt.pocket.v2.plugins.TrainQueryPlugin
 import dagger.Binds
@@ -26,6 +29,10 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class KernelPluginModule {
+    @Binds
+    @IntoSet
+    abstract fun bindControlPlanePlugin(implementation: ControlPlanePlugin): KernelPlugin
+
     @Binds
     @IntoSet
     abstract fun bindChargingPlugin(implementation: ChargingPlugin): KernelPlugin
@@ -50,6 +57,16 @@ object KernelProvidesModule {
     @Singleton
     fun provideMicroKernel(plugins: Set<@JvmSuppressWildcards KernelPlugin>): MicroKernel =
         MicroKernel(plugins).also { it.boot() }
+
+    @Provides
+    @Singleton
+    fun provideControlPlaneGateway(kernel: MicroKernel): ControlPlaneGateway =
+        kernel.capability(FeatureCapabilities.CONTROL_PLANE_GATEWAY)
+
+    @Provides
+    @Singleton
+    fun provideModuleManifestRegistry(kernel: MicroKernel): ModuleManifestRegistry =
+        kernel.capability(FeatureCapabilities.MODULE_REGISTRY)
 
     @Provides
     @Singleton

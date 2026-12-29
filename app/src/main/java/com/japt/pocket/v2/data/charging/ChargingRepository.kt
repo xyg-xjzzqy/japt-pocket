@@ -14,6 +14,8 @@ import com.japt.pocket.v2.domain.charging.ChargingSliderAnswer
 import com.japt.pocket.v2.domain.charging.ChargingSliderCaptcha
 import com.japt.pocket.v2.domain.charging.GeoPoint
 import com.japt.pocket.v2.domain.charging.OutletAvailability
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -65,6 +67,18 @@ class ChargingRepository internal constructor(
         baseUrl = requireNotNull("https://wemp.issks.com".toHttpUrlOrNull()),
     )
 
+    @Volatile
+    private var controlPlane: ControlPlaneGateway = ControlPlaneGateway.PASS_THROUGH
+
+    internal fun attachControlPlane(gateway: ControlPlaneGateway) {
+        controlPlane = gateway
+    }
+
+    private fun resolvedBaseUrl(): HttpUrl {
+        val override = controlPlane.endpoint(ControlPlaneModuleIds.CHARGING, "apiBase", baseUrl.toString())
+        return override.toHttpUrlOrNull() ?: baseUrl
+    }
+
     private val client: OkHttpClient by lazy(clientProvider)
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -114,7 +128,7 @@ class ChargingRepository internal constructor(
             put("userLongitude", requestLocation.longitude)
         }.toString().toRequestBody(jsonMediaType)
         val request = Request.Builder()
-            .url(baseUrl.newBuilder().addPathSegments("device/v1/near/station").build())
+            .url(resolvedBaseUrl().newBuilder().addPathSegments("device/v1/near/station").build())
             .header("Accept", "application/json")
             .post(body)
             .build()
@@ -131,7 +145,7 @@ class ChargingRepository internal constructor(
      */
     override suspend fun loadOutletStatuses(stationId: Long): List<ChargingOutletStatus> =
         withContext(Dispatchers.IO) {
-            val listUrl = baseUrl.newBuilder()
+            val listUrl = resolvedBaseUrl().newBuilder()
                 .addPathSegments("charge/v1/outlet/station/outlets")
                 .addPathSegment(stationId.toString())
                 .build()
@@ -145,7 +159,7 @@ class ChargingRepository internal constructor(
                     async {
                         outletGate.withPermit {
                             try {
-                                val url = baseUrl.newBuilder()
+                                val url = resolvedBaseUrl().newBuilder()
                                     .addPathSegments("charge/v1/charging/outlet")
                                     .addPathSegment(outlet.outletNo)
                                     .build()
@@ -183,7 +197,7 @@ class ChargingRepository internal constructor(
         }
 
     override suspend fun loadCaptcha(): ChargingSliderCaptcha = withContext(Dispatchers.IO) {
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("user/v1/genCaptcha")
             .addQueryParameter("type", "SLIDER")
             .build()
@@ -203,7 +217,7 @@ class ChargingRepository internal constructor(
             throw ChargingException("请按住滑块拖动完成拼图")
         }
         val body = buildChargingSliderPayload(answer)
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("user/v1/check")
             .addQueryParameter("type", "SLIDER")
             .build()
@@ -216,7 +230,7 @@ class ChargingRepository internal constructor(
     override suspend fun sendSmsCode(mobile: String, sliderToken: String): String = withContext(Dispatchers.IO) {
         requireValidMobile(mobile)
         if (sliderToken.isBlank()) throw ChargingException("请先完成滑块验证")
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("user/v2/wx/auth/issks/sms-send")
             .addQueryParameter("mobile", mobile)
             .addQueryParameter("token", sliderToken)
@@ -234,7 +248,7 @@ class ChargingRepository internal constructor(
             put("code", code)
             put("mobile", mobile)
         }.toString().toRequestBody(jsonMediaType)
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("user/v1/common/auth/issks/register")
             .build()
         val request = baseRequest(url, CAMPUS_LOCATION).post(body).build()
@@ -258,7 +272,7 @@ class ChargingRepository internal constructor(
 
     override suspend fun refreshAccount(): ChargingAccount = withContext(Dispatchers.IO) {
         val (epoch, token) = synchronized(sessionLock) { sessionEpoch to requireToken() }
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("user/v1/userInfo")
             .build()
         val body = "{}".toRequestBody(jsonMediaType)
@@ -285,6 +299,7 @@ class ChargingRepository internal constructor(
         safeOpenFlag: Int,
         sessionEpoch: Long,
     ): ChargingActionResult = withContext(Dispatchers.IO) {
+        controlPlane.requireNativeWriteAllowed(ControlPlaneModuleIds.CHARGING)
         val token = requireTokenForWrite(sessionEpoch)
         if (outlet.availability != OutletAvailability.AVAILABLE || outlet.hardwareOnline != true ||
             outlet.recordId != null
@@ -304,7 +319,7 @@ class ChargingRepository internal constructor(
             put("chargingAmount", 0)
             put("stationBillingTypeId", billingPlanId)
         }.toString().toRequestBody(jsonMediaType)
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("charge/v1/charging/open")
             .build()
         val request = baseRequest(url, locationWgs84 ?: CAMPUS_LOCATION)
@@ -328,7 +343,7 @@ class ChargingRepository internal constructor(
             put("chargingEndStatus", 4)
             put("recordId", recordId)
         }.toString().toRequestBody(jsonMediaType)
-        val url = baseUrl.newBuilder()
+        val url = resolvedBaseUrl().newBuilder()
             .addPathSegments("charge/v1/end-charge/with-id")
             .build()
         val request = baseRequest(url, CAMPUS_LOCATION)

@@ -6,6 +6,8 @@ import com.japt.pocket.v2.core.network.WebHttp
 import com.japt.pocket.v2.core.usage.ActiveRunObservation
 import com.japt.pocket.v2.data.auth.TokenStore
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -53,7 +55,16 @@ class QiekjRepository @Inject constructor(
     @WebHttp private val http: OkHttpClient,
     private val tokenStore: TokenStore,
     private val cacheStore: EncryptedCacheStore,
+    private val controlPlane: ControlPlaneGateway,
 ) {
+    internal constructor(
+        http: OkHttpClient,
+        tokenStore: TokenStore,
+        cacheStore: EncryptedCacheStore,
+    ) : this(http, tokenStore, cacheStore, ControlPlaneGateway.PASS_THROUGH)
+
+    private fun apiBaseUrl(): String =
+        controlPlane.endpoint(ControlPlaneModuleIds.QIEKJ, "apiBase", QiekjSigner.BASE_URL)
     private val accountEpoch = AtomicLong(0L)
     private val accountMutex = Mutex()
 
@@ -701,6 +712,7 @@ class QiekjRepository @Inject constructor(
         sku: QiekjSkuOption,
         onProgress: (String) -> Unit = {},
     ): QiekjActiveRun = withContext(Dispatchers.IO) {
+        controlPlane.requireNativeWriteAllowed(ControlPlaneModuleIds.QIEKJ)
         val req = beginRequest()
         val tk = req.token
         ensureAccountScope(req)
@@ -1469,6 +1481,7 @@ class QiekjRepository @Inject constructor(
 
     /** 启动预付费设备（洗衣机 / 吹风机 / 烘干机 / 洗鞋机）：下单并写前落盘 WAL → 小票/余额自动支付 → 确认启动；防崩溃丢单重扣。 */
     suspend fun startPrepayDevice(device: QiekjDevice, sku: QiekjSkuOption): PrepayOutcome = withContext(Dispatchers.IO) {
+        controlPlane.requireNativeWriteAllowed(ControlPlaneModuleIds.QIEKJ)
         val req = beginRequest()
         val tk = req.token
         ensureAccountScope(req)
@@ -1706,7 +1719,7 @@ class QiekjRepository @Inject constructor(
         }.build()
 
         val reqBuilder = Request.Builder()
-            .url("${QiekjSigner.BASE_URL}$normPath")
+            .url("${apiBaseUrl()}$normPath")
             .header("User-Agent", QiekjSigner.USER_AGENT)
             .header("channel", QiekjSigner.CHANNEL)
             .header("Version", QiekjSigner.VERSION)

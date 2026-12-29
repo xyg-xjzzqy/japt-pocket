@@ -7,6 +7,9 @@ import com.aggapp.core.model.IdentityCode
 import com.aggapp.core.model.PickupCode
 import com.aggapp.core.model.Platform
 import com.aggapp.platform.api.PlatformAdapter
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneGateway
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
+import com.japt.pocket.v2.domain.controlplane.ModuleWriteBlockedException
 import com.japt.pocket.v2.domain.parcel.ParcelCapabilities
 import com.japt.pocket.v2.domain.parcel.ParcelErrorKind
 import com.japt.pocket.v2.domain.parcel.ParcelErrorPolicy
@@ -34,12 +37,16 @@ import javax.inject.Singleton
 @Singleton
 class ParcelRepository internal constructor(
     private val adaptersProvider: () -> Map<Platform, PlatformAdapter>,
+    private val controlPlane: ControlPlaneGateway = ControlPlaneGateway.PASS_THROUGH,
 ) {
     @Inject
-    constructor(registry: PlatformRegistry) : this({ registry.adapters })
+    constructor(
+        registry: PlatformRegistry,
+        controlPlane: ControlPlaneGateway,
+    ) : this({ registry.adapters }, controlPlane)
 
     /** 仅供单测注入假适配器；生产由 Hilt 走上面的 PlatformRegistry 构造。 */
-    internal constructor(adapters: Map<Platform, PlatformAdapter>) : this({ adapters })
+    internal constructor(adapters: Map<Platform, PlatformAdapter>) : this({ adapters }, ControlPlaneGateway.PASS_THROUGH)
 
     private val adapters: Map<Platform, PlatformAdapter> get() = adaptersProvider()
 
@@ -164,6 +171,13 @@ class ParcelRepository internal constructor(
         }
     }
 
+    private fun moduleIdFor(platform: Platform): String = when (platform) {
+        Platform.PDD -> ControlPlaneModuleIds.PARCEL_PDD
+        Platform.TAOBAO -> ControlPlaneModuleIds.PARCEL_TAOBAO
+        Platform.JD -> ControlPlaneModuleIds.PARCEL_JD
+        Platform.SF -> ControlPlaneModuleIds.PARCEL_SF
+    }
+
     /**
      * 带超时的统一执行壳：适配器抛出的业务异常在此分类；超时转为 TIMEOUT；
      * 调用方取消原样透传，避免把取消误报成错误。
@@ -173,6 +187,16 @@ class ParcelRepository internal constructor(
         timeoutMillis: Long,
         block: suspend (PlatformAdapter) -> T,
     ): ParcelResult<T> {
+        val policy = controlPlane.policyFor(moduleIdFor(platform))
+        if (policy.isRouteBlocked) {
+            return ParcelResult.Failure(
+                ParcelFailure(
+                    platform = platform,
+                    kind = ParcelErrorKind.UNSUPPORTED,
+                    overrideMessage = ModuleWriteBlockedException.buildBlockedMessage(policy),
+                ),
+            )
+        }
         val adapter = adapters[platform]
             ?: return ParcelResult.Failure(ParcelFailure(platform, ParcelErrorKind.UNSUPPORTED))
         return try {

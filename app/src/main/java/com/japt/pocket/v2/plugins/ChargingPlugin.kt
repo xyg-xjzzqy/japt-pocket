@@ -9,9 +9,13 @@ import javax.inject.Inject
 class ChargingPlugin @Inject constructor(
     private val implementation: ChargingRepository,
 ) : KernelPlugin {
-    override val descriptor = KernelPluginDescriptor(id = "feature.charging")
+    override val descriptor = KernelPluginDescriptor(
+        id = "feature.charging",
+        dependencies = setOf("core.controlplane"),
+    )
 
     override fun install(context: PluginContext) {
+        implementation.attachControlPlane(context.require(FeatureCapabilities.CONTROL_PLANE_GATEWAY))
         context.provide(FeatureCapabilities.CHARGING_GATEWAY, implementation)
     }
 }

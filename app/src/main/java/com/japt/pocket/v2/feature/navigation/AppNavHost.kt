@@ -81,6 +81,7 @@ import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.controlplane.ControlPlaneModuleIds
 import com.japt.pocket.v2.feature.academic.AcademicScreen
 import com.japt.pocket.v2.feature.announcement.HomeAnnouncementBannerSlot
 import com.japt.pocket.v2.feature.announcement.StartupAnnouncementHost
@@ -504,6 +505,7 @@ fun AppNavHost(
                                         onOpenLogin = ::openLogin,
                                         onOpenDestination = { dest -> navController.navigate(dest) },
                                         announcementBanner = {
+                                            HomeGlobalNoticeBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
                                             HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
                                         },
                                     )
@@ -572,37 +574,62 @@ fun AppNavHost(
                 SponsorScreen(onBack = { navController.popBackStack() })
             }
             secondaryScreen<AppDestination.CampusCard> {
-                CardScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.WANXIAO_CARD,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                    onOpenCampusCode = { navController.navigate(AppDestination.CampusCode) },
-                )
+                ) {
+                    CardScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                        onOpenCampusCode = { navController.navigate(AppDestination.CampusCode) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.CampusCode> {
-                CampusCodeScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.CAMPUS_CODE,
                     onBack = { navController.popBackStack() },
-                    onOpenCampusCard = {
-                        navController.navigate(AppDestination.CampusCard) { launchSingleTop = true }
-                    },
-                )
+                ) {
+                    CampusCodeScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenCampusCard = {
+                            navController.navigate(AppDestination.CampusCard) { launchSingleTop = true }
+                        },
+                    )
+                }
             }
             secondaryScreen<AppDestination.Grades> {
-                GradeScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.ZF_ACADEMIC,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                )
+                ) {
+                    GradeScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                    )
+                }
             }
             secondaryScreen<AppDestination.Academic> {
-                AcademicScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.ZF_ACADEMIC,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                )
+                ) {
+                    AcademicScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                    )
+                }
             }
             secondaryScreen<AppDestination.FreeRoom> {
-                RoomScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.ZF_ACADEMIC,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                )
+                ) {
+                    RoomScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                    )
+                }
             }
             secondaryScreen<AppDestination.Countdown> {
                 CountdownScreen(
@@ -610,50 +637,90 @@ fun AppNavHost(
                 )
             }
             secondaryScreen<AppDestination.Chat> {
-                ChatScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.CHAT,
                     onBack = { navController.popBackStack() },
-                    onOpenSettings = { navController.navigate(AppDestination.Settings) },
-                    onOpenProfileSettings = { navController.navigate(AppDestination.ChatProfileSettings) },
-                )
+                ) {
+                    ChatScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenSettings = { navController.navigate(AppDestination.Settings) },
+                        onOpenProfileSettings = { navController.navigate(AppDestination.ChatProfileSettings) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.ChatProfileSettings> {
-                ChatProfileScreen(onBack = { navController.popBackStack() })
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.CHAT,
+                    onBack = { navController.popBackStack() },
+                ) {
+                    ChatProfileScreen(onBack = { navController.popBackStack() })
+                }
             }
             secondaryScreen<AppDestination.TrainTickets> {
-                TrainTicketsScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.TRAIN,
                     onBack = { navController.popBackStack() },
-                )
+                ) {
+                    TrainTicketsScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             secondaryScreen<AppDestination.BusQuery> {
-                BusQueryScreen(onBack = { navController.popBackStack() })
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.BUS,
+                    onBack = { navController.popBackStack() },
+                ) {
+                    BusQueryScreen(onBack = { navController.popBackStack() })
+                }
             }
             secondaryScreen<AppDestination.Charging> {
-                ChargingScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.CHARGING,
                     onBack = { navController.popBackStack() },
-                )
+                ) {
+                    ChargingScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             secondaryScreen<AppDestination.Library> {
-                LibraryScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.LIBRARY,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                    onOpenBook = { recno -> navController.navigate(AppDestination.BookDetail(recno)) },
-                )
+                ) {
+                    LibraryScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                        onOpenBook = { recno -> navController.navigate(AppDestination.BookDetail(recno)) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.BookDetail> { entry ->
                 val route = entry.toRoute<AppDestination.BookDetail>()
-                BookDetailScreen(
-                    recno = route.recno,
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.LIBRARY,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = { openLogin(AuthKind.CAS) },
-                )
+                ) {
+                    BookDetailScreen(
+                        recno = route.recno,
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = { openLogin(AuthKind.CAS) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.Notice> { entry ->
                 val route = entry.toRoute<AppDestination.Notice>()
-                NoticeScreen(
-                    initialChannelId = route.initialChannelId,
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.PORTAL,
                     onBack = { navController.popBackStack() },
-                    onOpenDetail = { item -> navController.navigate(AppDestination.NoticeDetail(item.url, item.title)) },
-                )
+                ) {
+                    NoticeScreen(
+                        initialChannelId = route.initialChannelId,
+                        onBack = { navController.popBackStack() },
+                        onOpenDetail = { item -> navController.navigate(AppDestination.NoticeDetail(item.url, item.title)) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.NoticeDetail> { entry ->
                 val route = entry.toRoute<AppDestination.NoticeDetail>()
@@ -671,37 +738,52 @@ fun AppNavHost(
             }
             secondaryScreen<AppDestination.Leave> { entry ->
                 val route = entry.toRoute<AppDestination.Leave>()
-                LeaveScreen(
-                    initialTab = route.initialTab,
-                    processId = route.processId,
-                    pageTitle = route.title,
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.BPM_LEAVE,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                )
+                ) {
+                    LeaveScreen(
+                        initialTab = route.initialTab,
+                        processId = route.processId,
+                        pageTitle = route.title,
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                    )
+                }
             }
             secondaryScreen<AppDestination.ServiceHall> {
-                ServiceHallScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.BPM_LEAVE,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                    onOpenBpmForm = { pid, title ->
-                        navController.navigate(
-                            AppDestination.Leave(initialTab = 0, processId = pid, title = title),
-                        )
-                    },
-                )
+                ) {
+                    ServiceHallScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                        onOpenBpmForm = { pid, title ->
+                            navController.navigate(
+                                AppDestination.Leave(initialTab = 0, processId = pid, title = title),
+                            )
+                        },
+                    )
+                }
             }
             secondaryScreen<AppDestination.MessageCenter> {
-                MessageCenterScreen(
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.PORTAL,
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                    onOpenBpmForm = { pid, title ->
-                        navController.navigate(
-                            AppDestination.Leave(initialTab = 0, processId = pid, title = title),
-                        )
-                    },
-                    onOpenDestination = { dest -> navController.navigate(dest) },
-                    onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
-                )
+                ) {
+                    MessageCenterScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenLogin = ::openLogin,
+                        onOpenBpmForm = { pid, title ->
+                            navController.navigate(
+                                AppDestination.Leave(initialTab = 0, processId = pid, title = title),
+                            )
+                        },
+                        onOpenDestination = { dest -> navController.navigate(dest) },
+                        onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
+                    )
+                }
             }
             secondaryScreen<AppDestination.Logistics> { entry ->
                 val route = entry.toRoute<AppDestination.Logistics>()
@@ -721,67 +803,82 @@ fun AppNavHost(
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
-                ElectricityScreen(
-                    scannedRaw = scanned,
-                    onConsumeScan = {
-                        entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
-                        entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
-                    },
-                    onOpenScan = {
-                        navController.navigate(
-                            AppDestination.QrScan(
-                                purpose = "electricity",
-                                title = "扫完美校园电费码",
-                                hint = "扫描或从相册选择含房间编码的完美校园二维码",
-                            ),
-                        )
-                    },
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.ELECTRICITY,
                     onBack = { navController.popBackStack() },
-                )
+                ) {
+                    ElectricityScreen(
+                        scannedRaw = scanned,
+                        onConsumeScan = {
+                            entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
+                            entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
+                        },
+                        onOpenScan = {
+                            navController.navigate(
+                                AppDestination.QrScan(
+                                    purpose = "electricity",
+                                    title = "扫完美校园电费码",
+                                    hint = "扫描或从相册选择含房间编码的完美校园二维码",
+                                ),
+                            )
+                        },
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             secondaryScreen<AppDestination.QzxyWater> { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
-                QzxyWaterScreen(
-                    scannedRaw = scanned,
-                    onConsumeScan = {
-                        entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
-                        entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
-                    },
-                    onOpenScan = {
-                        navController.navigate(
-                            AppDestination.QrScan(
-                                purpose = "qzxy",
-                                title = "扫趣智设备贴纸",
-                                hint = "对准宿舍热水器、直饮水机或吹风机上的趣智二维码",
-                            ),
-                        )
-                    },
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.QZXY,
                     onBack = { navController.popBackStack() },
-                )
+                ) {
+                    QzxyWaterScreen(
+                        scannedRaw = scanned,
+                        onConsumeScan = {
+                            entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
+                            entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
+                        },
+                        onOpenScan = {
+                            navController.navigate(
+                                AppDestination.QrScan(
+                                    purpose = "qzxy",
+                                    title = "扫趣智设备贴纸",
+                                    hint = "对准宿舍热水器、直饮水机或吹风机上的趣智二维码",
+                                ),
+                            )
+                        },
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             secondaryScreen<AppDestination.QiekjLife> { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
-                QiekjLifeScreen(
-                    scannedRaw = scanned,
-                    onConsumeScan = {
-                        entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
-                        entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
-                    },
-                    onOpenScan = {
-                        navController.navigate(
-                            AppDestination.QrScan(
-                                purpose = "qiekj",
-                                title = "扫胖乖设备码或登录码",
-                                hint = "对准饮水机/洗衣机/吹风机胖乖码，或迁移登录码",
-                            ),
-                        )
-                    },
+                ControlPlaneRouteGate(
+                    moduleId = ControlPlaneModuleIds.QIEKJ,
                     onBack = { navController.popBackStack() },
-                )
+                ) {
+                    QiekjLifeScreen(
+                        scannedRaw = scanned,
+                        onConsumeScan = {
+                            entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
+                            entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
+                        },
+                        onOpenScan = {
+                            navController.navigate(
+                                AppDestination.QrScan(
+                                    purpose = "qiekj",
+                                    title = "扫胖乖设备码或登录码",
+                                    hint = "对准饮水机/洗衣机/吹风机胖乖码，或迁移登录码",
+                                ),
+                            )
+                        },
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             secondaryScreen<AppDestination.QrScan> { entry ->
                 val route = entry.toRoute<AppDestination.QrScan>()
@@ -799,7 +896,9 @@ fun AppNavHost(
                 )
             }
             secondaryScreen<AppDestination.Parcel> {
-                ParcelScreen(onBack = { navController.popBackStack() })
+                ControlPlaneParcelRouteGate(onBack = { navController.popBackStack() }) {
+                    ParcelScreen(onBack = { navController.popBackStack() })
+                }
             }
             secondaryScreen<AppDestination.CasLogin> {
                 CasLoginScreen(
@@ -883,6 +982,7 @@ fun AppNavHost(
         mountStartupUpdate = true
     }
     if (disclaimerAccepted && mountStartupUpdate) {
+        StartupControlPlaneHost()
         StartupAnnouncementHost()
         StartupUpdateHost()
     }

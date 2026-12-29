@@ -28,6 +28,12 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
+data class ControlPlaneRawResponse(
+    val statusCode: Int,
+    val body: String? = null,
+    val etag: String? = null,
+)
+
 /**
  * 聊天专用 HTTPS 客户端。
  *
@@ -379,6 +385,23 @@ class ChatClient @Inject constructor() {
                     .build(),
             )
             resp.announcements
+        }
+
+    suspend fun fetchControlPlaneRaw(ifNoneMatch: String? = null): ControlPlaneRawResponse =
+        withContext(Dispatchers.IO) {
+            val reqBuilder = Request.Builder()
+                .url(endpoint("api", "v1", "config", "control-plane"))
+                .header("Accept", "application/json")
+                .get()
+            if (!ifNoneMatch.isNullOrBlank()) {
+                reqBuilder.header("If-None-Match", ifNoneMatch)
+            }
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val code = response.code
+                val etag = response.header("ETag")
+                val body = if (code == 200) response.body?.string() else null
+                ControlPlaneRawResponse(statusCode = code, body = body, etag = etag)
+            }
         }
 
     internal suspend fun logout(token: String): ChatOkResponse {
