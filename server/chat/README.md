@@ -1,10 +1,18 @@
-# 吉通聊天服务与监控台
+# 吉通服务端与监控总控台
 
-`chat_server.py` 是零第三方依赖的 Python 3.10+ HTTPS 聊天服务（标准库 HTTP Server + SQLite）。`monitor.html` 是同目录部署的聊天室管理台：不引用 CDN、字体、图片或任何前端框架，一个文件即可打开。
+`server/chat/` 是零第三方依赖的 Python 3.10+ HTTPS 服务端（标准库 HTTP Server + SQLite），已按职责拆分为清晰模块：
+
+- `chat_server.py`：HTTP 服务入口、SQLite 存储层、认证/聊天/公告/考表与总控路由；
+- `validators.py`：无状态输入校验、密码/令牌哈希与领域异常；
+- `control_plane.py`：云端熔断与远程配置内核（消费根级 `contracts/remote-config/control-plane.v1.json` 契约，支持 HTTPS 域名白名单硬约束、ETag/304 与静态镜像原子导出）；
+- `exam_schedule.py`：期末考表 `.xlsx` 解析与按班级匹配；
+- `monitor.html`：同目录部署的单文件 Apple 风格管理台（不引用 CDN、字体、图片或前端框架）。
 
 ## 管理台能做什么
 
 - **概览**：当前在线人数、累计消息、注册用户、有效会话，以及近 1 分钟 / 5 分钟 / 1 小时消息量；最近 30 分钟每分钟消息活跃度柱状图和最近活跃用户。
+- **模块熔断与远程配置**：实时控制 18 个业务模块（支付/硬件控阀、第三方快递、校内系统、社区服务）的 4 态开关（`enabled` / `degraded` / `fallback_only` / `disabled`）、最低 Android/iOS 版本门槛、官方小程序降级入口与动态 HTTPS 端点（严格受契约域名白名单约束，禁止越权篡改）；支持一键复制/下载静态镜像 `control-plane.v1.json` 或通过配置项 `control_plane_mirror_path` 自动原子落盘，配合 CDN/GitHub 实现双通道容灾。
+- **应用公告 & 期末考表**：实时下发应用公告与导入 `.xlsx` 期末考表。
 - **开通申请**：查看、搜索并按 `pending / approved / rejected` 筛选学号开通申请；核对脱敏设备指纹后通过或填写原因拒绝，列表展示审核人、审核时间和拒绝原因。
 - **统一黑名单**：按学号搜索当前黑名单、填写原因加入、解除，并查看按时间倒序保留的加入/解除历史（操作人、时间、原因）。加入黑名单会立即撤销该学号的开通状态并让其所有聊天会话失效；解除不会自动恢复权限，需由学生重新申请并审批。
 - **消息管理**：按正文、发送者昵称或用户 ID 搜索历史消息；勾选批量软删除单条消息，支持加载更早记录和归档状态查看。
@@ -36,9 +44,16 @@ sudo systemctl restart japt-chat.service
 
 输入刚设置的管理员密码即可。密码之后可随时用同一条 `--set-monitor-password` 命令轮换。
 
+## 远程总控与模块熔断接口
+
+- `GET /api/v1/config/control-plane`（公开只读，无需认证）：返回符合 `contracts/remote-config/control-plane.schema.json` 的 JSON 清单，附带 `ETag: "<revision>"` 与 `Cache-Control: public, max-age=60`；客户端携带匹配的 `If-None-Match` 时直接返回 `304 Not Modified`。
+- `GET /monitor/api/control-plane`（需管理员 Cookie）：返回当前生效总控配置、默认基线清单与静态镜像导出路径。
+- `POST /monitor/api/control-plane`（需管理员 Cookie）：支持整表或单模块增量更新，服务端强制校验 HTTPS 域名白名单且锁定契约级 `allowedHosts` 不可被运行时改写；写入 `control_plane_state` 与 `audit_logs`，若 `config.json` 配置了 `control_plane_mirror_path` 则原子导出静态镜像 JSON。
+- `POST /monitor/api/control-plane/reset`（需管理员 Cookie）：将总控配置一键恢复为默认基线并记录审计日志。
+
 ## 部署注意
 
-1. `chat_server.py` 与 `monitor.html` 必须放在同一目录；升级时两个文件一起覆盖，然后重启服务。新版客户端改用 `/api/v1/chat/access/apply`、`/status`、`/enter` 申请和开启聊天；旧 `POST /api/v1/auth/login` 固定返回 HTTP 410，不再读取或校验共享聊天密码。本版本还要求客户端提交从学校统一身份认证签发的服务票据 `casTicket`，服务端每次向 CAS 验证票据与学号本人一致；未带票的旧客户端会收到 HTTP 401，必须同步升级客户端。**请先升级并重启服务端，再分发新版 APK**。服务端需能访问 `https://cas.japt.com.cn:6080/lyuapServer/p3/serviceValidate`，默认验证的 service 为 `http://zhjz.japt.com.cn:14106/`；两者必须与客户端申请 ST 时使用的学校地址一致，否则 CAS 会判定票据无效。
+1. 升级部署时将 `chat_server.py`、`validators.py`、`control_plane.py`、`exam_schedule.py` 与 `monitor.html` 放在同一目录并一起覆盖，然后重启服务。新版客户端改用 `/api/v1/chat/access/apply`、`/status`、`/enter` 申请和开启聊天；旧 `POST /api/v1/auth/login` 固定返回 HTTP 410，不再读取或校验共享聊天密码。本版本还要求客户端提交从学校统一身份认证签发的服务票据 `casTicket`，服务端每次向 CAS 验证票据与学号本人一致；未带票的旧客户端会收到 HTTP 401，必须同步升级客户端。**请先升级并重启服务端，再分发新版 APK**。服务端需能访问 `https://cas.japt.com.cn:6080/lyuapServer/p3/serviceValidate`，默认验证的 service 为 `http://zhjz.japt.com.cn:14106/`；两者必须与客户端申请 ST 时使用的学校地址一致，否则 CAS 会判定票据无效。
 2. 生产环境沿用聊天服务自己的 HTTPS。Nginx/Caddy 若只反代 `/api/`，需要把整个 `/monitor/` 前缀（页面以及 `/monitor/api/` 下的登录、概览、消息、成员、开通申请、黑名单和审计查询接口）一并反代到同一上游，并保持 Host/HTTPS 终止配置正确。生产 HTTPS 下的管理员 Cookie 自动带 `Secure`。
 3. 不建议给 `/monitor` 或 `/monitor/api/snapshot` 配置共享缓存/CDN；它们的响应均为 `Cache-Control: no-store`，登录 Cookie 是 `HttpOnly; SameSite=Strict; Path=/monitor`。
 4. 管理员会话保存在进程内存（只存随机令牌的 SHA-256 摘要），默认 8 小时过期；重启聊天服务会使管理员重新登录。普通聊天会话保存在数据库，但每次请求仍会实时校验审批状态、设备绑定和黑名单。管理员登录失败限制为同一 IP 5 次 / 5 分钟。

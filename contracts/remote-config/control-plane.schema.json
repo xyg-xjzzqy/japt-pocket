@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://japt-pocket.local/contracts/remote-config/control-plane.schema.json",
+  "title": "JAPT Pocket Control Plane v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "revision", "updatedAt", "ttlSeconds", "channels", "modules"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{16,64}$"
+    },
+    "updatedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ttlSeconds": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 86400
+    },
+    "globalNotice": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "channels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mirrorUrls"],
+      "properties": {
+        "primaryUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "mirrorUrls": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^\\s]+$"
+          },
+          "maxItems": 8
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "tier",
+          "status",
+          "notice",
+          "minAndroidVersionCode",
+          "minIosBuild",
+          "fallbackAction",
+          "allowedHosts",
+          "endpoints"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,39}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["payment", "express", "campus", "community"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["enabled", "degraded", "fallback_only", "disabled"]
+          },
+          "notice": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "minAndroidVersionCode": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minIosBuild": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fallbackAction": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "label", "target"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["none", "url", "wechat_miniprogram", "alipay_miniprogram"]
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "target": {
+                "type": "string",
+                "maxLength": 300
+              }
+            }
+          },
+          "allowedHosts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9.-]+$"
+            },
+            "maxItems": 16
+          },
+          "endpoints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

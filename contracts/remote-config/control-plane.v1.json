@@ -1,0 +1,312 @@
+{
+  "schemaVersion": 1,
+  "revision": "f3b1e6a85cf77191",
+  "updatedAt": 0,
+  "ttlSeconds": 300,
+  "globalNotice": "",
+  "channels": {
+    "primaryUrl": "",
+    "mirrorUrls": [
+      "https://raw.githubusercontent.com/xiaoyige666/japt-pocket/main/contracts/remote-config/control-plane.v1.json"
+    ]
+  },
+  "modules": {
+    "qzxy": {
+      "id": "qzxy",
+      "name": "趣智热水",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "打开趣智校园官方入口",
+        "target": "趣智校园"
+      },
+      "allowedHosts": ["v3-api.china-qzxy.cn", "china-qzxy.cn"],
+      "endpoints": {
+        "apiBase": "https://v3-api.china-qzxy.cn"
+      }
+    },
+    "qiekj": {
+      "id": "qiekj",
+      "name": "胖乖生活",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "alipay_miniprogram",
+        "label": "前往胖乖生活小程序",
+        "target": "胖乖生活"
+      },
+      "allowedHosts": ["userapi.qiekj.com", "qiekj.com"],
+      "endpoints": {
+        "apiBase": "https://userapi.qiekj.com"
+      }
+    },
+    "charging": {
+      "id": "charging",
+      "name": "闪开充电",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "打开闪开来电小程序",
+        "target": "闪开来电"
+      },
+      "allowedHosts": ["wemp.issks.com", "issks.com"],
+      "endpoints": {
+        "apiBase": "https://wemp.issks.com"
+      }
+    },
+    "wanxiao_card": {
+      "id": "wanxiao_card",
+      "name": "完美校园卡",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "前往完美校园",
+        "target": "完美校园"
+      },
+      "allowedHosts": ["server.59wanmei.com", "server.17wanxiao.com", "app.17wanxiao.com", "app.59wanmei.com"],
+      "endpoints": {
+        "xykPrimary": "https://server.59wanmei.com/YKT_Interface/xyk",
+        "xykFallback": "https://server.17wanxiao.com/YKT_Interface/xyk"
+      }
+    },
+    "campus_code": {
+      "id": "campus_code",
+      "name": "吉职码",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "前往智慧吉职小程序",
+        "target": "智慧吉职"
+      },
+      "allowedHosts": ["ecardh5.17wanxiao.com", "17wanxiao.com"],
+      "endpoints": {}
+    },
+    "electricity": {
+      "id": "electricity",
+      "name": "宿舍水电",
+      "tier": "payment",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "前往完美校园水电",
+        "target": "完美校园"
+      },
+      "allowedHosts": ["xqh5.17wanxiao.com", "compush5.17wanxiao.com", "17wanxiao.com", "59wanmei.com"],
+      "endpoints": {}
+    },
+    "parcel_pdd": {
+      "id": "parcel_pdd",
+      "name": "快递 · 拼多多",
+      "tier": "express",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "打开拼多多查看取件码",
+        "target": "拼多多"
+      },
+      "allowedHosts": ["mobile.yangkeduo.com", "api.pinduoduo.com", "yangkeduo.com", "pinduoduo.com"],
+      "endpoints": {}
+    },
+    "parcel_taobao": {
+      "id": "parcel_taobao",
+      "name": "快递 · 淘宝/菜鸟",
+      "tier": "express",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "alipay_miniprogram",
+        "label": "打开菜鸟查看取件码",
+        "target": "菜鸟"
+      },
+      "allowedHosts": ["h5api.m.taobao.com", "login.m.taobao.com", "taobao.com", "cainiao.com"],
+      "endpoints": {}
+    },
+    "parcel_jd": {
+      "id": "parcel_jd",
+      "name": "快递 · 京东",
+      "tier": "express",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "打开京东快递小程序",
+        "target": "京东快递"
+      },
+      "allowedHosts": ["lop-proxy.jd.com", "jd.com"],
+      "endpoints": {}
+    },
+    "parcel_sf": {
+      "id": "parcel_sf",
+      "name": "快递 · 顺丰",
+      "tier": "express",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 11,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "wechat_miniprogram",
+        "label": "打开顺丰速运小程序",
+        "target": "顺丰速运+"
+      },
+      "allowedHosts": ["mimp.sf-express.com", "sf-express.com"],
+      "endpoints": {}
+    },
+    "zf_academic": {
+      "id": "zf_academic",
+      "name": "教务课表与成绩",
+      "tier": "campus",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": ["japt.com.cn"],
+      "endpoints": {}
+    },
+    "portal": {
+      "id": "portal",
+      "name": "智慧门户与消息",
+      "tier": "campus",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": ["japt.com.cn"],
+      "endpoints": {}
+    },
+    "library": {
+      "id": "library",
+      "name": "图书馆借阅",
+      "tier": "campus",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": ["japt.com.cn"],
+      "endpoints": {}
+    },
+    "bpm_leave": {
+      "id": "bpm_leave",
+      "name": "办事大厅与请假",
+      "tier": "campus",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": ["japt.com.cn"],
+      "endpoints": {}
+    },
+    "exam_sync": {
+      "id": "exam_sync",
+      "name": "期末考试同步",
+      "tier": "campus",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": [],
+      "endpoints": {}
+    },
+    "chat": {
+      "id": "chat",
+      "name": "校园聊天室",
+      "tier": "community",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": [],
+      "endpoints": {}
+    },
+    "bus": {
+      "id": "bus",
+      "name": "实时公交",
+      "tier": "community",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "none",
+        "label": "",
+        "target": ""
+      },
+      "allowedHosts": ["chelaile.net.cn", "atbus.cn"],
+      "endpoints": {}
+    },
+    "train": {
+      "id": "train",
+      "name": "火车余票查询",
+      "tier": "community",
+      "status": "enabled",
+      "notice": "",
+      "minAndroidVersionCode": 1,
+      "minIosBuild": 1,
+      "fallbackAction": {
+        "type": "url",
+        "label": "前往 12306 官网",
+        "target": "https://www.12306.cn"
+      },
+      "allowedHosts": ["kyfw.12306.cn", "12306.cn"],
+      "endpoints": {}
+    }
+  }
+}

@@ -50,6 +50,57 @@ try:
         normalize_class_key,
         parse_exam_xlsx,
     )
+    from validators import (
+        AVATAR_DATA_URL_RE,
+        CHINA_TZ,
+        CLIENT_ID_RE,
+        DEVICE_ID_RE,
+        LEGACY_NICKNAME_RE,
+        MAX_AVATAR_BYTES,
+        MAX_DEVICE_ID_CHARS,
+        MAX_MEDIA_GIF_BYTES,
+        MAX_MEDIA_IMAGE_BYTES,
+        MAX_MESSAGE_CHARS,
+        MAX_NICKNAME_CHARS,
+        MAX_REASON_CHARS,
+        MAX_REPLY_PREVIEW_CHARS,
+        STUDENT_ID_RE,
+        USER_ID_RE,
+        ApplicationNotFoundError,
+        BlacklistNotFoundError,
+        CasVerificationError,
+        ChatAccessError,
+        MessageForbiddenError,
+        MessageNotFoundError,
+        UserMutedError,
+        UserNotFoundError,
+        ValidationError,
+        escape_like,
+        format_media_preview,
+        format_muted_until,
+        hash_password,
+        like_pattern,
+        mask_device_id,
+        now_ms,
+        token_digest,
+        validate_avatar,
+        validate_device_id,
+        validate_emoji_sticker,
+        validate_media_bytes,
+        validate_message,
+        validate_nickname,
+        validate_optional_caption,
+        validate_reason,
+        validate_student_id,
+        verify_password,
+    )
+    from control_plane import (
+        etag_matches,
+        export_static_mirror,
+        load_default_manifest,
+        merge_stored_manifest,
+        validate_and_merge_manifest,
+    )
 except ImportError:
     from .exam_schedule import (
         ExamImportError,
@@ -59,6 +110,57 @@ except ImportError:
         normalize_class_key,
         parse_exam_xlsx,
     )
+    from .validators import (
+        AVATAR_DATA_URL_RE,
+        CHINA_TZ,
+        CLIENT_ID_RE,
+        DEVICE_ID_RE,
+        LEGACY_NICKNAME_RE,
+        MAX_AVATAR_BYTES,
+        MAX_DEVICE_ID_CHARS,
+        MAX_MEDIA_GIF_BYTES,
+        MAX_MEDIA_IMAGE_BYTES,
+        MAX_MESSAGE_CHARS,
+        MAX_NICKNAME_CHARS,
+        MAX_REASON_CHARS,
+        MAX_REPLY_PREVIEW_CHARS,
+        STUDENT_ID_RE,
+        USER_ID_RE,
+        ApplicationNotFoundError,
+        BlacklistNotFoundError,
+        CasVerificationError,
+        ChatAccessError,
+        MessageForbiddenError,
+        MessageNotFoundError,
+        UserMutedError,
+        UserNotFoundError,
+        ValidationError,
+        escape_like,
+        format_media_preview,
+        format_muted_until,
+        hash_password,
+        like_pattern,
+        mask_device_id,
+        now_ms,
+        token_digest,
+        validate_avatar,
+        validate_device_id,
+        validate_emoji_sticker,
+        validate_media_bytes,
+        validate_message,
+        validate_nickname,
+        validate_optional_caption,
+        validate_reason,
+        validate_student_id,
+        verify_password,
+    )
+    from .control_plane import (
+        etag_matches,
+        export_static_mirror,
+        load_default_manifest,
+        merge_stored_manifest,
+        validate_and_merge_manifest,
+    )
 
 
 MAX_BODY_BYTES = 65_536
@@ -67,9 +169,6 @@ MAX_CAS_RESPONSE_BYTES = 65_536
 CAS_TICKET_RE = re.compile(r"^ST-[A-Za-z0-9._-]{8,512}$")
 CAS_DEFAULT_VALIDATE_URL = "https://cas.japt.com.cn:6080/lyuapServer/p3/serviceValidate"
 CAS_DEFAULT_SERVICE = "http://zhjz.japt.com.cn:14106/"
-MAX_AVATAR_BYTES = 32_768
-MAX_MEDIA_IMAGE_BYTES = 600 * 1024
-MAX_MEDIA_GIF_BYTES = 1_572_864
 MEDIA_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 MEDIA_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
 MEDIA_MIME_EXT = {
@@ -99,16 +198,6 @@ MAX_SEARCH_CHARS = 100
 MAX_MUTE_MINUTES = 43_200
 MAX_DELETE_IDS = 200
 MAX_SQLITE_INT = 9_223_372_036_854_775_807
-MAX_MESSAGE_CHARS = 500
-MAX_NICKNAME_CHARS = 16
-MAX_REASON_CHARS = 200
-MAX_DEVICE_ID_CHARS = 128
-DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-STUDENT_ID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
-CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-USER_ID_RE = re.compile(r"^u_[A-Za-z0-9_-]{1,60}$")
-LEGACY_NICKNAME_RE = re.compile(r"^吉职同学([0-9]{4})$")
-AVATAR_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]*={0,2})$")
 MESSAGE_RECALL_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/recall$")
 MESSAGE_EDIT_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/edit$")
 MESSAGE_REACTION_PATH_RE = re.compile(r"^/api/v1/chat/messages/([1-9][0-9]{0,17})/reactions$")
@@ -117,245 +206,6 @@ MONITOR_UNMUTE_PATH_RE = re.compile(r"^/monitor/api/users/(u_[A-Za-z0-9_-]{1,60}
 ALLOWED_REACTION_EMOJIS = ("👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👏")
 ALLOWED_REACTION_SET = frozenset(ALLOWED_REACTION_EMOJIS)
 ALLOWED_REACTION_ORDER = {emoji: idx for idx, emoji in enumerate(ALLOWED_REACTION_EMOJIS)}
-MAX_REPLY_PREVIEW_CHARS = 80
-CHINA_TZ = timezone(timedelta(hours=8))
-
-
-def now_ms() -> int:
-    return int(time.time() * 1000)
-
-
-def hash_password(password: str, salt_hex: str, iterations: int) -> str:
-    return hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), iterations
-    ).hex()
-
-
-def verify_password(password: str, config: dict) -> bool:
-    candidate = hash_password(password, config["password_salt"], int(config["pbkdf2_iterations"]))
-    return hmac.compare_digest(candidate, config["password_hash"])
-
-
-def token_digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def validate_nickname(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or len(text) > MAX_NICKNAME_CHARS:
-        return None
-    if any(unicodedata.category(ch)[0] == "C" for ch in text):
-        return None
-    return text
-
-
-def validate_student_id(value: object) -> str:
-    if not isinstance(value, str):
-        raise ValidationError("学号需为 4 至 32 位字母或数字")
-    text = value.strip()
-    if STUDENT_ID_RE.fullmatch(text) is None:
-        raise ValidationError("学号需为 4 至 32 位字母或数字")
-    return text
-
-
-def validate_device_id(value: object) -> str:
-    """Validate the opaque device supplied by a chat client.
-
-    The approval flow intentionally does not require a particular device-id
-    format; clients in the wild already send ids shorter than the legacy
-    login format. Keep it printable, bounded and non-empty instead.
-    """
-    if not isinstance(value, str):
-        raise ValidationError("设备标识无效")
-    text = value.strip()
-    if not 1 <= len(text) <= MAX_DEVICE_ID_CHARS:
-        raise ValidationError("设备标识无效")
-    if any(ord(ch) < 33 or ord(ch) > 126 for ch in text):
-        raise ValidationError("设备标识无效")
-    return text
-
-
-def validate_reason(value: object, *, required: bool = True) -> str:
-    if value is None and not required:
-        return ""
-    if not isinstance(value, str):
-        raise ValidationError("请填写原因")
-    text = value.strip()
-    if not text or len(text) > MAX_REASON_CHARS:
-        raise ValidationError("请填写原因（1 至 200 个字符）")
-    if any(unicodedata.category(ch)[0] == "C" for ch in text):
-        raise ValidationError("原因包含无效字符")
-    return text
-
-
-def mask_device_id(value: str) -> str:
-    """Return a short non-reversible-looking fingerprint for the dashboard."""
-    if len(value) <= 2:
-        # Keep even very short opaque client identifiers out of the dashboard.
-        return f"已隐藏（{len(value)} 位）"
-    if len(value) <= 8:
-        return value[:1] + "…" + value[-1:]
-    return value[:4] + "…" + value[-4:]
-
-
-def validate_avatar(value: object) -> str | None:
-    """Validate an avatar data URL and its decoded image signature."""
-    if not isinstance(value, str):
-        return None
-    if value == "":
-        return ""
-    match = AVATAR_DATA_URL_RE.fullmatch(value)
-    if match is None:
-        return None
-    mime = match.group(1)
-    encoded = match.group(2)
-    if not encoded or len(encoded) % 4 != 0:
-        return None
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    if not 1 <= len(raw) <= MAX_AVATAR_BYTES:
-        return None
-    # Reject non-canonical base64 so clients and the database agree byte-for-byte.
-    if base64.b64encode(raw).decode("ascii") != encoded:
-        return None
-    if mime == "jpeg":
-        if not raw.startswith(b"\xff\xd8\xff"):
-            return None
-    elif mime == "png":
-        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            return None
-    elif mime == "webp":
-        if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
-            return None
-    else:
-        return None
-    return value
-
-
-def validate_message(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not text or len(text) > MAX_MESSAGE_CHARS:
-        return None
-    if any(unicodedata.category(ch)[0] == "C" and ch not in ("\n", "\t") for ch in text):
-        return None
-    return text
-
-
-def validate_optional_caption(value: object) -> str | None:
-    if value is None or value == "":
-        return ""
-    return validate_message(value)
-
-
-def validate_emoji_sticker(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or len(text) > 16:
-        return None
-    if any(unicodedata.category(ch)[0] == "C" for ch in text):
-        return None
-    return text
-
-
-def validate_media_bytes(raw: bytes, mime: str) -> bool:
-    if not raw:
-        return False
-    if mime == "image/jpeg":
-        return len(raw) <= MAX_MEDIA_IMAGE_BYTES and raw.startswith(b"\xff\xd8\xff")
-    if mime == "image/png":
-        return len(raw) <= MAX_MEDIA_IMAGE_BYTES and raw.startswith(b"\x89PNG\r\n\x1a\n")
-    if mime == "image/webp":
-        return (
-            len(raw) <= MAX_MEDIA_IMAGE_BYTES
-            and len(raw) >= 12
-            and raw[:4] == b"RIFF"
-            and raw[8:12] == b"WEBP"
-        )
-    if mime == "image/gif":
-        return len(raw) <= MAX_MEDIA_GIF_BYTES and (
-            raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a")
-        )
-    return False
-
-
-def format_media_preview(msg_type: str, text: str) -> str:
-    clean = (text or "").strip()
-    if clean:
-        return clean[:MAX_REPLY_PREVIEW_CHARS] + "…" if len(clean) > MAX_REPLY_PREVIEW_CHARS else clean
-    if msg_type == "image":
-        return "[图片]"
-    if msg_type == "sticker":
-        return "[表情包]"
-    return ""
-
-
-def format_muted_until(muted_until: int) -> str:
-    moment = datetime.fromtimestamp(muted_until / 1000.0, tz=CHINA_TZ)
-    return moment.strftime("%Y-%m-%d %H:%M")
-
-
-def escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def like_pattern(value: str) -> str:
-    return "%" + escape_like(value.lower()) + "%"
-
-
-class UserMutedError(Exception):
-    def __init__(self, muted_until: int):
-        super().__init__("user is muted")
-        self.muted_until = int(muted_until)
-
-
-class UserNotFoundError(LookupError):
-    pass
-
-
-class MessageNotFoundError(LookupError):
-    pass
-
-
-class MessageForbiddenError(PermissionError):
-    pass
-
-
-class ValidationError(ValueError):
-    """A user-facing validation failure (HTTP 400)."""
-
-
-class ChatAccessError(Exception):
-    """A denied chat-access operation with a stable machine-readable state."""
-
-    def __init__(self, code: str, message: str, http_status: int = 403):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.http_status = http_status
-
-
-class ApplicationNotFoundError(LookupError):
-    pass
-
-
-class BlacklistNotFoundError(LookupError):
-    pass
-
-
-class CasVerificationError(Exception):
-    """The CAS ticket could not prove the claimed student's identity."""
-
-    def __init__(self, message: str, http_status: int = 401):
-        super().__init__(message)
-        self.message = message
-        self.http_status = http_status
 
 
 class _RejectCasRedirect(urllib.request.HTTPRedirectHandler):
@@ -660,6 +510,17 @@ class ChatStore:
                     action_url TEXT NOT NULL DEFAULT '',
                     created_by TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS control_plane_state (
+                    id INTEGER PRIMARY KEY CHECK(id = 1),
+                    revision TEXT NOT NULL,
+                    manifest_json TEXT NOT NULL,
+                    updated_by TEXT NOT NULL DEFAULT '',
                     updated_at INTEGER NOT NULL
                 )
                 """
@@ -3154,6 +3015,123 @@ class ChatStore:
             conn.commit()
         return True
 
+    def get_control_plane(self) -> dict:
+        base = load_default_manifest()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT manifest_json, updated_at FROM control_plane_state WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return base
+        try:
+            stored = json.loads(str(row["manifest_json"]))
+        except ValueError:
+            return base
+        return merge_stored_manifest(stored, base_manifest=base)
+
+    def save_control_plane(
+        self,
+        payload: object,
+        *,
+        operator: str = "monitor",
+        session_ref: str = "",
+        mirror_export_path: str | Path | None = None,
+    ) -> dict:
+        base = load_default_manifest()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT manifest_json, updated_at FROM control_plane_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                current = base
+                prev_updated = 0
+            else:
+                try:
+                    current = merge_stored_manifest(json.loads(str(row["manifest_json"])), base_manifest=base)
+                except ValueError:
+                    current = base
+                prev_updated = int(row["updated_at"])
+            updated_at = max(now_ms(), prev_updated + 1)
+            saved, changed_modules = validate_and_merge_manifest(
+                payload,
+                current_manifest=current,
+                base_manifest=base,
+                updated_at=updated_at,
+            )
+            manifest_json = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
+            conn.execute(
+                """
+                INSERT INTO control_plane_state(id, revision, manifest_json, updated_by, updated_at)
+                VALUES(1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    revision = excluded.revision,
+                    manifest_json = excluded.manifest_json,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (saved["revision"], manifest_json, operator, updated_at),
+            )
+            self._audit(
+                conn,
+                action="control_plane_update",
+                student_id="system",
+                operator=operator,
+                reason=None,
+                created_at=updated_at,
+                detail={"revision": saved["revision"], "changedModules": changed_modules},
+                session_ref=session_ref,
+            )
+            conn.commit()
+        if mirror_export_path:
+            export_static_mirror(saved, mirror_export_path)
+        return saved
+
+    def reset_control_plane(
+        self,
+        *,
+        operator: str = "monitor",
+        session_ref: str = "",
+        mirror_export_path: str | Path | None = None,
+    ) -> dict:
+        base = load_default_manifest()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT updated_at FROM control_plane_state WHERE id = 1"
+            ).fetchone()
+            prev_updated = int(row["updated_at"]) if row is not None else 0
+            updated_at = max(now_ms(), prev_updated + 1)
+            reset_manifest = dict(base)
+            reset_manifest["updatedAt"] = updated_at
+            manifest_json = json.dumps(reset_manifest, ensure_ascii=False, separators=(",", ":"))
+            conn.execute(
+                """
+                INSERT INTO control_plane_state(id, revision, manifest_json, updated_by, updated_at)
+                VALUES(1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    revision = excluded.revision,
+                    manifest_json = excluded.manifest_json,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (reset_manifest["revision"], manifest_json, operator, updated_at),
+            )
+            self._audit(
+                conn,
+                action="control_plane_reset",
+                student_id="system",
+                operator=operator,
+                reason=None,
+                created_at=updated_at,
+                detail={"revision": reset_manifest["revision"]},
+                session_ref=session_ref,
+            )
+            conn.commit()
+        if mirror_export_path:
+            export_static_mirror(reset_manifest, mirror_export_path)
+        return reset_manifest
+
 
 class LoginThrottle:
     def __init__(self, max_failures: int = 8, window_seconds: int = 300):
@@ -3286,10 +3264,14 @@ class ChatHandler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, payload: dict, extra_headers: dict | None = None) -> None:
         self._drain_request_body()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        has_cache_control = bool(
+            extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
+        )
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not has_cache_control:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         # One request per connection keeps rejected/oversized uploads from
         # desynchronizing a persistent HTTP/1.1 stream.
@@ -3300,6 +3282,18 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         self.wfile.write(body)
+
+    def _send_not_modified(self, extra_headers: dict | None = None) -> None:
+        self._drain_request_body()
+        self.send_response(304)
+        self.send_header("Content-Length", "0")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
+        self.end_headers()
+        self.close_connection = True
 
     def _drain_request_body(self) -> None:
         """Consume a small unread request body before closing the connection.
@@ -3683,6 +3677,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/messages": self._handle_monitor_search_messages,
                 "/monitor/api/exams": self._handle_monitor_exams,
                 "/monitor/api/announcements": self._handle_monitor_list_announcements,
+                "/monitor/api/control-plane": self._handle_monitor_get_control_plane,
+                "/api/v1/config/control-plane": self._handle_public_control_plane,
                 "/api/v1/announcements/active": self._handle_public_active_announcements,
                 "/api/v1/exams/classes": self._handle_exam_classes,
                 "/api/v1/exams/query": self._handle_exam_query,
@@ -3716,6 +3712,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "/monitor/api/exams/clear": self._handle_monitor_exams_clear,
                 "/monitor/api/announcements/save": self._handle_monitor_save_announcement,
                 "/monitor/api/announcements/delete": self._handle_monitor_delete_announcement,
+                "/monitor/api/control-plane": self._handle_monitor_save_control_plane,
+                "/monitor/api/control-plane/reset": self._handle_monitor_reset_control_plane,
                 "/api/v1/chat/messages": self._handle_send_message,
                 "/api/v1/chat/media": self._handle_upload_media,
                 "/api/v1/chat/logout": self._handle_logout,
@@ -4276,6 +4274,67 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._fail(404, "目标公告不存在")
             return
         self._send_json(200, {"ok": True, "deletedId": announcement_id})
+
+    def _control_plane_mirror_path(self) -> Path | None:
+        raw = str(self.server.config.get("control_plane_mirror_path", "") or "").strip()
+        return Path(raw) if raw else None
+
+    def _handle_public_control_plane(self, _query: dict[str, list[str]]) -> None:
+        manifest = self.server.store.get_control_plane()
+        revision = str(manifest.get("revision", ""))
+        headers = {
+            "ETag": f'"{revision}"',
+            "Cache-Control": "public, max-age=60",
+        }
+        if etag_matches(self.headers.get("If-None-Match"), revision):
+            self._send_not_modified(extra_headers=headers)
+            return
+        self._send_json(200, manifest, extra_headers=headers)
+
+    def _handle_monitor_get_control_plane(self, _query: dict[str, list[str]]) -> None:
+        if not self._require_monitor_auth():
+            return
+        mirror_path = self._control_plane_mirror_path()
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "serverTime": now_ms(),
+                "controlPlane": self.server.store.get_control_plane(),
+                "defaultControlPlane": load_default_manifest(),
+                "mirrorExportPath": str(mirror_path) if mirror_path else "",
+            },
+        )
+
+    def _handle_monitor_save_control_plane(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        operator, session_ref = self._monitor_actor()
+        try:
+            saved = self.server.store.save_control_plane(
+                payload,
+                operator=operator,
+                session_ref=session_ref,
+                mirror_export_path=self._control_plane_mirror_path(),
+            )
+        except ValidationError as exc:
+            self._fail(400, str(exc))
+            return
+        self._send_json(200, {"ok": True, "controlPlane": saved})
+
+    def _handle_monitor_reset_control_plane(self) -> None:
+        if not self._require_monitor_auth():
+            return
+        operator, session_ref = self._monitor_actor()
+        reset_manifest = self.server.store.reset_control_plane(
+            operator=operator,
+            session_ref=session_ref,
+            mirror_export_path=self._control_plane_mirror_path(),
+        )
+        self._send_json(200, {"ok": True, "controlPlane": reset_manifest})
 
 
 class ChatHTTPServer(ThreadingHTTPServer):

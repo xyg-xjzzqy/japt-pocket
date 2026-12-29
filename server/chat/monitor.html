@@ -332,9 +332,39 @@
       .avatar { width: 32px; height: 32px; font-size: 12px; } .msg-time { grid-column: 2; margin-top: -4px; }
       .page-foot { justify-content: center; text-align: center; }
     }
+    /* Control Plane */
+    .cp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .cp-tier-block{margin-top:28px}.cp-tier-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px 4px}
+    .cp-tier-title{margin:0;font-size:18px;font-weight:600;letter-spacing:-.01em;color:var(--ink)}.cp-tier-sub{color:var(--muted);font-size:13px}
+    .cp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+    .cp-card{display:flex;flex-direction:column;gap:14px;padding:24px;background:var(--surface);border:1px solid var(--card-b);border-radius:24px;box-shadow:var(--sh-rest);transition:transform var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+    .cp-card:hover{transform:translateY(-2px);box-shadow:var(--sh-hover)}
+    .cp-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+    .cp-mod-title{margin:0;font-size:17px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+    .cp-mod-id{display:inline-block;margin-top:4px;padding:2px 8px;border-radius:999px;background:var(--muted-bg);color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
+    .cp-pill{flex:none;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+    .cp-pill.st-enabled{color:var(--ok-t);background:var(--ok-soft)}.cp-pill.st-degraded{color:var(--warn);background:var(--warn-bg)}
+    .cp-pill.st-fallback_only{color:var(--brand);background:var(--brand-soft)}.cp-pill.st-disabled{color:var(--danger);background:var(--danger-bg)}
+    .cp-seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--muted-bg)}
+    .cp-seg-btn{border:0;border-radius:9px;padding:7px 6px;background:transparent;color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;transition:background 240ms var(--ease),color 240ms var(--ease),transform 200ms var(--ease)}
+    .cp-seg-btn:hover{color:var(--ink)}.cp-seg-btn:active{transform:scale(.96)}
+    .cp-seg-btn[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+    .cp-seg-btn[aria-pressed="true"][data-status="fallback_only"]{color:var(--brand)}
+    .cp-seg-btn[aria-pressed="true"][data-status="degraded"]{color:var(--warn)}
+    .cp-seg-btn[aria-pressed="true"][data-status="disabled"]{color:var(--danger)}
+    .cp-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    .cp-field{display:flex;flex-direction:column;gap:5px}.cp-field.full{grid-column:1/-1}
+    .cp-label{font-size:11px;font-weight:500;color:var(--muted);letter-spacing:.01em}
+    .cp-input{width:100%;padding:9px 12px;border:0;border-radius:12px;background:var(--inp);color:var(--ink);font-size:13px;outline:none;transition:box-shadow 220ms var(--ease)}
+    .cp-input:focus{box-shadow:0 0 0 2px var(--brand)}
+    .cp-textarea{resize:vertical;min-height:58px;line-height:1.45;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+    .cp-hosts-hint{font-size:11px;color:var(--faint);word-break:break-all}
+    .cp-card-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid var(--line)}
+    .cp-dirty-tag{font-size:12px;color:var(--muted)}
+    @media (max-width:860px){.cp-grid{grid-template-columns:1fr}}
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
-      .stat-card:hover, .primary-btn:hover, .action-btn:hover { transform: none !important; }
+      .stat-card:hover, .primary-btn:hover, .action-btn:hover, .cp-card:hover { transform: none !important; }
     }
   </style>
 </head>
@@ -401,6 +431,7 @@
         </div>
         <nav class="top-nav" role="tablist" aria-label="监控台分区">
           <button type="button" class="nav-tab" role="tab" id="tabBtn-overview" data-tab="overview" aria-selected="true" aria-controls="view-overview">概览</button>
+          <button type="button" class="nav-tab" role="tab" id="tabBtn-controlplane" data-tab="controlplane" aria-selected="false" aria-controls="view-controlplane">模块熔断<span class="nav-badge num" id="navCpAlertBadge" hidden>0</span></button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-announcements" data-tab="announcements" aria-selected="false" aria-controls="view-announcements">应用公告</button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-exams" data-tab="exams" aria-selected="false" aria-controls="view-exams">期末考表</button>
           <button type="button" class="nav-tab" role="tab" id="tabBtn-access" data-tab="access" aria-selected="false" aria-controls="view-access">申请与黑名单<span class="nav-badge num" id="navPendingBadge" hidden>0</span></button>
@@ -520,6 +551,80 @@
           </div>
           <div class="message-list" id="messageList"></div>
         </section>
+      </div>
+
+      <!-- Tab 1.2: 模块熔断与远程配置 -->
+      <div class="tab-view" id="view-controlplane" data-view="controlplane" role="tabpanel" aria-labelledby="tabBtn-controlplane" hidden>
+        <section class="section-hero" aria-label="模块熔断标题">
+          <div>
+            <h1>模块熔断与远程配置</h1>
+            <p class="section-sub">统一管控 18 个核心模块的运行状态、最低版本门槛、官方小程序降级入口与 HTTPS 端点白名单；支持一键导出静态镜像 JSON 用于 CDN / GitHub 双通道容灾。</p>
+          </div>
+          <div class="cp-actions">
+            <button type="button" class="action-btn" id="cpRefreshBtn">刷新</button>
+            <button type="button" class="action-btn" id="cpCopyMirrorBtn">复制镜像 JSON</button>
+            <button type="button" class="action-btn" id="cpDownloadMirrorBtn">下载镜像 JSON</button>
+            <button type="button" class="action-btn danger" id="cpResetBtn">恢复默认</button>
+          </div>
+        </section>
+
+        <section class="stat-grid" aria-label="模块健康统计">
+          <article class="stat-card">
+            <div class="stat-head"><span>正常运行</span></div>
+            <div class="stat-value num"><span id="cpStatEnabled">0</span><span class="stat-unit">项</span></div>
+            <div class="stat-note"><span class="online-pip" id="cpStatPip"></span>全功能开放</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-head"><span>降级提示</span></div>
+            <div class="stat-value num"><span id="cpStatDegraded">0</span><span class="stat-unit">项</span></div>
+            <div class="stat-note">顶部展示故障提示</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-head"><span>已熔断 / 停用</span></div>
+            <div class="stat-value num"><span id="cpStatTripped">0</span><span class="stat-unit">项</span></div>
+            <div class="stat-note" id="cpStatTrippedNote">仅跳官方小程序或暂停</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-head"><span>当前 Revision</span></div>
+            <div class="stat-value num" style="font-size:22px;letter-spacing:-.01em;"><span id="cpStatRevision">—</span></div>
+            <div class="stat-note" id="cpStatUpdated">TTL 300s · 尚未更新</div>
+          </article>
+        </section>
+
+        <section class="panel manage-panel" aria-labelledby="cpGlobalTitle" style="margin-top:24px;">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title" id="cpGlobalTitle">全局配置与双通道镜像</h2>
+              <p class="panel-sub" id="cpMirrorPathHint">只读拉取接口：/api/v1/config/control-plane（支持 ETag / 304 缓存校验）。</p>
+            </div>
+          </div>
+          <form id="cpGlobalForm" novalidate style="display:flex;flex-direction:column;gap:14px;margin-top:16px;">
+            <div class="cp-fields">
+              <label class="cp-field full">
+                <span class="cp-label">全局顶部提示（可选，最多 300 字）</span>
+                <input id="cpGlobalNoticeInput" class="cp-input" type="text" maxlength="300" placeholder="留空则不展示全局横幅" autocomplete="off">
+              </label>
+              <label class="cp-field">
+                <span class="cp-label">客户端缓存有效期 ttlSeconds（30 – 86400 秒）</span>
+                <input id="cpTtlInput" class="cp-input num" type="number" min="30" max="86400" step="10" value="300">
+              </label>
+              <label class="cp-field">
+                <span class="cp-label">主通道地址 primaryUrl（可选，须为 https://）</span>
+                <input id="cpPrimaryUrlInput" class="cp-input" type="url" maxlength="512" placeholder="留空默认使用客户端内置主控地址" autocomplete="off">
+              </label>
+              <label class="cp-field full">
+                <span class="cp-label">静态兜底镜像地址 mirrorUrls（每行一条 HTTPS URL，最多 8 条）</span>
+                <textarea id="cpMirrorUrlsInput" class="cp-input cp-textarea" rows="3" placeholder="https://raw.githubusercontent.com/.../control-plane.v1.json"></textarea>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="submit" class="action-btn primary" id="cpSaveGlobalBtn">保存全局配置</button>
+            </div>
+          </form>
+          <p class="notice" id="cpNotice" role="status" aria-live="polite" hidden></p>
+        </section>
+
+        <div id="cpModulesContainer"></div>
       </div>
 
       <!-- Tab 1.5: 应用公告 -->
@@ -873,12 +978,13 @@
       const REQUEST_TIMEOUT_MS = 8000;
       const THEME_KEY = "japt-monitor-theme";
       const TAB_KEY = "japt-monitor-tab";
-      const VALID_TABS = ["overview", "announcements", "exams", "access", "moderation"];
+      const VALID_TABS = ["overview", "controlplane", "announcements", "exams", "access", "moderation"];
       const numberFormatter = new Intl.NumberFormat("zh-CN");
       const $ = (id) => document.getElementById(id);
       const tabButtons = Array.from(document.querySelectorAll(".nav-tab[data-tab]"));
       const tabViews = Array.from(document.querySelectorAll(".tab-view[data-view]"));
       const navPendingBadge = $("navPendingBadge");
+      const navCpAlertBadge = $("navCpAlertBadge");
       const els = {
         authView: $("authView"), appView: $("appView"), loginForm: $("loginForm"),
         password: $("adminPassword"), togglePassword: $("togglePassword"),
@@ -934,6 +1040,16 @@
         annSubmitBtn: $("annSubmitBtn"), annCancelEditBtn: $("annCancelEditBtn"),
         annNotice: $("annNotice"), annCount: $("annCount"), annTableBody: $("annTableBody"),
         annRefreshBtn: $("annRefreshBtn"), annEditHint: $("annEditHint"),
+        cpRefreshBtn: $("cpRefreshBtn"), cpCopyMirrorBtn: $("cpCopyMirrorBtn"),
+        cpDownloadMirrorBtn: $("cpDownloadMirrorBtn"), cpResetBtn: $("cpResetBtn"),
+        cpStatEnabled: $("cpStatEnabled"), cpStatDegraded: $("cpStatDegraded"),
+        cpStatTripped: $("cpStatTripped"), cpStatTrippedNote: $("cpStatTrippedNote"),
+        cpStatRevision: $("cpStatRevision"), cpStatUpdated: $("cpStatUpdated"),
+        cpMirrorPathHint: $("cpMirrorPathHint"), cpGlobalForm: $("cpGlobalForm"),
+        cpGlobalNoticeInput: $("cpGlobalNoticeInput"), cpTtlInput: $("cpTtlInput"),
+        cpPrimaryUrlInput: $("cpPrimaryUrlInput"), cpMirrorUrlsInput: $("cpMirrorUrlsInput"),
+        cpSaveGlobalBtn: $("cpSaveGlobalBtn"), cpNotice: $("cpNotice"),
+        cpModulesContainer: $("cpModulesContainer"),
         rejectDialog: $("rejectDialog"), rejectForm: $("rejectForm"), rejectReason: $("rejectReason"),
         rejectDialogDesc: $("rejectDialogDesc"), rejectError: $("rejectError"),
         rejectCancelBtn: $("rejectCancelBtn"), rejectConfirmBtn: $("rejectConfirmBtn"),
@@ -960,6 +1076,9 @@
         },
         announcements: {
           items: [], loading: false, busy: false
+        },
+        controlPlane: {
+          manifest: null, mirrorExportPath: "", loading: false, busy: false
         }
       };
 
@@ -2446,6 +2565,7 @@
             loadBlacklistHistory();
             loadExams();
             loadAnnouncements();
+            loadControlPlane();
           }
         } catch (error) {
           if (error.status === 401 || error.status === 403) {
@@ -3145,6 +3265,193 @@
       els.annRefreshBtn.addEventListener("click", () => {
         setNotice(els.annNotice, "");
         loadAnnouncements();
+      });
+
+      const CP_TIERS = [
+        ["payment", "支付与硬件控阀", "异常时优先切至「仅跳官方」防止错扣"],
+        ["express", "第三方快递聚合", "风控变动时可独立熔断单家平台"],
+        ["campus", "校内教务与门户", "教务、门户、图书馆、请假与考表"],
+        ["community", "校园生活与社区", "聊天室、实时公交与火车余票"]
+      ];
+      const CP_ST = { enabled: "正常", degraded: "降级提示", fallback_only: "仅跳官方", disabled: "停用" };
+      const CP_ST_KEYS = ["enabled", "degraded", "fallback_only", "disabled"];
+      const CP_FB_OPTS = [["none", "无降级跳转"], ["wechat_miniprogram", "微信小程序"], ["alipay_miniprogram", "支付宝小程序"], ["url", "HTTPS 链接"]];
+
+      function fmtEp(ep) { return ep && typeof ep === "object" ? Object.entries(ep).map(([k, v]) => k + "=" + v).join("\n") : ""; }
+      function parseEp(text) {
+        const out = {};
+        for (const raw of String(text || "").split(/\r?\n/)) {
+          const line = raw.trim();
+          if (!line) continue;
+          const i = line.indexOf("=");
+          if (i <= 0) throw new Error("端点格式应为 key=https://...：" + line);
+          const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+          if (!k || !v) throw new Error("端点键名和 URL 不能为空：" + line);
+          out[k] = v;
+        }
+        return out;
+      }
+      function cpField(label, inputEl, full) {
+        const wrap = make("label", full ? "cp-field full" : "cp-field");
+        wrap.append(make("span", "cp-label", label), inputEl);
+        return wrap;
+      }
+      function renderControlPlane() {
+        const m = state.controlPlane.manifest;
+        if (!m || !m.modules) return;
+        const list = Object.values(m.modules);
+        let en = 0, dg = 0, tr = 0;
+        for (const mod of list) { if (mod.status === "enabled") en++; else if (mod.status === "degraded") dg++; else tr++; }
+        els.cpStatEnabled.textContent = formatNumber(en);
+        els.cpStatDegraded.textContent = formatNumber(dg);
+        els.cpStatTripped.textContent = formatNumber(tr);
+        els.cpStatRevision.textContent = m.revision || "—";
+        els.cpStatUpdated.textContent = "TTL " + (m.ttlSeconds || 300) + "s · " + (m.updatedAt > 0 ? formatDateTime(m.updatedAt) : "默认基线");
+        const alertN = dg + tr;
+        navCpAlertBadge.textContent = formatNumber(alertN);
+        navCpAlertBadge.hidden = alertN === 0;
+        els.cpMirrorPathHint.textContent = state.controlPlane.mirrorExportPath
+          ? "已启用自动镜像导出：" + state.controlPlane.mirrorExportPath
+          : "只读拉取：/api/v1/config/control-plane（支持 ETag / 304）";
+        els.cpGlobalNoticeInput.value = m.globalNotice || "";
+        els.cpTtlInput.value = String(m.ttlSeconds || 300);
+        const ch = m.channels || {};
+        els.cpPrimaryUrlInput.value = ch.primaryUrl || "";
+        els.cpMirrorUrlsInput.value = Array.isArray(ch.mirrorUrls) ? ch.mirrorUrls.join("\n") : "";
+        els.cpModulesContainer.textContent = "";
+        for (const [tierKey, tierTitle, tierSub] of CP_TIERS) {
+          const mods = list.filter((x) => x.tier === tierKey);
+          if (!mods.length) continue;
+          const sec = make("section", "cp-tier-block");
+          const head = make("div", "cp-tier-head");
+          head.append(make("h2", "cp-tier-title", tierTitle + "（" + mods.length + "）"), make("span", "cp-tier-sub", tierSub));
+          const grid = make("div", "cp-grid");
+          for (const mod of mods) grid.appendChild(buildControlPlaneCard(mod));
+          sec.append(head, grid);
+          els.cpModulesContainer.appendChild(sec);
+        }
+      }
+      function buildControlPlaneCard(mod) {
+        const card = make("article", "cp-card");
+        let st = mod.status || "enabled";
+        const head = make("div", "cp-card-head");
+        const tw = make("div");
+        tw.append(make("h3", "cp-mod-title", mod.name || mod.id), make("span", "cp-mod-id", mod.id));
+        const pill = make("span", "cp-pill st-" + st, CP_ST[st] || st);
+        head.append(tw, pill);
+        const seg = make("div", "cp-seg");
+        seg.setAttribute("role", "group");
+        const btns = CP_ST_KEYS.map((k) => {
+          const b = make("button", "cp-seg-btn", CP_ST[k]);
+          b.type = "button"; b.dataset.status = k; b.setAttribute("aria-pressed", String(k === st));
+          b.addEventListener("click", () => {
+            st = k; pill.className = "cp-pill st-" + k; pill.textContent = CP_ST[k];
+            for (const o of btns) o.setAttribute("aria-pressed", String(o.dataset.status === k));
+            dirty.textContent = "有未保存更改";
+          });
+          seg.appendChild(b);
+          return b;
+        });
+        const fields = make("div", "cp-fields");
+        const noticeIn = make("input", "cp-input"); noticeIn.type = "text"; noticeIn.maxLength = 240; noticeIn.placeholder = "降级或熔断提示文案"; noticeIn.value = mod.notice || "";
+        const andIn = make("input", "cp-input num"); andIn.type = "number"; andIn.min = "1"; andIn.max = "1000000"; andIn.value = String(mod.minAndroidVersionCode || 1);
+        const iosIn = make("input", "cp-input num"); iosIn.type = "number"; iosIn.min = "1"; iosIn.max = "1000000"; iosIn.value = String(mod.minIosBuild || 1);
+        const fb = mod.fallbackAction || { type: "none", label: "", target: "" };
+        const fbSel = make("select", "cp-input");
+        for (const [v, l] of CP_FB_OPTS) { const o = make("option", "", l); o.value = v; if (v === (fb.type || "none")) o.selected = true; fbSel.appendChild(o); }
+        const fbLab = make("input", "cp-input"); fbLab.type = "text"; fbLab.maxLength = 40; fbLab.placeholder = "降级按钮文案"; fbLab.value = fb.label || "";
+        const fbTgt = make("input", "cp-input"); fbTgt.type = "text"; fbTgt.maxLength = 512; fbTgt.placeholder = "小程序名或 https://..."; fbTgt.value = fb.target || "";
+        fields.append(cpField("提示文案", noticeIn, true), cpField("最低 Android", andIn), cpField("最低 iOS", iosIn), cpField("降级方式", fbSel), cpField("按钮文案", fbLab), cpField("降级目标", fbTgt, true));
+        const hosts = Array.isArray(mod.allowedHosts) ? mod.allowedHosts : [];
+        let epIn = null;
+        if (hosts.length) {
+          epIn = make("textarea", "cp-input cp-textarea"); epIn.rows = 2; epIn.placeholder = "apiBase=https://..."; epIn.value = fmtEp(mod.endpoints);
+          const epWrap = cpField("动态 HTTPS 端点（每行 key=https://...）", epIn, true);
+          epWrap.appendChild(make("span", "cp-hosts-hint", "白名单：" + hosts.join(" · ")));
+          fields.appendChild(epWrap);
+        }
+        const foot = make("div", "cp-card-foot");
+        const dirty = make("span", "cp-dirty-tag", "已同步");
+        const saveBtn = make("button", "action-btn primary", "保存此模块"); saveBtn.type = "button";
+        for (const el of [noticeIn, andIn, iosIn, fbSel, fbLab, fbTgt, epIn]) if (el) el.addEventListener("input", () => { dirty.textContent = "有未保存更改"; });
+        saveBtn.addEventListener("click", async () => {
+          let endpoints = {};
+          if (epIn) { try { endpoints = parseEp(epIn.value); } catch (e) { setNotice(els.cpNotice, e.message, "error"); return; } }
+          const minA = Number(andIn.value), minI = Number(iosIn.value);
+          if (!Number.isInteger(minA) || minA < 1 || !Number.isInteger(minI) || minI < 1) { setNotice(els.cpNotice, "最低版本号须为正整数", "error"); return; }
+          saveBtn.disabled = true;
+          try {
+            await saveControlPlanePatch({ modules: { [mod.id]: { status: st, notice: noticeIn.value.trim(), minAndroidVersionCode: minA, minIosBuild: minI, fallbackAction: { type: fbSel.value, label: fbLab.value.trim(), target: fbTgt.value.trim() }, endpoints } } }, "已更新「" + mod.name + "」为「" + CP_ST[st] + "」");
+          } finally { saveBtn.disabled = false; }
+        });
+        foot.append(dirty, saveBtn);
+        card.append(head, seg, fields, foot);
+        return card;
+      }
+      async function loadControlPlane() {
+        const cp = state.controlPlane;
+        if (!state.authenticated || cp.loading) return;
+        cp.loading = true;
+        try {
+          const data = await api("/monitor/api/control-plane");
+          cp.manifest = data.controlPlane || null; cp.mirrorExportPath = data.mirrorExportPath || "";
+          renderControlPlane();
+        } catch (err) {
+          if (handleManagementAuthError(err)) return;
+          setNotice(els.cpNotice, "加载总控配置失败：" + err.message, "error");
+        } finally { cp.loading = false; }
+      }
+      async function saveControlPlanePatch(payload, okMsg) {
+        const cp = state.controlPlane;
+        if (cp.busy) return;
+        cp.busy = true; els.cpSaveGlobalBtn.disabled = true;
+        try {
+          const data = await api("/monitor/api/control-plane", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+          cp.manifest = data.controlPlane || cp.manifest;
+          renderControlPlane();
+          setNotice(els.cpNotice, okMsg + "（Revision: " + cp.manifest.revision + "）", "ok");
+        } catch (err) {
+          if (handleManagementAuthError(err)) return;
+          setNotice(els.cpNotice, "保存失败：" + err.message, "error");
+        } finally { cp.busy = false; els.cpSaveGlobalBtn.disabled = false; }
+      }
+      els.cpGlobalForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const ttl = Number(els.cpTtlInput.value);
+        if (!Number.isInteger(ttl) || ttl < 30 || ttl > 86400) { setNotice(els.cpNotice, "ttlSeconds 须为 30–86400 整数", "error"); return; }
+        const mirrorUrls = els.cpMirrorUrlsInput.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        await saveControlPlanePatch({ globalNotice: els.cpGlobalNoticeInput.value.trim(), ttlSeconds: ttl, channels: { primaryUrl: els.cpPrimaryUrlInput.value.trim(), mirrorUrls } }, "已保存全局配置");
+      });
+      els.cpRefreshBtn.addEventListener("click", () => { setNotice(els.cpNotice, ""); loadControlPlane(); });
+      els.cpCopyMirrorBtn.addEventListener("click", async () => {
+        if (!state.controlPlane.manifest) return;
+        const text = JSON.stringify(state.controlPlane.manifest, null, 2) + "\n";
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); setNotice(els.cpNotice, "已复制静态镜像 JSON", "ok"); }
+          else setNotice(els.cpNotice, "请使用「下载镜像 JSON」导出", "error");
+        } catch (e) { setNotice(els.cpNotice, "复制失败：" + e.message, "error"); }
+      });
+      els.cpDownloadMirrorBtn.addEventListener("click", () => {
+        if (!state.controlPlane.manifest) return;
+        const url = URL.createObjectURL(new Blob([JSON.stringify(state.controlPlane.manifest, null, 2) + "\n"], { type: "application/json;charset=utf-8" }));
+        const a = document.createElement("a"); a.href = url; a.download = "control-plane.v1.json"; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setNotice(els.cpNotice, "已导出 control-plane.v1.json", "ok");
+      });
+      els.cpResetBtn.addEventListener("click", async () => {
+        if (!window.confirm("确定将全部 18 个模块恢复为默认基线配置？")) return;
+        const cp = state.controlPlane;
+        if (cp.busy) return;
+        cp.busy = true; els.cpResetBtn.disabled = true;
+        try {
+          const data = await api("/monitor/api/control-plane/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          cp.manifest = data.controlPlane || cp.manifest;
+          renderControlPlane();
+          setNotice(els.cpNotice, "已恢复默认配置（Revision: " + cp.manifest.revision + "）", "ok");
+        } catch (err) {
+          if (handleManagementAuthError(err)) return;
+          setNotice(els.cpNotice, "恢复默认失败：" + err.message, "error");
+        } finally { cp.busy = false; els.cpResetBtn.disabled = false; }
       });
 
       document.addEventListener("visibilitychange", () => {

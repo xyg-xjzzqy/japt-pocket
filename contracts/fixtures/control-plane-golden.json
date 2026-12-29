@@ -1,0 +1,106 @@
+{
+  "description": "Cross-platform golden test vectors for Control Plane v1 evaluation and endpoint host allowlist enforcement.",
+  "effectiveStatusCases": [
+    {
+      "name": "enabled_meets_version",
+      "moduleStatus": "enabled",
+      "minVersion": 11,
+      "clientVersion": 11,
+      "hasFallback": true,
+      "expectedStatus": "enabled",
+      "allowNativeWrite": true
+    },
+    {
+      "name": "enabled_below_min_version_with_fallback_becomes_fallback_only",
+      "moduleStatus": "enabled",
+      "minVersion": 12,
+      "clientVersion": 11,
+      "hasFallback": true,
+      "expectedStatus": "fallback_only",
+      "allowNativeWrite": false
+    },
+    {
+      "name": "enabled_below_min_version_without_fallback_becomes_disabled",
+      "moduleStatus": "enabled",
+      "minVersion": 12,
+      "clientVersion": 11,
+      "hasFallback": false,
+      "expectedStatus": "disabled",
+      "allowNativeWrite": false
+    },
+    {
+      "name": "degraded_allows_native_with_banner",
+      "moduleStatus": "degraded",
+      "minVersion": 11,
+      "clientVersion": 11,
+      "hasFallback": true,
+      "expectedStatus": "degraded",
+      "allowNativeWrite": true
+    },
+    {
+      "name": "fallback_only_blocks_native_write",
+      "moduleStatus": "fallback_only",
+      "minVersion": 1,
+      "clientVersion": 11,
+      "hasFallback": true,
+      "expectedStatus": "fallback_only",
+      "allowNativeWrite": false
+    },
+    {
+      "name": "disabled_always_blocks_even_with_newer_version",
+      "moduleStatus": "disabled",
+      "minVersion": 1,
+      "clientVersion": 99,
+      "hasFallback": true,
+      "expectedStatus": "disabled",
+      "allowNativeWrite": false
+    },
+    {
+      "name": "unknown_status_fails_safe_to_degraded",
+      "moduleStatus": "future_experimental_mode",
+      "minVersion": 1,
+      "clientVersion": 11,
+      "hasFallback": true,
+      "expectedStatus": "degraded",
+      "allowNativeWrite": true
+    }
+  ],
+  "endpointAllowlistCases": [
+    {
+      "name": "exact_host_https_allowed",
+      "url": "https://v3-api.china-qzxy.cn/account/wallet",
+      "allowedHosts": ["v3-api.china-qzxy.cn", "china-qzxy.cn"],
+      "expectedAllowed": true
+    },
+    {
+      "name": "valid_subdomain_https_allowed",
+      "url": "https://v4-api.china-qzxy.cn/order",
+      "allowedHosts": ["china-qzxy.cn"],
+      "expectedAllowed": true
+    },
+    {
+      "name": "plaintext_http_rejected",
+      "url": "http://v3-api.china-qzxy.cn/account/wallet",
+      "allowedHosts": ["v3-api.china-qzxy.cn"],
+      "expectedAllowed": false
+    },
+    {
+      "name": "suffix_spoof_domain_rejected",
+      "url": "https://evil-china-qzxy.cn/account/wallet",
+      "allowedHosts": ["china-qzxy.cn"],
+      "expectedAllowed": false
+    },
+    {
+      "name": "userinfo_injection_rejected",
+      "url": "https://v3-api.china-qzxy.cn@attacker.example/steal",
+      "allowedHosts": ["v3-api.china-qzxy.cn", "china-qzxy.cn"],
+      "expectedAllowed": false
+    },
+    {
+      "name": "empty_allowlist_rejects_any_override",
+      "url": "https://example.com/api",
+      "allowedHosts": [],
+      "expectedAllowed": false
+    }
+  ]
+}
