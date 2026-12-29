@@ -655,6 +655,62 @@ class ChargingViewModelTest {
         assertNotNull(viewModel.state.value.accountUpdatedAt)
     }
 
+    @Test
+    fun logoutImmediatelyClearsOutletsSoStaleCurrentUserRowCannotBeStopped() = runTest(dispatcher) {
+        val repository = loggedInRepository()
+        every { repository.clearSession() } returns Unit
+        val chargingOutlet = availableOutlet.copy(
+            availability = OutletAvailability.OCCUPIED,
+            recordId = 188L,
+            isCurrentUserCharging = true,
+        )
+        var loads = 0
+        coEvery { repository.loadOutletStatuses(station.id) } coAnswers {
+            loads++
+            if (loads == 1) listOf(chargingOutlet) else throw ChargingException("网络超时")
+        }
+        val viewModel = ChargingViewModel(repository, mockk<ChargingLocationSource>(relaxed = true))
+        advanceUntilIdle()
+        viewModel.openStation(station)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.state.value.outlets.size)
+        assertTrue(viewModel.state.value.outlets.single().isCurrentUserCharging)
+
+        // 退出后即使重拉插座失败，也必须立即清空旧账号的插座列表。
+        viewModel.logout()
+        assertTrue(viewModel.state.value.outlets.isEmpty())
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.outlets.isEmpty())
+    }
+
+    @Test
+    fun stuckAcceptedPendingActionCanBeManuallyUnlockedAfterRecheck() = runTest(dispatcher) {
+        val repository = loggedInRepository()
+        coEvery { repository.loadOutletStatuses(station.id) } returns listOf(availableOutlet)
+        coEvery { repository.startCharging(availableOutlet, any(), any(), any()) } returns
+            ChargingActionResult(message = "启动成功", recordId = 188L)
+        val viewModel = ChargingViewModel(repository, mockk<ChargingLocationSource>(relaxed = true))
+        advanceUntilIdle()
+        viewModel.openStation(station)
+        advanceUntilIdle()
+        viewModel.startCharging(availableOutlet)
+        advanceUntilIdle()
+
+        assertNotNull(viewModel.state.value.pendingAction)
+        assertFalse(viewModel.state.value.pendingAction!!.canUnlockManually())
+
+        // 主动查询结果后插座依然空闲（例如硬件未吸合），应允许用户手动解锁，不永久死锁。
+        viewModel.recheckPendingAction()
+        advanceUntilIdle()
+        assertNotNull(viewModel.state.value.pendingAction)
+        assertTrue(viewModel.state.value.pendingAction!!.canUnlockManually())
+
+        viewModel.dismissPendingActionManually()
+        advanceUntilIdle()
+        assertNull(viewModel.state.value.pendingAction)
+        assertFalse(viewModel.state.value.actionLocked)
+    }
+
     private companion object {
         const val MOBILE = "13800138000"
     }

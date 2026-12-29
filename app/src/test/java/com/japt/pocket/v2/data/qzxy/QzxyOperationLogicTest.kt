@@ -295,8 +295,8 @@ class QzxyOperationLogicTest {
 
             val rejected = planQzxyBleCloseAck(current, QzxyBleAckOutcome.REJECTED)
             assertFalse("明确拒绝关阀不是已关闭", rejected.confirmedClosed)
-            assertTrue("明确拒绝关阀沿用旧失败路径", rejected.reportVoidNow)
-            assertEquals("明确拒绝不伪造成新状态", current, rejected.pendingWhileOpenUnresolved)
+            assertFalse("关阀被拒绝不得调用 bleFail 作废可能已出水的订单", rejected.reportVoidNow)
+            assertEquals("关阀被拒绝必须保留/升级待确认状态", expected, rejected.pendingWhileOpenUnresolved)
 
             val confirmed = planQzxyBleCloseAck(current, QzxyBleAckOutcome.CONFIRMED)
             assertTrue(confirmed.confirmedClosed)
@@ -358,5 +358,31 @@ class QzxyOperationLogicTest {
         )
         assertEquals("OLD", legacy.orderNo)
         assertEquals(QzxyBlePending.NONE, legacy.blePending)
+    }
+
+    @Test
+    fun bleFrameResyncsToLastWireStartAndRejectsLengthOverflow() {
+        val rawFrame = QzxyBleFrame.build(0x23, byteArrayOf(0x80.toByte()))
+        val wire = QzxyBleFrame.toWire(rawFrame)
+        val corruptedWithPrefix = "STALE#GARBAGE".toByteArray(Charsets.US_ASCII) + wire
+        val parsed = QzxyBleFrame.parseWire(corruptedWithPrefix)
+        assertNotNull("应自动对齐到最后一个 '#' 并解析有效帧", parsed)
+        assertArrayEquals(rawFrame, parsed)
+
+        val overflow = runCatching { QzxyBleFrame.build(0x21, ByteArray(253)) }.exceptionOrNull()
+        assertTrue("超过 252 字节载荷应拒绝构造防止长度截断", overflow is IllegalArgumentException)
+    }
+
+    @Test
+    fun cryptoDecryptClDataHandlesMimeWhitespaceAndAsciiDigitEndingWithoutBlanking() {
+        // 构造一个无 PKCS#7 填充、长度 >=48 且末尾为 ASCII 数字 '0'(0x30=48) 的明文（Base64 中插入换行符）。
+        val plain = "OK-" + "A".repeat(44) + "0" // 48 bytes, last byte 0x30 (48)
+        val b64WithNewline = java.util.Base64.getMimeEncoder(16, "\r\n".toByteArray()).encodeToString(plain.toByteArray(Charsets.UTF_8))
+        val decoded = QzxyCrypto.decryptClDataRaw(b64WithNewline)
+        // decryptClDataRaw 会对 16 字节倍数做 AES 解密；这里验证非 16 倍数带换行的 Base64 不会在换行处被截断或因末尾数字返回空串。
+        val plainOdd = "OK-" + "B".repeat(45) + "0" // 49 bytes (not multiple of 16), last byte 0x30=48 <= 49
+        val b64Odd = java.util.Base64.getMimeEncoder(16, "\r\n".toByteArray()).encodeToString(plainOdd.toByteArray(Charsets.UTF_8))
+        assertEquals(plainOdd, QzxyCrypto.decryptClDataRaw(b64Odd))
+        assertNotNull(decoded)
     }
 }

@@ -530,6 +530,8 @@ class QzxyWaterViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+            } finally {
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
         if (job == null) finishOperation(ticket)
@@ -842,6 +844,8 @@ class QzxyWaterViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+            } finally {
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
         if (job == null) finishOperation(ticket)
@@ -871,6 +875,8 @@ class QzxyWaterViewModel @Inject constructor(
                     if (!candidate.isActiveAt(monotonicClockMillis())) clearCandidateCode(refreshRemaining = true)
                     finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
                 }
+            } finally {
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
         if (job == null) finishOperation(ticket)
@@ -891,6 +897,8 @@ class QzxyWaterViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 if (isCurrent(token)) finishOperation(ticket) { it.copy(error = e.toUserMessage()) }
+            } finally {
+                if (isCurrent(token)) finishOperation(ticket)
             }
         }
         if (job == null) finishOperation(ticket)
@@ -916,6 +924,7 @@ fun QzxyWaterScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showActiveExitDialog by remember { mutableStateOf(false) }
     var showClearLocalOrderDialog by remember { mutableStateOf(false) }
+    var confirmDryerStart by remember { mutableStateOf<Pair<QzxyDevice, QzxyDryerMode>?>(null) }
 
     fun attemptBack() {
         if (state.activeOrder != null) showActiveExitDialog = true else onBack()
@@ -947,6 +956,8 @@ fun QzxyWaterScreen(
     ) { res ->
         if (res.values.all { it }) {
             pendingBleAction?.invoke()
+        } else {
+            viewModel.notifyMessage("未授予蓝牙权限，无法连接蓝牙水表")
         }
         pendingBleAction = null
     }
@@ -984,22 +995,64 @@ fun QzxyWaterScreen(
     }
 
     if (showLogoutDialog) {
+        val hasActive = state.activeOrder != null
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
-            title = { Text("退出趣智校园账号？") },
-            text = { Text("将清除本地保存的趣智登录状态，下次使用热水需要重新登录。") },
+            title = { Text(if (hasActive) "存在未结算订单，暂不可退出" else "退出趣智校园账号？") },
+            text = {
+                Text(
+                    if (hasActive) {
+                        "当前有正在使用或待确认的水表订单，直接退出会导致无法结算或退还预扣款。请先停止用水并结算，或在确认水表已关闭后手动清除卡片。"
+                    } else {
+                        "将清除本地保存的趣智登录状态，下次使用热水需要重新登录。"
+                    },
+                )
+            },
+            confirmButton = {
+                if (!hasActive) {
+                    Button(
+                        onClick = {
+                            showLogoutDialog = false
+                            viewModel.logout()
+                        },
+                    ) {
+                        Text("确认退出")
+                    }
+                } else {
+                    Button(onClick = { showLogoutDialog = false }) {
+                        Text("知道了")
+                    }
+                }
+            },
+            dismissButton = if (!hasActive) {
+                { TextButton(onClick = { showLogoutDialog = false }) { Text("取消") } }
+            } else {
+                null
+            },
+        )
+    }
+
+    confirmDryerStart?.let { (dryer, mode) ->
+        AlertDialog(
+            onDismissRequest = { confirmDryerStart = null },
+            title = { Text("确认扣款并启动吹风机？") },
+            text = {
+                Text(
+                    "设备：${dryer.deviceName}\n套餐：${mode.modeName}${if (mode.durationMinutes.isNotBlank()) "（约 ${mode.durationMinutes} 分钟）" else ""}\n金额：¥${"%.2f".format(mode.priceYuan)}",
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
-                        showLogoutDialog = false
-                        viewModel.logout()
+                        confirmDryerStart = null
+                        viewModel.startNow(dryer, modeId = mode.modeId)
                     },
                 ) {
-                    Text("确认退出")
+                    Text("确认支付启动")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLogoutDialog = false }) { Text("取消") }
+                TextButton(onClick = { confirmDryerStart = null }) { Text("取消") }
             },
         )
     }
@@ -1276,10 +1329,12 @@ fun QzxyWaterScreen(
                         }
                     } else {
                         items(state.savedDevices, key = { it.macPlain }) { dev ->
+                            val isRunning = state.activeOrder?.device?.macPlain == dev.macPlain
+                            val blockedByOther = state.activeOrder != null && !isRunning
                             QzxyDeviceCard(
                                 device = dev,
-                                busy = state.busy,
-                                isRunning = state.activeOrder?.device?.macPlain == dev.macPlain,
+                                busy = state.busy || blockedByOther,
+                                isRunning = isRunning,
                                 onStart = {
                                     if (dev.isBle) withBlePermission { viewModel.requestStartDevice(dev) }
                                     else viewModel.requestStartDevice(dev)
@@ -1516,7 +1571,7 @@ fun QzxyWaterScreen(
                 Text(dryer.deviceName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 state.dryerModes.forEach { m ->
                     Surface(
-                        onClick = { viewModel.startNow(dryer, modeId = m.modeId) },
+                        onClick = { confirmDryerStart = dryer to m },
                         shape = RoundedCornerShape(AppRadii.Nested),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),

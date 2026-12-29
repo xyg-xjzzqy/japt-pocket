@@ -177,4 +177,13 @@ class CampusCodeProtocolTest {
         assertEquals("138****8000", CampusCodeProtocol.maskMobile("13800138000"))
         assertEquals("12345", CampusCodeProtocol.maskMobile("12345"))
     }
+
+    @Test
+    fun `bootEnvelope rejects contradictory non-zero code even when success or result flag is true`() {
+        val env = CampusCodeProtocol.parseBootEnvelope(
+            """{"code_":500,"result_":true,"success":true,"message_":"服务端异常"}""",
+        )
+        assertFalse("非 0 错误码不能因 result_=true 被当作成功", env.ok)
+        assertEquals(500, env.code)
+    }
 }

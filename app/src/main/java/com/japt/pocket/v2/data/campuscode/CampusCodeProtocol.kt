@@ -120,7 +120,8 @@ object CampusCodeProtocol {
         val code = obj.int("code_") ?: obj.int("code")
         val resultFlag = obj.bool("result_") ?: false
         val successFlag = obj.bool("success") ?: false
-        val ok = code == 0 || successFlag || resultFlag
+        // 明确返回非 0 错误码时绝不因 result_/success 冲突而被当作成功。
+        val ok = if (code != null) code == 0 else (successFlag || resultFlag)
         val msg = obj.str("message_").orEmpty().ifBlank { obj.str("message").orEmpty() }
         val permissionDenied = msg.contains("没有该功能权限") || msg.contains("无权限")
         val expired = !ok && !permissionDenied && (

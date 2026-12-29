@@ -92,7 +92,29 @@ data class QiekjActiveRun(
     /** 已发出停止请求但尚未确认设备/账单/扣款结果；为 true 时禁止自动或盲目再次停止。 */
     val stopPendingConfirmation: Boolean = false,
     val ownerFingerprint: String = "",
+    val orderId: String = "",
+    val pendingStopStatus: String = "",
+    val accountPhone: String = "",
 )
+
+/** 预付费订单写前落盘（WAL），防止支付后崩溃/离开页面丢失订单号导致重复扣款。 */
+@Serializable
+data class QiekjPendingPrepay(
+    val orderNo: String,
+    val orderId: String = "",
+    val deviceGoodsId: String = "",
+    val deviceName: String = "",
+    val skuName: String = "",
+    val priceYuan: String = "",
+    val paymentStatus: QiekjPaymentStatus = QiekjPaymentStatus.UNCERTAIN,
+    val message: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val ownerFingerprint: String = "",
+    val accountPhone: String = "",
+) {
+    val canRetryPaymentManually: Boolean get() = paymentStatus == QiekjPaymentStatus.REJECTED
+    val canRetryStartManually: Boolean get() = paymentStatus == QiekjPaymentStatus.CONFIRMED
+}
 
 sealed interface QiekjInspectResult {
     data class Ready(

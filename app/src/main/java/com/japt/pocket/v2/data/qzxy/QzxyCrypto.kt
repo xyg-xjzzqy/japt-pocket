@@ -114,12 +114,19 @@ object QzxyCrypto {
         if (n == 0) return ""
         val last = decrypted[n - 1].toInt() and 0xFF
         var effective = decrypted
-        if (last in 1..n) {
+        // PKCS#7 填充长度只可能落在 AES 块长 1..16 内；非有效填充时回退原始去零字节，避免误返回空串。
+        if (last in 1..16 && last <= n) {
             val start = n - last
+            var validPad = true
             for (i in n - 1 downTo start) {
-                if ((decrypted[i].toInt() and 0xFF) != last) return ""
+                if ((decrypted[i].toInt() and 0xFF) != last) {
+                    validPad = false
+                    break
+                }
             }
-            effective = decrypted.copyOf(n - last)
+            if (validPad) {
+                effective = decrypted.copyOf(n - last)
+            }
         }
         val zeroIndex = effective.indexOfFirst { it.toInt() == 0 }
         val end = if (zeroIndex >= 0) zeroIndex else effective.size
@@ -130,12 +137,17 @@ object QzxyCrypto {
         val out = ByteArrayOutputStream()
         val quad = IntArray(4)
         var cnt = 0
-        for (ch in input) {
-            val c = ch.code
-            val valid = (c in 'A'.code..'Z'.code) || (c in 'a'.code..'z'.code) ||
-                (c in '0'.code..'9'.code) || c == '+'.code || c == '/'.code
-            if (c == '='.code || !valid) break
-            quad[cnt++] = B64_ALPHABET.indexOf(ch)
+        for (rawCh in input) {
+            if (rawCh == '\r' || rawCh == '\n' || rawCh == ' ' || rawCh == '\t') continue
+            if (rawCh == '=') break
+            val ch = when (rawCh) {
+                '-' -> '+'
+                '_' -> '/'
+                else -> rawCh
+            }
+            val idx = B64_ALPHABET.indexOf(ch)
+            if (idx < 0) break
+            quad[cnt++] = idx
             if (cnt == 4) {
                 out.write(((quad[0] shl 2) or ((quad[1] and 0x30) shr 4)) and 0xFF)
                 out.write((((quad[1] and 0x0F) shl 4) or ((quad[2] and 0x3C) shr 2)) and 0xFF)

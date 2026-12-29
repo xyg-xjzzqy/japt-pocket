@@ -228,11 +228,18 @@ object ChargingParser {
     fun parseOpenResult(raw: String, fallbackRecordId: Long? = null): ChargingActionResult {
         val root = parseEnvelope(raw, setOf("1", "200"))
         val data = root.objectOrNull("data")
-        if (data?.flexibleBoolean("state") == false) {
-            throw ChargingPayloadException(data.textOrNull("message") ?: "开启充电未成功，请检查插头连接")
+        if (data != null && (data.flexibleBoolean("state") == false || data.flexibleBoolean("success") == false)) {
+            throw ChargingPayloadException(
+                data.textOrNull("message") ?: data.textOrNull("msg") ?: "开启充电未成功，请检查插头连接",
+                serverCode = root.textOrNull("code"),
+            )
+        }
+        val msg = data?.textOrNull("message") ?: data?.textOrNull("msg") ?: root.textOrNull("msg")?.takeIf { it != "成功" }
+        if (msg != null && isExplicitActionFailureMessage(msg)) {
+            throw ChargingPayloadException(msg, serverCode = root.textOrNull("code"))
         }
         return ChargingActionResult(
-            message = data?.textOrNull("message") ?: root.textOrNull("msg")?.takeIf { it != "成功" } ?: "已发送启动指令",
+            message = msg ?: "已发送启动指令",
             recordId = data?.longOrNull("recordId")?.takeIf { it > 0L } ?: fallbackRecordId,
         )
     }

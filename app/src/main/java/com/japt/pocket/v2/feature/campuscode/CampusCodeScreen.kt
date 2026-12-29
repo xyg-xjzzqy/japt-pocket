@@ -151,29 +151,43 @@ class CampusCodeViewModel @Inject constructor(
 
     private val local = MutableStateFlow(LocalStatus())
     private var loadJob: Job? = null
+    private var actionJob: Job? = null
     private var wsJob: Job? = null
     private var wsSubscriberKey: String = ""
     private var casEpochSeen: Long = authSession.currentCasAccountEpoch()
+    private var seenAccountTag: String? = wanxiaoCardRepository.activeAccountTag.value
 
     init {
         viewModelScope.launch {
-            wanxiaoCardRepository.sessionConnected.collect { connected ->
-                    if (connected) {
-                        val cur = local.value
-                        if (cur.step == null && !cur.loading && !cur.actionBusy && loadJob?.isActive != true) {
-                            loadInitial()
-                        }
-                    } else {
-                        stopPayResultSocket()
-                        local.update { it.copy(step = null, loading = false, refreshingCode = false) }
+            wanxiaoCardRepository.activeAccountTag.collect { tag ->
+                val changed = tag != seenAccountTag
+                seenAccountTag = tag
+                if (changed) {
+                    // 完美校园退出或直接切换账号（A -> B）：立即取消在途请求与 WebSocket，清空旧码与旧支付结果。
+                    loadJob?.cancel()
+                    loadJob = null
+                    actionJob?.cancel()
+                    actionJob = null
+                    stopPayResultSocket()
+                    campusCodeRepository.resetSession()
+                    local.value = LocalStatus()
+                }
+                if (tag != null) {
+                    val cur = local.value
+                    if (cur.step == null && !cur.loading && !cur.actionBusy && loadJob?.isActive != true) {
+                        loadInitial()
                     }
                 }
+            }
         }
         viewModelScope.launch {
             authSession.casAccountEpoch.collect { epoch ->
                 if (epoch != casEpochSeen) {
                     casEpochSeen = epoch
                     loadJob?.cancel()
+                    loadJob = null
+                    actionJob?.cancel()
+                    actionJob = null
                     stopPayResultSocket()
                     campusCodeRepository.resetSession()
                     local.value = LocalStatus()
@@ -261,12 +275,15 @@ class CampusCodeViewModel @Inject constructor(
         }
     }
 
-    fun refreshCodeOnly(silent: Boolean = false) {
+    fun refreshCodeOnly(silent: Boolean = false, force: Boolean = false) {
         if (!wanxiaoCardRepository.hasLoginSession()) {
             local.update { it.copy(step = null, requiresWanxiaoLogin = true) }
             return
         }
-        if (loadJob?.isActive == true) return
+        if (loadJob?.isActive == true) {
+            if (!force) return
+            loadJob?.cancel()
+        }
         loadJob = viewModelScope.launch {
             local.update {
                 it.copy(
@@ -455,9 +472,9 @@ class CampusCodeViewModel @Inject constructor(
         wsJob = viewModelScope.launch {
             campusCodeRepository.observePayResults(sid, oid).collect { result ->
                 local.update { it.copy(lastPayResult = result) }
-                // 收到实时扣款/核销推送后，后台同步一次余额并刷新下一轮动态码。
+                // 收到实时扣款/核销推送后，后台同步一次余额并强制刷新下一轮动态码（避免被在途旧请求跳过）。
                 launch { runCatching { wanxiaoCardRepository.refreshCard() } }
-                refreshCodeOnly(silent = true)
+                refreshCodeOnly(silent = true, force = true)
             }
         }
     }
@@ -491,31 +508,27 @@ fun CampusCodeScreen(
     val readyPayload = (state.step as? CampusCodeStep.Ready)?.payload
     val isCodeVisible = readyPayload != null
 
-    // 仅在展示实时二维码且处于前台时提亮屏幕；离开页面时严格恢复进入前的窗口亮度。
-    DisposableEffect(isCodeVisible, boostBrightness, isResumed) {
+    // 在 LifecycleResumeEffect 内同步提亮与恢复，避免 ON_PAUSE/分屏切出时漏恢复窗口亮度。
+    LifecycleResumeEffect(isCodeVisible, boostBrightness) {
+        isResumed = true
+        viewModel.onForegroundChanged(true)
         val window = context.findActivity()?.window
-        val original = window?.attributes?.screenBrightness
+        val originalBrightness = window?.attributes?.screenBrightness
             ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        if (window != null && isCodeVisible && boostBrightness && isResumed) {
+        val appliedBoost = window != null && isCodeVisible && boostBrightness
+        if (appliedBoost && window != null) {
             window.attributes = window.attributes.apply {
                 screenBrightness = 0.85f
             }
         }
-        onDispose {
-            if (window != null) {
-                window.attributes = window.attributes.apply {
-                    screenBrightness = original
-                }
-            }
-        }
-    }
-
-    LifecycleResumeEffect(Unit) {
-        isResumed = true
-        viewModel.onForegroundChanged(true)
         onPauseOrDispose {
             isResumed = false
             viewModel.onForegroundChanged(false)
+            if (appliedBoost && window != null) {
+                window.attributes = window.attributes.apply {
+                    screenBrightness = originalBrightness
+                }
+            }
         }
     }
 
@@ -721,8 +734,12 @@ private fun LiveQrCodeCard(
         }
     }
 
-    val progress = (remainingSec.toFloat() / payload.refreshSeconds.coerceAtLeast(1).toFloat())
-        .coerceIn(0f, 1f)
+    val isExpired = remainingSec <= 0 || System.currentTimeMillis() >= payload.expiresAtMillis
+    val progress = if (isExpired) {
+        0f
+    } else {
+        (remainingSec.toFloat() / payload.refreshSeconds.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    }
     val identity = payload.userInfo.displayIdentity.ifBlank { "吉安职业技术学院 · 校园码" }
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -751,9 +768,21 @@ private fun LiveQrCodeCard(
                     )
                 }
                 StatusPill(
-                    text = if (refreshing) "更新中" else "实时有效",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    text = when {
+                        refreshing -> "更新中"
+                        isExpired -> "已过期"
+                        else -> "实时有效"
+                    },
+                    containerColor = if (isExpired && !refreshing) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (isExpired && !refreshing) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                     showDot = true,
                 )
             }
@@ -800,7 +829,7 @@ private fun LiveQrCodeCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.White.copy(alpha = 0.65f)),
+                                .background(Color.White.copy(alpha = 0.72f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(
@@ -808,6 +837,32 @@ private fun LiveQrCodeCard(
                                 strokeWidth = 3.dp,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                        }
+                    } else if (isExpired) {
+                        // 永不把已过期的旧付款码暴露给扫码枪。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = 0.94f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MorphIcon(
+                                    icon = AppIcons.Refresh,
+                                    contentDescription = "点击刷新",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    size = 28.dp,
+                                )
+                                Text(
+                                    text = "二维码已过期，轻点刷新",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
                 }
@@ -1031,7 +1086,8 @@ private fun WanxiaoBindCard(
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var phone by rememberSaveable(initialPhone) { mutableStateOf(initialPhone) }
     var smsCode by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // 密码仅存内存，不写入 Android SavedState Bundle。
+    var password by remember { mutableStateOf("") }
     var saveAutoRenew by rememberSaveable { mutableStateOf(true) }
     var cooldownUntil by rememberSaveable { mutableLongStateOf(0L) }
     val cooldownSec = rememberDeadlineCountdownSeconds(cooldownUntil, SmsCooldown::remainingSeconds)
@@ -1272,7 +1328,8 @@ private fun VcardPasswordActivateCard(
     busy: Boolean,
     onSubmit: (password: String) -> Unit,
 ) {
-    var password by rememberSaveable { mutableStateOf("") }
+    // 校园卡 6 位消费密码仅存内存，不写入 Android SavedState Bundle。
+    var password by remember { mutableStateOf("") }
     var agreed by rememberSaveable(agreementRequired) { mutableStateOf(!agreementRequired) }
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {

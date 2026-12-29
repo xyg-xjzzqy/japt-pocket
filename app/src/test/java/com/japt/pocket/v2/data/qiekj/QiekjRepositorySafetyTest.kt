@@ -480,4 +480,125 @@ class QiekjRepositorySafetyTest {
         assertNull(repository.reconcileStoppedWaterOrShower(pending))
         assertNull(repository.reconcileStoppedWaterOrShower(washer))
     }
+
+    @Test
+    fun reconcilePendingStopUnlocksWhenRunningAndClearsWhenPaid() = runBlocking {
+        val token = "token-reconcile-pending"
+        val cache = newCacheStore()
+        val heldRun = activeWaterRun(token).copy(
+            orderNo = "order-held-1",
+            orderId = "id-held-1",
+            stopPendingConfirmation = true,
+            pendingStopStatus = QiekjStopStatus.STOP_UNCERTAIN.name,
+        )
+        cache.put("qiekj_active_run_v1", null, heldRun, QiekjActiveRun.serializer(), 100L)
+
+        // 1) 若只读同步发现仍在出水，应解锁 stopPendingConfirmation=false，不死锁。
+        val runningHttp = client { request ->
+            when (request.url.encodedPath) {
+                "/goods/water/sync" -> jsonResponse(
+                    request,
+                    """{"code":0,"success":true,"data":{"workStatus":2,"status":4}}""",
+                )
+                else -> error("unexpected path ${request.url.encodedPath}")
+            }
+        }
+        val runningRepo = QiekjRepository(runningHttp, mockTokenStore(token), cache)
+        val runningRes = runningRepo.reconcilePendingStop(heldRun)
+        assertTrue(runningRes.message.contains("已解锁"))
+        val unlocked = cache.get("qiekj_active_run_v1", QiekjActiveRun.serializer())?.value
+        assertEquals(false, unlocked?.stopPendingConfirmation)
+
+        // 2) 若已停止且服务端订单已支付，应自动清除活跃卡片。
+        cache.put("qiekj_active_run_v1", null, heldRun, QiekjActiveRun.serializer(), 100L)
+        val paidHttp = client { request ->
+            when (request.url.encodedPath) {
+                "/goods/water/sync" -> jsonResponse(
+                    request,
+                    """{"code":0,"success":true,"data":{"workStatus":1,"status":6,"identify":"order-held-1"}}""",
+                )
+                "/order/list" -> jsonResponse(
+                    request,
+                    """{"code":0,"success":true,"data":[{"id":"id-held-1","orderNo":"order-held-1","machineName":"饮水机","payPrice":"0.12","orderStatus":1}]}""",
+                )
+                "/order/detail" -> jsonResponse(
+                    request,
+                    """{"code":0,"success":true,"data":{"orderNo":"order-held-1","orderStatus":1,"payPrice":"0.12"}}""",
+                )
+                else -> error("unexpected path ${request.url.encodedPath}")
+            }
+        }
+        val paidRepo = QiekjRepository(paidHttp, mockTokenStore(token), cache)
+        val paidRes = paidRepo.reconcilePendingStop(heldRun)
+        assertEquals(QiekjStopStatus.SETTLED, paidRes.status)
+        assertNull(cache.get("qiekj_active_run_v1", QiekjActiveRun.serializer()))
+    }
+
+    @Test
+    fun prepayWalPersistsUncertainOutcomeAndBlocksDuplicateRetryPayment() = runBlocking {
+        val token = "token-prepay-wal"
+        val cache = newCacheStore()
+        val payCalls = AtomicInteger(0)
+        val http = client { request ->
+            when (request.url.encodedPath) {
+                "/trade/create" -> jsonResponse(
+                    request,
+                    """{"code":0,"success":true,"data":{"tradeNo":"PRE-WAL-1","orderId":"OID-1"}}""",
+                )
+                "/pay/unify/prePay" -> {
+                    payCalls.incrementAndGet()
+                    throw IOException("timeout after prePay sent")
+                }
+                else -> error("unexpected path ${request.url.encodedPath}")
+            }
+        }
+        val repo = QiekjRepository(http, mockTokenStore(token), cache)
+        val washer = device("wash-1", "1号洗衣机", "00")
+        val sku = QiekjSkuOption(skuId = "sku-wash", name = "标准洗", priceYuan = "3.00")
+
+        val outcome = repo.startPrepayDevice(washer, sku)
+        assertEquals("PRE-WAL-1", outcome.orderNo)
+        assertEquals(QiekjPaymentStatus.UNCERTAIN, outcome.paymentStatus)
+        assertFalse(outcome.canRetryPaymentManually)
+
+        val wal = cache.get("qiekj_pending_prepay_v1", QiekjPendingPrepay.serializer())?.value
+        assertEquals("PRE-WAL-1", wal?.orderNo)
+        assertEquals(QiekjPaymentStatus.UNCERTAIN, wal?.paymentStatus)
+
+        // 不允许对 UNCERTAIN WAL 再次调用支付
+        val retryOutcome = repo.retryPendingPayment("PRE-WAL-1")
+        assertEquals(QiekjPaymentStatus.UNCERTAIN, retryOutcome.paymentStatus)
+        assertEquals("retryPendingPayment must not re-pay UNCERTAIN order", 1, payCalls.get())
+
+        // 不允许对同一设备重复创建第二笔预付费订单
+        val dupError = runCatching { repo.startPrepayDevice(washer, sku) }.exceptionOrNull()
+        assertTrue("duplicate prepay must be blocked, got $dupError", dupError is AppError.Business)
+    }
+
+    @Test
+    fun samePhoneReloginPreservesActiveRunAndMigratesFingerprint() = runBlocking {
+        val oldToken = "token-old-expired"
+        val newToken = "token-new-fresh"
+        val cache = newCacheStore()
+        val secrets = ConcurrentHashMap<String, String>()
+        secrets["qiekj_token"] = oldToken
+        secrets["qiekj_account_fp_v1"] = QiekjOperationLogic.accountFingerprint(oldToken)
+        secrets["qiekj_account_phone_v1"] = "13800138000"
+        val store = mockk<TokenStore>()
+        every { store.getSecret(any()) } answers { secrets[firstArg<String>()] }
+        every { store.putSecret(any(), any()) } answers {
+            val k = firstArg<String>()
+            val v = secondArg<String?>()
+            if (v == null) secrets.remove(k) else secrets[k] = v
+        }
+        val run = activeWaterRun(oldToken).copy(accountPhone = "13800138000")
+        cache.put("qiekj_active_run_v1", null, run, QiekjActiveRun.serializer(), 100L)
+
+        val repo = QiekjRepository(client { error("offline") }, store, cache)
+        repo.saveToken(newToken, phoneHint = "13800138000")
+
+        val migrated = cache.get("qiekj_active_run_v1", QiekjActiveRun.serializer())?.value
+        assertEquals("order should survive same-phone re-login", run.orderNo, migrated?.orderNo)
+        assertEquals(QiekjOperationLogic.accountFingerprint(newToken), migrated?.ownerFingerprint)
+    }
 }

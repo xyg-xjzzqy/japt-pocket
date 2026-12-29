@@ -97,6 +97,7 @@ class WanxiaoCardRepository @Inject constructor(
     private var knownCasEpoch: Long = authSession.currentCasAccountEpoch()
 
     private val activeCacheTag = MutableStateFlow<String?>(null)
+    val activeAccountTag: StateFlow<String?> = activeCacheTag.asStateFlow()
 
     private val _connected = MutableStateFlow(false)
     val sessionConnected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -111,6 +112,15 @@ class WanxiaoCardRepository @Inject constructor(
                 if (generation == genAtStart && knownCasEpoch == authSession.currentCasAccountEpoch()) {
                     activeCacheTag.value = tag
                     _connected.value = connected
+                }
+            }
+        }
+        // 在单例作用域直接监听 CAS 账号代次变化：即使 CardViewModel/CampusCodeViewModel 未存活，
+        // 退出 CAS 或切换校园账号也立即清除本地完美校园凭据，防止重启后旧账号复活。
+        cleanupScope.launch {
+            authSession.casAccountEpoch.collect { epoch ->
+                if (epoch != knownCasEpoch) {
+                    runCatching { reconcileCasEpoch() }
                 }
             }
         }
@@ -161,15 +171,22 @@ class WanxiaoCardRepository @Inject constructor(
             val existing = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim().orEmpty()
             if (existing.isNotBlank()) return@withContext existing
         }
-        trySilentReLogin(lease) ?: run {
+        val failedToken = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim()
+        trySilentReLogin(lease, failedToken = failedToken) ?: run {
             if (!lease.isValid()) throw StaleSessionException()
             throw AppError.ReLoginRequired("完美校园登录态已失效，请重新验证登录")
         }
     }
 
-    fun savedPhoneHint(): String = tokenStore.getSecret(SEC_WANXIAO_PHONE).orEmpty()
+    fun savedPhoneHint(): String {
+        syncCasEpoch()
+        return tokenStore.getSecret(SEC_WANXIAO_PHONE).orEmpty()
+    }
 
-    fun hasSavedPassword(): Boolean = !tokenStore.getSecret(SEC_WANXIAO_PASSWORD).isNullOrBlank()
+    fun hasSavedPassword(): Boolean {
+        syncCasEpoch()
+        return !tokenStore.getSecret(SEC_WANXIAO_PASSWORD).isNullOrBlank()
+    }
 
     suspend fun sendSmsCode(phone: String): String = withContext(Dispatchers.IO) {
         val cleanPhone = phone.trim()
@@ -309,7 +326,7 @@ class WanxiaoCardRepository @Inject constructor(
         if (!lease.isValid()) throw StaleSessionException()
         var token = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim().orEmpty()
         if (token.isBlank()) {
-            token = trySilentReLogin(lease) ?: run {
+            token = trySilentReLogin(lease, failedToken = "") ?: run {
                 if (!lease.isValid()) throw StaleSessionException()
                 throw AppError.ReLoginRequired("请先绑定完美校园账号以同步校园卡实时余额")
             }
@@ -320,7 +337,7 @@ class WanxiaoCardRepository @Inject constructor(
             throw e
         } catch (e: AppError.ReLoginRequired) {
             if (!lease.isValid()) throw StaleSessionException()
-            val fresh = trySilentReLogin(lease) ?: run {
+            val fresh = trySilentReLogin(lease, failedToken = token) ?: run {
                 if (!lease.isValid()) throw StaleSessionException()
                 throw e
             }
@@ -328,11 +345,16 @@ class WanxiaoCardRepository @Inject constructor(
         }
     }
 
-    private suspend fun trySilentReLogin(lease: SessionLease): String? = authMutex.withLock {
+    private suspend fun trySilentReLogin(lease: SessionLease, failedToken: String? = null): String? = authMutex.withLock {
         val phone = tokenStore.getSecret(SEC_WANXIAO_PHONE)?.trim().orEmpty()
         val password = tokenStore.getSecret(SEC_WANXIAO_PASSWORD).orEmpty()
         if (phone.length != 11 || password.isBlank() || phone != lease.account) return@withLock null
         if (!lease.isValid()) return@withLock null
+        // 并发静默续期去重：若前一协程已签发新 token，直接复用，避免单会话互踢。
+        val currentToken = tokenStore.getSecret(SEC_WANXIAO_TOKEN)?.trim().orEmpty()
+        if (currentToken.isNotBlank() && !failedToken.isNullOrBlank() && currentToken != failedToken) {
+            return@withLock currentToken
+        }
         val fresh = runCatching { authenticateByPassword(phone, password) }.getOrNull()
             ?: return@withLock null
         val committed = synchronized(stateLock) {
@@ -680,6 +702,9 @@ class WanxiaoCardRepository @Inject constructor(
         activeCacheTag.value?.let { tags += it }
         tokenStore.getSecret(SEC_WANXIAO_CACHE_TAG)?.takeIf { it.isNotBlank() }?.let { tags += it }
         activeCacheTag.value = null
+        tags.forEach { tag ->
+            if (tag.isNotBlank()) tokenStore.putSecret("wanxiao_vcard_device_$tag", null)
+        }
         tokenStore.putSecret(SEC_WANXIAO_TOKEN, null)
         tokenStore.putSecret(SEC_WANXIAO_PASSWORD, null)
         tokenStore.putSecret(SEC_WANXIAO_CARD_ENABLED, null)

@@ -143,6 +143,14 @@ fun ChargingScreen(
         }
     }
 
+    // 账号退出或过期时立即关闭未提交的启停确认框，避免旧账号弹窗误提交。
+    LaunchedEffect(state.loggedIn) {
+        if (!state.loggedIn) {
+            confirmStart = null
+            confirmStop = null
+        }
+    }
+
     // 从官方地图切回应用或从后台恢复时，如果列表数据已经超过 30 秒则静默补刷。
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -276,22 +284,37 @@ fun ChargingScreen(
                                 }
                                 state.pendingAction != null -> {
                                     val pending = state.pendingAction
-                                    Text(
-                                        text = if (pending?.accepted == true) {
-                                            "${pending.message}。请重新查询对应插座的最新状态，确认前已锁定启动和停止。"
-                                        } else {
-                                            "${pending?.message}。结果尚未确认，请重新查询插座状态后再操作。"
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    HyperInlineAction(
-                                        onClick = viewModel::recheckPendingAction,
-                                        containerColor = Color.Transparent,
-                                        contentColor = MaterialTheme.colorScheme.primary,
-                                        textStyle = MaterialTheme.typography.labelMedium,
-                                    ) {
-                                        Text("查询结果", maxLines = 1, softWrap = false)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (pending?.accepted == true) {
+                                                "${pending.message}。请重新查询对应插座的最新状态，确认前已锁定启动和停止。"
+                                            } else {
+                                                "${pending?.message}。结果尚未确认，请重新查询插座状态后再操作。"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            HyperInlineAction(
+                                                onClick = viewModel::recheckPendingAction,
+                                                enabled = !state.recheckingPending,
+                                                containerColor = Color.Transparent,
+                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                textStyle = MaterialTheme.typography.labelMedium,
+                                            ) {
+                                                Text(if (state.recheckingPending) "查询中…" else "查询结果", maxLines = 1, softWrap = false)
+                                            }
+                                            if (pending != null && pending.canUnlockManually()) {
+                                                HyperInlineAction(
+                                                    onClick = viewModel::dismissPendingActionManually,
+                                                    enabled = !state.recheckingPending,
+                                                    containerColor = Color.Transparent,
+                                                    contentColor = MaterialTheme.colorScheme.error,
+                                                    textStyle = MaterialTheme.typography.labelMedium,
+                                                ) {
+                                                    Text("手动解锁", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 state.actionError != null -> {
@@ -540,7 +563,10 @@ fun ChargingScreen(
                 actionError = state.actionError,
                 actionLocked = state.actionLocked,
                 pendingAction = state.pendingAction,
+                recheckingPending = state.recheckingPending,
                 onRefresh = viewModel::refreshOutlets,
+                onRecheckPending = viewModel::recheckPendingAction,
+                onUnlockPending = viewModel::dismissPendingActionManually,
                 onNavigate = { openStationInMap(context, station) },
                 onLogin = viewModel::openLogin,
                 onStart = { confirmStart = it },
@@ -563,9 +589,11 @@ fun ChargingScreen(
     }
 
     confirmStart?.let { outlet ->
+        val feeLine = outlet.billingFeeText?.takeIf { it.isNotBlank() }?.let { "\n资费：$it" }.orEmpty()
+        val balLine = state.accountBalanceYuan?.let { "\n余额：¥${formatMoney(it)}" }.orEmpty()
         ChargingConfirmDialog(
             title = "启动充电？",
-            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}\n\n确认后将发送启动指令并开始计费，请先插好充电器。",
+            message = "插座：${outlet.name.ifBlank { "插座 ${outlet.serialNo}" }}$feeLine$balLine\n\n确认后将发送启动指令并开始计费，请先插好充电器。",
             confirmText = "确认启动",
             busy = state.actionLocked,
             onConfirm = {
@@ -1002,7 +1030,10 @@ private fun StationOutletSheet(
     actionError: String?,
     actionLocked: Boolean,
     pendingAction: PendingChargingAction?,
+    recheckingPending: Boolean,
     onRefresh: () -> Unit,
+    onRecheckPending: () -> Unit,
+    onUnlockPending: () -> Unit,
     onNavigate: () -> Unit,
     onLogin: () -> Unit,
     onStart: (ChargingOutletStatus) -> Unit,
@@ -1138,16 +1169,30 @@ private fun StationOutletSheet(
                 color = MaterialTheme.colorScheme.tertiaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = if (pendingAction.accepted) {
-                        "${pendingAction.message}。等待官方插座状态确认；确认前不会再次启动或停止。"
-                    } else {
-                        "${pendingAction.message}。结果待确认，请刷新官方插座状态后再操作。"
-                    },
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(
+                        text = if (pendingAction.accepted) {
+                            "${pendingAction.message}。等待官方插座状态确认；确认前不会再次启动或停止。"
+                        } else {
+                            "${pendingAction.message}。结果待确认，请刷新官方插座状态后再操作。"
+                        },
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onRecheckPending, enabled = !recheckingPending) {
+                            Text(if (recheckingPending) "查询中…" else "查询结果")
+                        }
+                        if (pendingAction.canUnlockManually()) {
+                            TextButton(onClick = onUnlockPending, enabled = !recheckingPending) {
+                                Text("手动解锁", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1363,7 +1408,7 @@ private fun OutletStatusRow(
                     )
                 }
             }
-            if (outlet.availability == OutletAvailability.OCCUPIED && outlet.isCurrentUserCharging) {
+            if (loggedIn && outlet.availability == OutletAvailability.OCCUPIED && outlet.isCurrentUserCharging) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "这项充电订单属于当前闪开账号",

@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
@@ -32,6 +33,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -99,6 +102,8 @@ class CampusCodeRepository @Inject constructor(
         .build()
 
     private val sessionMutex = Mutex()
+    private val sessionGeneration = AtomicLong(0L)
+    private val inFlightCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
 
     @Volatile private var sessionReady = false
     @Volatile private var boundAccountTag: String? = null
@@ -107,12 +112,25 @@ class CampusCodeRepository @Inject constructor(
     @Volatile private var activeDeviceId: String? = null
 
     fun resetSession() {
+        sessionGeneration.incrementAndGet()
+        val calls = inFlightCalls.toList()
+        inFlightCalls.clear()
+        calls.forEach { runCatching { it.cancel() } }
         runCatching { cookieJar.clear() }
         sessionReady = false
         boundAccountTag = null
         boundCasEpoch = Long.MIN_VALUE
         cachedUserInfo = null
         activeDeviceId = null
+    }
+
+    private fun ensureGeneration(gen: Long, expectedTag: String?, expectedCasEpoch: Long) {
+        if (sessionGeneration.get() != gen ||
+            authSession.currentCasAccountEpoch() != expectedCasEpoch ||
+            wanxiaoCardRepository.currentAccountTag() != expectedTag
+        ) {
+            throw CancellationException("吉职码账号会话已重置或切换，已忽略旧结果")
+        }
     }
 
     /**
@@ -292,10 +310,12 @@ class CampusCodeRepository @Inject constructor(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     pingJob?.cancel()
+                    close()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     pingJob?.cancel()
+                    close()
                 }
             },
         )
@@ -319,12 +339,17 @@ class CampusCodeRepository @Inject constructor(
         val tag = wanxiaoCardRepository.currentAccountTag()
             ?: throw AppError.ReLoginRequired("请先绑定完美校园账号后使用吉职码")
         val casEpoch = authSession.currentCasAccountEpoch()
+        val gen = sessionGeneration.get()
         var token = wanxiaoCardRepository.acquireActiveToken(forceRenew = false)
+        ensureGeneration(gen, tag, casEpoch)
 
         var redirect = performHubRedirect(token, includeEcardFunc = false)
+        ensureGeneration(gen, tag, casEpoch)
         if (!redirect.ok && redirect.sessionExpired && allowTokenRenew) {
             token = wanxiaoCardRepository.acquireActiveToken(forceRenew = true)
+            ensureGeneration(gen, tag, casEpoch)
             redirect = performHubRedirect(token, includeEcardFunc = false)
+            ensureGeneration(gen, tag, casEpoch)
         }
         if (!redirect.ok) {
             if (redirect.sessionExpired) {
@@ -341,8 +366,10 @@ class CampusCodeRepository @Inject constructor(
             .get()
             .build()
         executeText(landingReq, "建立吉职码会话失败")
+        ensureGeneration(gen, tag, casEpoch)
 
         val userEnv = postBootCallback("userInfo", emptyMap())
+        ensureGeneration(gen, tag, casEpoch)
         if (!userEnv.ok) {
             if (userEnv.sessionExpired) {
                 throw AppError.ReLoginRequired("吉职码会话未建立成功，请重新验证完美校园账号")
@@ -353,6 +380,7 @@ class CampusCodeRepository @Inject constructor(
             val outEnv = postBootCallback("onlyOutid", emptyMap())
             if (outEnv.ok) CampusCodeProtocol.parseOnlyOutId(outEnv) else ""
         }.getOrDefault("")
+        ensureGeneration(gen, tag, casEpoch)
 
         cachedUserInfo = CampusCodeProtocol.parseUserInfo(userEnv, fullOutId = fullOutId)
         boundAccountTag = tag
@@ -471,7 +499,11 @@ class CampusCodeRepository @Inject constructor(
         userInfo: CampusCodeUserInfo,
         deviceId: String,
     ): CampusCodeStep {
+        val gen = sessionGeneration.get()
+        val tag = boundAccountTag
+        val casEpoch = boundCasEpoch
         val codeEnv = postBootCallback("vcard_pay_code", mapOf("deviceid" to deviceId))
+        ensureGeneration(gen, tag, casEpoch)
         if (codeEnv.sessionExpired) {
             throw AppError.ReLoginRequired("吉职码会话已过期，请重新刷新")
         }
@@ -511,8 +543,10 @@ class CampusCodeRepository @Inject constructor(
         executeWithUrl(req, errPrefix).second
 
     private fun executeWithUrl(req: Request, errPrefix: String): Pair<String, String> {
+        val call = ecardHttp.newCall(req)
+        inFlightCalls.add(call)
         try {
-            ecardHttp.newCall(req).execute().use { resp ->
+            call.execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw AppError.Server(resp.code, "$errPrefix（HTTP ${resp.code}）")
@@ -525,6 +559,8 @@ class CampusCodeRepository @Inject constructor(
             throw e
         } catch (e: IOException) {
             throw AppError.Network("$errPrefix：${TransportFailure.userReason(e)}", e)
+        } finally {
+            inFlightCalls.remove(call)
         }
     }
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -69,20 +70,73 @@ class QiekjRepository @Inject constructor(
     private val _loggedIn = MutableStateFlow(!currentToken().isNullOrBlank())
     val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
 
+    private fun currentOwnerFingerprint(): String? =
+        currentToken()?.let(QiekjOperationLogic::accountFingerprint)
+
     fun observeSnapshot(): Flow<QiekjCachedSnapshot> =
-        cacheStore.observe(CACHE_KEY, QiekjCachedSnapshot.serializer()).map { it?.value ?: QiekjCachedSnapshot() }
+        combine(_loggedIn, cacheStore.observe(CACHE_KEY, QiekjCachedSnapshot.serializer())) { loggedIn, cached ->
+            val fp = if (loggedIn) currentOwnerFingerprint() else null
+            val snap = cached?.value
+            if (fp != null && snap != null && (snap.ownerFingerprint.isBlank() || snap.ownerFingerprint == fp)) {
+                snap
+            } else {
+                QiekjCachedSnapshot()
+            }
+        }.distinctUntilChanged()
 
     fun observeActiveRun(): Flow<QiekjActiveRun?> =
-        cacheStore.observe(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())
-            .map { it?.value }
+        combine(_loggedIn, cacheStore.observe(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())) { loggedIn, cached ->
+            val fp = if (loggedIn) currentOwnerFingerprint() else null
+            val run = cached?.value
+            if (fp != null && run != null && (run.ownerFingerprint.isBlank() || run.ownerFingerprint == fp)) {
+                run
+            } else {
+                null
+            }
+        }
             // 快照/其他缓存的写入不应被误当作活跃单变化；否则会重启前台探测并打断自动对账。
             .distinctUntilChanged()
+
+    fun observePendingPrepay(): Flow<QiekjPendingPrepay?> =
+        combine(_loggedIn, cacheStore.observe(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())) { loggedIn, cached ->
+            val fp = if (loggedIn) currentOwnerFingerprint() else null
+            val wal = cached?.value
+            if (fp != null && wal != null && (wal.ownerFingerprint.isBlank() || wal.ownerFingerprint == fp)) {
+                wal
+            } else {
+                null
+            }
+        }.distinctUntilChanged()
 
     private suspend fun persistActiveRun(run: QiekjActiveRun?) {
         if (run == null) {
             cacheStore.clearKey(KEY_ACTIVE_RUN)
         } else {
             cacheStore.put(KEY_ACTIVE_RUN, null, run, QiekjActiveRun.serializer())
+        }
+    }
+
+    private suspend fun persistPendingPrepay(prepay: QiekjPendingPrepay?) {
+        if (prepay == null) {
+            cacheStore.clearKey(KEY_PENDING_PREPAY)
+        } else {
+            cacheStore.put(KEY_PENDING_PREPAY, null, prepay, QiekjPendingPrepay.serializer())
+        }
+    }
+
+    suspend fun clearPendingPrepay(): Boolean {
+        val req = try {
+            beginRequest()
+        } catch (_: AppError) {
+            return false
+        }
+        return accountMutex.withLock {
+            if (accountEpoch.get() != req.epoch || currentToken() != req.token) {
+                false
+            } else {
+                persistPendingPrepay(null)
+                true
+            }
         }
     }
 
@@ -137,29 +191,53 @@ class QiekjRepository @Inject constructor(
             val storedFp = tokenStore.getSecret(SEC_ACCOUNT_FP)
             val snap = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
             val active = cacheStore.get(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())?.value
+            val pendingPrepay = cacheStore.get(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())?.value
             val foreign = storedFp != req.fingerprint ||
                 (snap != null && snap.ownerFingerprint != req.fingerprint) ||
-                (active != null && active.ownerFingerprint != req.fingerprint)
+                (active != null && active.ownerFingerprint != req.fingerprint) ||
+                (pendingPrepay != null && pendingPrepay.ownerFingerprint != req.fingerprint)
             if (foreign) {
                 cacheStore.clearKey(CACHE_KEY)
                 persistActiveRun(null)
+                persistPendingPrepay(null)
                 tokenStore.putSecret(SEC_ACCOUNT_FP, req.fingerprint)
             }
         }
     }
 
-    suspend fun saveToken(rawToken: String) {
+    suspend fun saveToken(rawToken: String, phoneHint: String? = null) {
         val clean = rawToken.trim()
+        val cleanPhone = phoneHint?.trim().orEmpty()
         accountMutex.withLock {
             val previousToken = currentToken()
             val previousFp = previousToken?.let(QiekjOperationLogic::accountFingerprint)
                 ?: tokenStore.getSecret(SEC_ACCOUNT_FP)
+            val previousPhone = tokenStore.getSecret(SEC_ACCOUNT_PHONE)?.trim().orEmpty()
+                .ifBlank { cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value?.account?.phone?.trim().orEmpty() }
             val nextFp = clean.takeIf { it.isNotBlank() }?.let(QiekjOperationLogic::accountFingerprint)
+            val sameAccount = nextFp != null && (
+                previousFp == nextFp ||
+                    (cleanPhone.isNotBlank() && previousPhone.isNotBlank() && cleanPhone == previousPhone)
+                )
             accountEpoch.incrementAndGet()
             tokenStore.putSecret(SEC_TOKEN, clean.ifBlank { null })
-            if (nextFp == null || previousFp != nextFp) {
+            if (cleanPhone.isNotBlank()) tokenStore.putSecret(SEC_ACCOUNT_PHONE, cleanPhone)
+            if (nextFp == null || !sameAccount) {
                 cacheStore.clearKey(CACHE_KEY)
                 persistActiveRun(null)
+                persistPendingPrepay(null)
+                if (nextFp == null) tokenStore.putSecret(SEC_ACCOUNT_PHONE, null)
+            } else if (previousFp != nextFp) {
+                // 同手机号会话过期重登：迁移缓存、活跃单与预付费 WAL 的归属指纹，不丢失未结算订单。
+                cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value?.let { snap ->
+                    cacheStore.put(CACHE_KEY, null, snap.copy(ownerFingerprint = nextFp), QiekjCachedSnapshot.serializer())
+                }
+                cacheStore.get(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())?.value?.let { run ->
+                    persistActiveRun(run.copy(ownerFingerprint = nextFp, accountPhone = cleanPhone.ifBlank { run.accountPhone }))
+                }
+                cacheStore.get(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())?.value?.let { wal ->
+                    persistPendingPrepay(wal.copy(ownerFingerprint = nextFp, accountPhone = cleanPhone.ifBlank { wal.accountPhone }))
+                }
             }
             tokenStore.putSecret(SEC_ACCOUNT_FP, nextFp)
             _loggedIn.value = clean.isNotBlank()
@@ -171,7 +249,9 @@ class QiekjRepository @Inject constructor(
             accountEpoch.incrementAndGet()
             cacheStore.clearKey(CACHE_KEY)
             persistActiveRun(null)
+            persistPendingPrepay(null)
             tokenStore.putSecret(SEC_ACCOUNT_FP, null)
+            tokenStore.putSecret(SEC_ACCOUNT_PHONE, null)
             tokenStore.putSecret(SEC_TOKEN, null)
             _loggedIn.value = false
         }
@@ -202,7 +282,7 @@ class QiekjRepository @Inject constructor(
         val dataObj = res["data"] as? JsonObject
         val tk = dataObj?.str("token") ?: (res["data"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         if (tk.isBlank()) throw AppError.Parse("登录成功但未返回有效 Token")
-        saveToken(tk)
+        saveToken(tk, phoneHint = phone.trim())
         tk
     }
 
@@ -309,6 +389,9 @@ class QiekjRepository @Inject constructor(
                 // 签到状态只由今日签到接口的明确结果更新；失败或字段缺失时保留旧值。
                 signedInToday = signedNew ?: old.account.signedInToday,
             )
+            if (account.phone.isNotBlank()) {
+                tokenStore.putSecret(SEC_ACCOUNT_PHONE, account.phone)
+            }
             val snap = QiekjCachedSnapshot(
                 account = account,
                 devices = mergedDevices,
@@ -341,18 +424,20 @@ class QiekjRepository @Inject constructor(
         val d = res["data"] as? JsonObject
         val total = d?.str("totalIntegral")
         val days = d?.str("totalDays")
-        ensureCurrent(req)
-        val snap = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
-            ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: QiekjCachedSnapshot()
-        cacheStore.put(
-            CACHE_KEY,
-            null,
-            snap.copy(
-                account = snap.account.copy(signedInToday = true, integral = total ?: snap.account.integral),
-                ownerFingerprint = req.fingerprint,
-            ),
-            QiekjCachedSnapshot.serializer(),
-        )
+        accountMutex.withLock {
+            ensureCurrent(req)
+            val snap = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: QiekjCachedSnapshot()
+            cacheStore.put(
+                CACHE_KEY,
+                null,
+                snap.copy(
+                    account = snap.account.copy(signedInToday = true, integral = total ?: snap.account.integral),
+                    ownerFingerprint = req.fingerprint,
+                ),
+                QiekjCachedSnapshot.serializer(),
+            )
+        }
         buildString {
             append("签到成功")
             if (!days.isNullOrBlank()) append(" · 累计 $days 天")
@@ -411,14 +496,16 @@ class QiekjRepository @Inject constructor(
         val dataObj = res["data"] as? JsonObject ?: throw AppError.Business("未查到对应胖乖设备")
         val dev = parseSingleDevice(dataObj)?.copy(favorite = true)
             ?: throw AppError.Parse("设备数据缺少 goodsId")
-        ensureCurrent(req)
-        val old = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
-            ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: QiekjCachedSnapshot()
-        val next = old.copy(
-            devices = mergeDevices(listOf(dev), old.devices),
-            ownerFingerprint = req.fingerprint,
-        )
-        cacheStore.put(CACHE_KEY, null, next, QiekjCachedSnapshot.serializer())
+        accountMutex.withLock {
+            ensureCurrent(req)
+            val old = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: QiekjCachedSnapshot()
+            val next = old.copy(
+                devices = mergeDevices(listOf(dev), old.devices),
+                ownerFingerprint = req.fingerprint,
+            )
+            cacheStore.put(CACHE_KEY, null, next, QiekjCachedSnapshot.serializer())
+        }
         dev
     }
 
@@ -450,11 +537,13 @@ class QiekjRepository @Inject constructor(
     suspend fun removeDevice(goodsId: String) {
         val req = beginRequest()
         ensureAccountScope(req)
-        val old = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
-            ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: return
-        val next = old.copy(devices = old.devices.filterNot { it.goodsId == goodsId }, ownerFingerprint = req.fingerprint)
-        ensureCurrent(req)
-        cacheStore.put(CACHE_KEY, null, next, QiekjCachedSnapshot.serializer())
+        accountMutex.withLock {
+            ensureCurrent(req)
+            val old = cacheStore.get(CACHE_KEY, QiekjCachedSnapshot.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint } ?: return@withLock
+            val next = old.copy(devices = old.devices.filterNot { it.goodsId == goodsId }, ownerFingerprint = req.fingerprint)
+            cacheStore.put(CACHE_KEY, null, next, QiekjCachedSnapshot.serializer())
+        }
     }
 
     /**
@@ -534,13 +623,18 @@ class QiekjRepository @Inject constructor(
 
     private suspend fun settleUnpaidOrderRequested(orderNo: String, orderId: String?, req: AccountRequest): QiekjPaymentResult {
         ensureAccountScope(req)
-        if (orderId.isNullOrBlank()) {
+        var resolvedOrderId = orderId?.takeIf { it.isNotBlank() }
+        if (resolvedOrderId == null && orderNo.isNotBlank()) {
+            // 未传 orderId 时先查最近订单反查 orderId，避免绕过 /order/detail 对已支付订单重复扣款。
+            resolvedOrderId = findOrderIdByOrderNo(orderNo, req)
+        }
+        if (resolvedOrderId.isNullOrBlank()) {
             if (orderNo.isBlank()) {
                 return QiekjPaymentResult(QiekjPaymentStatus.UNCERTAIN, "缺少订单号，无法核对支付结果，请勿重复支付")
             }
             return attemptAutomaticPayment(orderNo, req)
         }
-        val detail = fetchOrderDetailForDecision(orderId, req)
+        val detail = fetchOrderDetailForDecision(resolvedOrderId, req)
             ?: return QiekjPaymentResult(QiekjPaymentStatus.UNCERTAIN, "无法读取订单状态，请稍后核对，切勿重复支付")
         val payPrice = detail.str("payPrice")
         return when (QiekjOperationLogic.classifyOrderStatus(detail["orderStatus"])) {
@@ -557,6 +651,31 @@ class QiekjRepository @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun findOrderIdByOrderNo(orderNo: String, req: AccountRequest): String? {
+        if (orderNo.isBlank()) return null
+        val list = fetchRecentOrdersSafe(req) ?: return null
+        return list.firstOrNull { it.orderNo == orderNo }?.id?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun fetchRecentOrdersSafe(req: AccountRequest): List<QiekjOrderItem>? {
+        val ordObj = try {
+            postForm(
+                "/order/list",
+                mapOf("page" to "1", "pageSize" to "20", "displayTag" to "0", "token" to req.token),
+                req.token,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppError.ReLoginRequired) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+        ensureCurrent(req)
+        if (!isEnvelopeOk(ordObj)) return null
+        return parseOrders(ordObj["data"])
     }
 
     /** 启动胖乖饮水机或淋浴器（后付解锁模式，含前置风控与活跃会话持久化；双模设备不因 isBluetooth=1 拦截云端解锁）。 */
@@ -609,9 +728,10 @@ class QiekjRepository @Inject constructor(
                 "token" to tk,
             )
         }
-        // 从检查活跃会话、下发 unlock 到持久化 activeRun 必须在同一账号锁内完成，
-        // 否则两个并发启动都可能看到 null，进而解锁两台设备并互相覆盖唯一的 activeRun。
-        return@withContext accountMutex.withLock {
+        // 从检查活跃会话、下发 unlock 到写入 WAL activeRun 必须在同一账号锁内完成；
+        // 淋浴 12s msgSync 轮询移出锁外，避免阻塞退出/刷新，且轮询超时前探针核对防丢运行单。
+        val phone = tokenStore.getSecret(SEC_ACCOUNT_PHONE).orEmpty()
+        val (initialRun, pendingMsgId) = accountMutex.withLock {
             ensureCurrent(req)
             requireNoActiveAfterpayRun()
             val res = postForm(
@@ -625,46 +745,81 @@ class QiekjRepository @Inject constructor(
             val orderNo = resData?.str("orderNo") ?: resData?.str("orderId").orEmpty()
             val msgId = resData?.str("msgId").orEmpty()
 
-            if (isShower && msgId.isNotBlank() && orderNo.isBlank()) {
-                onProgress("等待淋浴设备响应…")
-                var confirmed = false
-                for (attempt in 1..12) {
-                    delay(1_000L)
-                    val msgData = runCatching {
-                        postForm("/machine/msg/sync", mapOf("msgId" to msgId, "token" to tk), tk)["data"] as? JsonObject
-                    }.getOrNull() ?: continue
-                    ensureCurrent(req)
-                    val st = msgData.str("state")
-                    val cd = msgData.str("code")
-                    if (st.equals("OK", ignoreCase = true) || cd == "05") {
-                        confirmed = true
-                        break
-                    }
-                    if (!st.isNullOrBlank() || !cd.isNullOrBlank()) {
-                        throw AppError.Business("淋浴设备启动失败：${msgData.str("msg") ?: st ?: cd}")
-                    }
-                }
-                if (!confirmed) {
-                    throw AppError.Network("淋浴设备未及时响应启动指令，请核对设备或稍后重试")
-                }
-            }
             if (!isShower && orderNo.isBlank()) {
                 throw AppError.Network("饮水机启动响应缺少订单号，无法确认启动结果，请核对设备状态，切勿重复操作")
             }
             if (isShower && orderNo.isBlank() && msgId.isBlank()) {
                 throw AppError.Network("淋浴启动响应缺少订单号或指令标识，无法确认启动结果，请核对设备状态")
             }
-
             ensureCurrent(req)
-            val run = QiekjActiveRun(
+            val walRun = QiekjActiveRun(
                 device = device,
                 skuId = sku.skuId,
                 orderNo = orderNo,
                 ownerFingerprint = req.fingerprint,
+                accountPhone = phone,
             )
-            persistActiveRun(run)
-            run
+            persistActiveRun(walRun)
+            walRun to (if (isShower && msgId.isNotBlank() && orderNo.isBlank()) msgId else "")
         }
+
+        if (pendingMsgId.isNotBlank()) {
+            onProgress("等待淋浴设备响应…")
+            var confirmed = false
+            var discoveredOrderNo = ""
+            for (attempt in 1..12) {
+                delay(1_000L)
+                val msgData = runCatching {
+                    postForm("/machine/msg/sync", mapOf("msgId" to pendingMsgId, "token" to tk), tk)["data"] as? JsonObject
+                }.getOrNull() ?: continue
+                ensureCurrent(req)
+                val st = msgData.str("state")
+                val cd = msgData.str("code")
+                discoveredOrderNo = msgData.str("orderNo") ?: msgData.str("identify").orEmpty()
+                if (st.equals("OK", ignoreCase = true) || cd == "05") {
+                    confirmed = true
+                    break
+                }
+                if (!st.isNullOrBlank() || !cd.isNullOrBlank()) {
+                    clearConfirmedActive(req, initialRun)
+                    throw AppError.Business("淋浴设备启动失败：${msgData.str("msg") ?: st ?: cd}")
+                }
+            }
+            if (!confirmed) {
+                // 超时前执行一次只读同步探针：若淋浴已出水则直接按运行中返回，不丢失会话。
+                val probe = readActiveSyncEvidence(QiekjCategory.SHOWER, sku.skuId, req)
+                when (probe?.observation) {
+                    ActiveRunObservation.RUNNING -> {
+                        val updated = initialRun.copy(orderNo = probe.identify.ifBlank { discoveredOrderNo })
+                        accountMutex.withLock {
+                            ensureCurrent(req)
+                            persistActiveRun(updated)
+                        }
+                        return@withContext updated
+                    }
+                    ActiveRunObservation.STOPPED -> {
+                        clearConfirmedActive(req, initialRun)
+                        throw AppError.Network("淋浴设备未启动，请确认设备在线后重试")
+                    }
+                    else -> {
+                        holdActiveRun(
+                            req, initialRun, discoveredOrderNo, null, null, QiekjStopStatus.STOP_UNCERTAIN,
+                            "淋浴启动结果待核对，已保留卡片，请点击「刷新核对状态」确认设备是否已出水",
+                        )
+                        throw AppError.Network("淋浴设备未及时响应，已保留待核对卡片，请点击「刷新核对状态」确认")
+                    }
+                }
+            }
+            if (discoveredOrderNo.isNotBlank()) {
+                val updated = initialRun.copy(orderNo = discoveredOrderNo)
+                accountMutex.withLock {
+                    ensureCurrent(req)
+                    persistActiveRun(updated)
+                }
+                return@withContext updated
+            }
+        }
+        initialRun
     }
 
     /**
@@ -733,6 +888,15 @@ class QiekjRepository @Inject constructor(
         }
         onProgress(if (run.device.category == QiekjCategory.SHOWER) "正在结束淋浴…" else "正在结束出水…")
         if (run.device.category == QiekjCategory.SHOWER) {
+            // 淋浴停止前先只读同步：若用户已在设备端关闭，直接进入账单核对，避免无谓的 remoteEnd 拒单。
+            if (run.skuId.isNotBlank()) {
+                val beforeShower = readActiveSyncEvidence(QiekjCategory.SHOWER, run.skuId, req)
+                if (beforeShower?.observation == ActiveRunObservation.STOPPED) {
+                    onProgress("淋浴已停止，正在核对账单…")
+                    val backfilledOrderNo = beforeShower.identify.ifBlank { run.orderNo }
+                    return@withContext settleStoppedBill(req, run, backfilledOrderNo, run.orderId.ifBlank { null }, null, onProgress)
+                }
+            }
             val res = try {
                 postForm(
                     path = "/shower/goods/remoteEnd",
@@ -746,20 +910,35 @@ class QiekjRepository @Inject constructor(
             } catch (e: Throwable) {
                 return@withContext holdActiveRun(
                     req, run, run.orderNo, null, null, QiekjStopStatus.STOP_UNCERTAIN,
-                    "结束淋浴请求结果待核对，已保留活跃订单；请勿重复停止，稍后查看设备或账单状态",
+                    "结束淋浴请求结果待核对，已保留活跃订单；请勿重复停止，可点击「刷新核对状态」核查",
                 )
             }
-            ensureOk(res, "远程结束淋浴失败")
             ensureCurrent(req)
+            if (!isEnvelopeOk(res)) {
+                val rejection = res.str("msg") ?: res.str("message") ?: "远程结束淋浴失败"
+                if (isReLoginRejection(res, rejection)) {
+                    throw AppError.ReLoginRequired("胖乖登录状态已失效（$rejection），请重新登录")
+                }
+                if (run.skuId.isNotBlank()) {
+                    val afterReject = readActiveSyncEvidence(QiekjCategory.SHOWER, run.skuId, req)
+                    if (afterReject?.observation == ActiveRunObservation.STOPPED) {
+                        onProgress("淋浴已停止，正在核对账单…")
+                        return@withContext settleStoppedBill(
+                            req, run, afterReject.identify.ifBlank { run.orderNo }, run.orderId.ifBlank { null }, null, onProgress,
+                        )
+                    }
+                }
+                throw AppError.Business("远程结束淋浴失败：$rejection")
+            }
             val endData = res["data"] as? JsonObject
             val endOrderNo = run.orderNo.ifBlank {
                 endData?.str("orderNo") ?: endData?.str("tradeNo") ?: ""
             }
-            val endOrderId = endData?.str("orderId")?.takeIf { it.isNotBlank() }
+            val endOrderId = endData?.str("orderId")?.takeIf { it.isNotBlank() } ?: run.orderId.ifBlank { null }
             if (endOrderNo.isBlank() && endOrderId == null) {
                 return@withContext holdActiveRun(
                     req, run, run.orderNo, null, endData?.str("payPrice"), QiekjStopStatus.BILL_PENDING,
-                    "已请求结束淋浴，但账单尚未生成或无法核对；已保留活跃订单，请勿重复停止或支付",
+                    "已请求结束淋浴，但账单尚未生成或无法核对；请点击「刷新核对状态」复查",
                 )
             }
             return@withContext settleStoppedBill(req, run, endOrderNo, endOrderId, endData?.str("payPrice"), onProgress)
@@ -1026,6 +1205,113 @@ class QiekjRepository @Inject constructor(
         }
     }
 
+    /**
+     * 解除 stopPendingConfirmation 死锁：只读核对设备与云端订单状态。
+     * - 仍在出水：解锁 stopPendingConfirmation=false，恢复「结束出水」按钮；
+     * - 已停止且订单已支付/已关闭：清除活跃卡片；
+     * - 已停止且订单待支付：转为 UNPAID 供手动结清；
+     * - 仍无法确认（如 PAYMENT_UNCERTAIN）：绝不自动重扣，保留卡片并提示核对订单列表。
+     */
+    suspend fun reconcilePendingStop(
+        run: QiekjActiveRun,
+        onProgress: (String) -> Unit = {},
+    ): QiekjWaterStopResult = withContext(Dispatchers.IO) {
+        val req = beginRequest()
+        ensureAccountScope(req)
+        if (run.ownerFingerprint.isNotBlank() && run.ownerFingerprint != req.fingerprint) {
+            throw AppError.Business("该活跃订单不属于当前账号，已拒绝操作")
+        }
+        val category = run.device.category
+        onProgress("正在只读核对设备与账单状态…")
+        val evidence = if ((category == QiekjCategory.WATER || category == QiekjCategory.SHOWER) && run.skuId.isNotBlank()) {
+            readActiveSyncEvidence(category, run.skuId, req)
+        } else {
+            null
+        }
+        if (evidence?.observation == ActiveRunObservation.RUNNING) {
+            val unlocked = run.copy(
+                stopPendingConfirmation = false,
+                pendingStopStatus = "",
+                ownerFingerprint = req.fingerprint,
+            )
+            accountMutex.withLock {
+                ensureCurrent(req)
+                persistActiveRun(unlocked)
+            }
+            return@withContext QiekjWaterStopResult(
+                orderNo = unlocked.orderNo,
+                orderId = unlocked.orderId.ifBlank { null },
+                autoPaid = false,
+                status = QiekjStopStatus.STOP_UNCERTAIN,
+                message = "检测到设备仍在出水，已解锁「结束出水」按钮",
+            )
+        }
+
+        val effectiveOrderNo = evidence?.identify?.takeIf { it.isNotBlank() } ?: run.orderNo
+        val orders = fetchRecentOrdersSafe(req).orEmpty()
+        val matched = when {
+            effectiveOrderNo.isNotBlank() -> orders.firstOrNull { it.orderNo == effectiveOrderNo }
+            run.orderId.isNotBlank() -> orders.firstOrNull { it.id == run.orderId }
+            else -> null
+        }
+        val orderId = run.orderId.ifBlank { matched?.id.orEmpty() }.takeIf { it.isNotBlank() }
+        val detail = orderId?.let { fetchOrderDetailForDecision(it, req) }
+        val orderState = when {
+            detail != null -> QiekjOperationLogic.classifyOrderStatus(detail["orderStatus"])
+            matched != null -> QiekjOperationLogic.classifyOrderStatus(matched.orderStatus)
+            else -> QiekjOrderState.UNKNOWN
+        }
+        val payPrice = detail?.str("payPrice") ?: matched?.payPrice?.takeIf { it.isNotBlank() }
+        val finalOrderNo = detail?.str("orderNo") ?: matched?.orderNo ?: effectiveOrderNo
+
+        when (orderState) {
+            QiekjOrderState.PAID -> {
+                clearConfirmedActive(req, run)
+                return@withContext QiekjWaterStopResult(finalOrderNo, orderId, autoPaid = true, payPriceYuan = payPrice, status = QiekjStopStatus.SETTLED)
+            }
+            QiekjOrderState.TERMINAL_FAILURE -> {
+                clearConfirmedActive(req, run)
+                return@withContext QiekjWaterStopResult(
+                    finalOrderNo, orderId, autoPaid = false, payPriceYuan = payPrice, status = QiekjStopStatus.ORDER_CLOSED,
+                    message = "账单已关闭或取消，未扣款，已清除卡片",
+                )
+            }
+            QiekjOrderState.PENDING_PAYMENT -> {
+                if (run.pendingStopStatus == QiekjStopStatus.PAYMENT_UNCERTAIN.name) {
+                    return@withContext QiekjWaterStopResult(
+                        finalOrderNo, orderId, autoPaid = false, payPriceYuan = payPrice, status = QiekjStopStatus.PAYMENT_UNCERTAIN,
+                        message = "账单仍显示待支付，但上一笔扣款结果未确认；请先到订单列表核对后再操作",
+                    )
+                }
+                if (evidence?.observation == ActiveRunObservation.STOPPED) {
+                    clearConfirmedActive(req, run)
+                    return@withContext QiekjWaterStopResult(
+                        finalOrderNo, orderId, autoPaid = false, payPriceYuan = payPrice, status = QiekjStopStatus.UNPAID,
+                        message = "设备已停止，账单待支付，可手动点击余额结清或支付宝直付",
+                    )
+                }
+            }
+            QiekjOrderState.UNKNOWN -> Unit
+        }
+
+        // 若已确认设备停止且之前并非 PAYMENT_UNCERTAIN，尝试走只读账单生成/核对（不发停止指令）。
+        if (evidence?.observation == ActiveRunObservation.STOPPED &&
+            run.pendingStopStatus != QiekjStopStatus.PAYMENT_UNCERTAIN.name &&
+            (finalOrderNo.isNotBlank() || orderId != null)
+        ) {
+            return@withContext settleStoppedBill(req, run, finalOrderNo, orderId, payPrice, onProgress)
+        }
+
+        QiekjWaterStopResult(
+            orderNo = finalOrderNo,
+            orderId = orderId,
+            autoPaid = false,
+            payPriceYuan = payPrice,
+            status = QiekjStopStatus.STOP_UNCERTAIN,
+            message = "服务端状态仍未明确，请核对下方订单列表；确认已停水结清后可点击「清除卡片」",
+        )
+    }
+
     private suspend fun holdActiveRun(
         req: AccountRequest,
         run: QiekjActiveRun,
@@ -1035,16 +1321,20 @@ class QiekjRepository @Inject constructor(
         status: QiekjStopStatus,
         message: String,
     ): QiekjWaterStopResult {
-        ensureCurrent(req)
         val held = run.copy(
             orderNo = orderNo.ifBlank { run.orderNo },
+            orderId = orderId?.takeIf { it.isNotBlank() } ?: run.orderId,
+            pendingStopStatus = status.name,
             stopPendingConfirmation = true,
             ownerFingerprint = req.fingerprint,
         )
-        persistActiveRun(held)
+        accountMutex.withLock {
+            ensureCurrent(req)
+            persistActiveRun(held)
+        }
         return QiekjWaterStopResult(
             orderNo = held.orderNo,
-            orderId = orderId,
+            orderId = held.orderId.ifBlank { null },
             autoPaid = false,
             payPriceYuan = payPrice,
             status = status,
@@ -1053,10 +1343,12 @@ class QiekjRepository @Inject constructor(
     }
 
     private suspend fun clearConfirmedActive(req: AccountRequest, run: QiekjActiveRun) {
-        ensureCurrent(req)
-        val stored = cacheStore.get(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())?.value
-        if (stored == null || (stored.device.goodsId == run.device.goodsId && stored.startedAtMillis == run.startedAtMillis)) {
-            persistActiveRun(null)
+        accountMutex.withLock {
+            ensureCurrent(req)
+            val stored = cacheStore.get(KEY_ACTIVE_RUN, QiekjActiveRun.serializer())?.value
+            if (stored == null || (stored.device.goodsId == run.device.goodsId && stored.startedAtMillis == run.startedAtMillis)) {
+                persistActiveRun(null)
+            }
         }
     }
 
@@ -1097,21 +1389,24 @@ class QiekjRepository @Inject constructor(
             orderNo = orderNo,
             prePay = {
                 try {
-                    QiekjOperationLogic.classifyPaymentEnvelope(
-                        postForm(
-                            "/pay/unify/prePay",
-                            mapOf(
-                                "orderNo" to orderNo,
-                                "payType" to QiekjOperationLogic.UNIFIED_PAY_TYPE,
-                                "againFlag" to "false",
-                                "outVoucherId" to "",
-                                "thirdChannel" to "",
-                                "channelDiscountToken" to "",
-                                "token" to token,
-                            ),
-                            token,
+                    val res = postForm(
+                        "/pay/unify/prePay",
+                        mapOf(
+                            "orderNo" to orderNo,
+                            "payType" to QiekjOperationLogic.UNIFIED_PAY_TYPE,
+                            "againFlag" to "false",
+                            "outVoucherId" to "",
+                            "thirdChannel" to "",
+                            "channelDiscountToken" to "",
+                            "token" to token,
                         ),
+                        token,
                     )
+                    val msg = res.str("msg") ?: res.str("message").orEmpty()
+                    if (!isEnvelopeOk(res) && isReLoginRejection(res, msg)) {
+                        throw AppError.ReLoginRequired("胖乖登录状态已失效（$msg），请重新登录")
+                    }
+                    QiekjOperationLogic.classifyPaymentEnvelope(res)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: AppError.ReLoginRequired) {
@@ -1123,13 +1418,16 @@ class QiekjRepository @Inject constructor(
             pay = {
                 ensureCurrent(req)
                 try {
-                    QiekjOperationLogic.classifyPaymentEnvelope(
-                        postForm(
-                            "/pay/unify/pay",
-                            mapOf("orderNo" to orderNo, "payType" to QiekjOperationLogic.UNIFIED_PAY_TYPE, "token" to token),
-                            token,
-                        ),
+                    val res = postForm(
+                        "/pay/unify/pay",
+                        mapOf("orderNo" to orderNo, "payType" to QiekjOperationLogic.UNIFIED_PAY_TYPE, "token" to token),
+                        token,
                     )
+                    val msg = res.str("msg") ?: res.str("message").orEmpty()
+                    if (!isEnvelopeOk(res) && isReLoginRejection(res, msg)) {
+                        throw AppError.ReLoginRequired("胖乖登录状态已失效（$msg），请重新登录")
+                    }
+                    QiekjOperationLogic.classifyPaymentEnvelope(res)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: AppError.ReLoginRequired) {
@@ -1152,11 +1450,20 @@ class QiekjRepository @Inject constructor(
             get() = !paidAndStarted && paymentStatus == QiekjPaymentStatus.REJECTED
     }
 
-    /** 启动预付费设备（洗衣机 / 吹风机 / 烘干机 / 洗鞋机）：下单 → 小票/余额自动支付 → 确认启动；余额不足时返回待支付订单号供支付宝小程序直付。 */
+    /** 启动预付费设备（洗衣机 / 吹风机 / 烘干机 / 洗鞋机）：下单并写前落盘 WAL → 小票/余额自动支付 → 确认启动；防崩溃丢单重扣。 */
     suspend fun startPrepayDevice(device: QiekjDevice, sku: QiekjSkuOption): PrepayOutcome = withContext(Dispatchers.IO) {
         val req = beginRequest()
         val tk = req.token
         ensureAccountScope(req)
+        // 若已有未结清/未确认启动的预付费 WAL，阻止重复下单。
+        val existingWal = accountMutex.withLock {
+            ensureCurrent(req)
+            cacheStore.get(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint }
+        }
+        if (existingWal != null && existingWal.deviceGoodsId == device.goodsId) {
+            throw AppError.Business("该设备有一笔待核对/待启动订单（${existingWal.orderNo}），请先在上方卡片核对处理，切勿重复下单扣款")
+        }
         val itemsJson = buildJsonArray {
             add(
                 buildJsonObject {
@@ -1176,15 +1483,39 @@ class QiekjRepository @Inject constructor(
         ensureOk(createRes, "创建设备订单失败")
         val cData = createRes["data"] as? JsonObject
         val orderNo = cData?.str("tradeNo") ?: cData?.str("orderId").orEmpty()
+        val orderId = cData?.str("orderId") ?: cData?.str("id").orEmpty()
         if (orderNo.isBlank()) throw AppError.Parse("下单成功但未返回订单号")
-        ensureCurrent(req)
+        val phone = tokenStore.getSecret(SEC_ACCOUNT_PHONE).orEmpty()
+        val walBase = QiekjPendingPrepay(
+            orderNo = orderNo,
+            orderId = orderId,
+            deviceGoodsId = device.goodsId,
+            deviceName = device.goodsName,
+            skuName = sku.name,
+            priceYuan = sku.priceYuan,
+            paymentStatus = QiekjPaymentStatus.UNCERTAIN,
+            message = "订单已创建，支付结果待核对，请勿重复支付",
+            ownerFingerprint = req.fingerprint,
+            accountPhone = phone,
+        )
+        // 写前落盘（WAL）：发起支付前先落盘 orderNo，防止支付期间崩溃/离页丢失订单号。
+        accountMutex.withLock {
+            ensureCurrent(req)
+            persistPendingPrepay(walBase)
+        }
         val payment = attemptAutomaticPayment(orderNo, req)
-        finishPrepayOutcome(req, orderNo, payment)
+        accountMutex.withLock {
+            ensureCurrent(req)
+            persistPendingPrepay(walBase.copy(paymentStatus = payment.status, message = payment.message))
+        }
+        val outcome = finishPrepayOutcome(req, orderNo, payment)
+        updatePrepayWalAfterOutcome(req, walBase, outcome)
+        outcome
     }
 
     /**
      * 仅供用户手动重试“上一轮明确未扣款”的待支付订单。
-     * 已确认扣款的订单不得调用此方法；其启动结果核对见 [retryPrepayStart]。
+     * 已确认扣款或结果待核对的订单不得调用此方法；其启动结果核对见 [retryPrepayStart]。
      */
     suspend fun retryPendingPayment(orderNo: String): PrepayOutcome = withContext(Dispatchers.IO) {
         val req = beginRequest()
@@ -1197,8 +1528,27 @@ class QiekjRepository @Inject constructor(
                 message = "缺少订单号，无法手动重试支付",
             )
         }
-        val payment = settleUnpaidOrderRequested(orderNo, null, req)
-        finishPrepayOutcome(req, orderNo, payment)
+        val wal = accountMutex.withLock {
+            ensureCurrent(req)
+            cacheStore.get(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint && it.orderNo == orderNo }
+        }
+        if (wal != null && !wal.canRetryPaymentManually) {
+            return@withContext PrepayOutcome(
+                orderNo = orderNo,
+                paidAndStarted = false,
+                paymentStatus = wal.paymentStatus,
+                message = if (wal.paymentStatus == QiekjPaymentStatus.CONFIRMED) {
+                    "该订单已确认扣款，禁止重复支付；请点击「核对并重试启动」"
+                } else {
+                    "该订单支付结果待核对，禁止重复支付；请先核对订单列表"
+                },
+            )
+        }
+        val payment = settleUnpaidOrderRequested(orderNo, wal?.orderId?.ifBlank { null }, req)
+        val outcome = finishPrepayOutcome(req, orderNo, payment)
+        if (wal != null) updatePrepayWalAfterOutcome(req, wal, outcome)
+        outcome
     }
 
     /** 用户手动“重试启动”：只查设备状态并按需补发启动指令，绝不再次调用支付。 */
@@ -1213,7 +1563,34 @@ class QiekjRepository @Inject constructor(
                 message = "缺少订单号，无法核对设备启动状态",
             )
         }
-        finishPrepayOutcome(req, orderNo, QiekjPaymentResult(QiekjPaymentStatus.CONFIRMED, "订单已支付"))
+        val wal = accountMutex.withLock {
+            ensureCurrent(req)
+            cacheStore.get(KEY_PENDING_PREPAY, QiekjPendingPrepay.serializer())?.value
+                ?.takeIf { it.ownerFingerprint == req.fingerprint && it.orderNo == orderNo }
+        }
+        val outcome = finishPrepayOutcome(req, orderNo, QiekjPaymentResult(QiekjPaymentStatus.CONFIRMED, "订单已支付"))
+        if (wal != null) updatePrepayWalAfterOutcome(req, wal, outcome)
+        outcome
+    }
+
+    private suspend fun updatePrepayWalAfterOutcome(
+        req: AccountRequest,
+        walBase: QiekjPendingPrepay,
+        outcome: PrepayOutcome,
+    ) {
+        accountMutex.withLock {
+            ensureCurrent(req)
+            if (outcome.paidAndStarted) {
+                persistPendingPrepay(null)
+            } else {
+                persistPendingPrepay(
+                    walBase.copy(
+                        paymentStatus = outcome.paymentStatus,
+                        message = outcome.message.ifBlank { walBase.message },
+                    ),
+                )
+            }
+        }
     }
 
     private suspend fun finishPrepayOutcome(
@@ -1268,7 +1645,11 @@ class QiekjRepository @Inject constructor(
                         )
                     }
                     if (!isEnvelopeOk(startRes)) {
-                        lastReject = startRes.str("msg") ?: startRes.str("message") ?: "服务端拒绝启动"
+                        val rejectMsg = startRes.str("msg") ?: startRes.str("message") ?: "服务端拒绝启动"
+                        if (isReLoginRejection(startRes, rejectMsg)) {
+                            throw AppError.ReLoginRequired("胖乖登录状态已失效（$rejectMsg），请重新登录")
+                        }
+                        lastReject = rejectMsg
                         return PrepayOutcome(
                             orderNo, paidAndStarted = false, paymentStatus = QiekjPaymentStatus.CONFIRMED,
                             message = "已扣款，但设备启动未成功：$lastReject。请勿重复支付，可核对设备状态后手动重试启动",
@@ -1344,6 +1725,9 @@ class QiekjRepository @Inject constructor(
         val raw = try {
             http.newCall(reqBuilder.build()).execute().use { r ->
                 val txt = r.body?.string().orEmpty()
+                if (r.code == 401 || r.code == 403) {
+                    throw AppError.ReLoginRequired("胖乖登录状态已失效，请重新登录")
+                }
                 if (!r.isSuccessful) throw AppError.Server(r.code, "胖乖服务返回 HTTP ${r.code}")
                 txt
             }
@@ -1391,8 +1775,10 @@ class QiekjRepository @Inject constructor(
     companion object {
         private const val SEC_TOKEN = "qiekj_token"
         private const val SEC_ACCOUNT_FP = "qiekj_account_fp_v1"
+        private const val SEC_ACCOUNT_PHONE = "qiekj_account_phone_v1"
         private const val CACHE_KEY = "qiekj_dashboard_v1"
         private const val KEY_ACTIVE_RUN = "qiekj_active_run_v1"
+        private const val KEY_PENDING_PREPAY = "qiekj_pending_prepay_v1"
         private const val CODE_NOT_LOGIN = 2
         private const val CODE_UNPAID_ORDER = 2128
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -1437,7 +1823,7 @@ class QiekjRepository @Inject constructor(
                 val existing = map[d.goodsId]
                 if (existing == null) map[d.goodsId] = d
                 else map[d.goodsId] = existing.copy(
-                    workStatus = d.workStatus,
+                    workStatus = if (existing.workStatus != 0) existing.workStatus else d.workStatus,
                     favorite = existing.favorite || d.favorite,
                 )
             }

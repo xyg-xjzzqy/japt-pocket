@@ -159,7 +159,17 @@ internal fun planQzxyBleCloseAck(current: QzxyBlePending, ack: QzxyBleAckOutcome
     QzxyBleAckOutcome.CONFIRMED ->
         QzxyBleCloseAckPlan(confirmedClosed = true, reportVoidNow = false, pendingWhileOpenUnresolved = QzxyBlePending.NONE)
     QzxyBleAckOutcome.REJECTED ->
-        QzxyBleCloseAckPlan(confirmedClosed = false, reportVoidNow = true, pendingWhileOpenUnresolved = current)
+        // 0x22 关阀被拒绝不可调用 bleFail 作废（可能已经出水或处于待结算态），交由上层重查 0x23 / 保留待确认。
+        QzxyBleCloseAckPlan(
+            confirmedClosed = false,
+            reportVoidNow = false,
+            pendingWhileOpenUnresolved = when (current) {
+                QzxyBlePending.START_UNCONFIRMED,
+                QzxyBlePending.START_AND_STOP_UNCONFIRMED,
+                -> QzxyBlePending.START_AND_STOP_UNCONFIRMED
+                else -> QzxyBlePending.STOP_UNCONFIRMED
+            },
+        )
     QzxyBleAckOutcome.UNKNOWN ->
         QzxyBleCloseAckPlan(
             confirmedClosed = false,

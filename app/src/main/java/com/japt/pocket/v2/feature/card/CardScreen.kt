@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -487,7 +488,7 @@ fun CardScreen(
     val scope = rememberCoroutineScope()
     var showDiag by remember { mutableStateOf(false) }
     var showWanxiaoSheet by remember { mutableStateOf(false) }
-    var pendingRechargeRefresh by remember { mutableStateOf(false) }
+    var pendingRechargeRefresh by rememberSaveable { mutableStateOf(false) }
 
     // ModalBottomSheet 在独立 Dialog 窗口中，主 Scaffold 的 Snackbar 会被它和输入法遮住。
     // 登录面板打开时把提示交给面板内部顶部（键盘上方）的 Host；面板关闭后的提示仍走主页面。

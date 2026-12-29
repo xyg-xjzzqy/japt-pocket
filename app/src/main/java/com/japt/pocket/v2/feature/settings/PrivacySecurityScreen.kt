@@ -60,10 +60,13 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.backup.AppBackupExport
 import com.japt.pocket.v2.data.backup.AppBackupImportResult
 import com.japt.pocket.v2.data.backup.AppBackupRepository
+import com.japt.pocket.v2.data.campuscode.CampusCodeRepository
 import com.japt.pocket.v2.data.prefs.AppCacheRepository
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
+import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
 import com.japt.pocket.v2.domain.auth.AuthKind
+import com.japt.pocket.v2.domain.charging.ChargingGateway
 import com.japt.pocket.v2.domain.chat.ChatGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,9 @@ class PrivacySecurityViewModel @Inject constructor(
     appCacheRepository: AppCacheRepository,
     private val backupRepository: AppBackupRepository,
     private val chatGateway: ChatGateway,
+    private val wanxiaoCardRepository: WanxiaoCardRepository,
+    private val campusCodeRepository: CampusCodeRepository,
+    private val chargingGateway: ChargingGateway,
 ) : ViewModel() {
 
     val accountInfo: StateFlow<AuthAccountInfo> = authSession.accountInfo
@@ -138,6 +144,9 @@ class PrivacySecurityViewModel @Inject constructor(
             }
             bestEffort { authSession.signOut(AuthKind.CAS) }
             bestEffort { authSession.signOut(AuthKind.ZF) }
+            bestEffort { campusCodeRepository.resetSession() }
+            bestEffort { wanxiaoCardRepository.logout() }
+            bestEffort { chargingGateway.clearSession() }
             bestEffort { chatGateway.disable() }
             bestEffort { authSession.clearSavedCredentialsOnly() }
             bestEffort { authSession.clearAllEncryptedCache() }

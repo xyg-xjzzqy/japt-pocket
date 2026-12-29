@@ -2,6 +2,7 @@ package com.japt.pocket.v2.data.qzxy
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
@@ -39,6 +40,7 @@ object QzxyBleFrame {
     private const val HEX = "0123456789ABCDEF"
 
     fun build(cmd: Int, data: ByteArray = ByteArray(0)): ByteArray {
+        require(data.size <= 252) { "BLE frame payload too large: ${data.size}" }
         val len = data.size + 3
         val frame = ByteArray(data.size + 8)
         frame[0] = HEAD.toByte()
@@ -82,7 +84,8 @@ object QzxyBleFrame {
 
     fun parseWire(wire: ByteArray): ByteArray? {
         if (wire.isEmpty() || (wire.last().toInt() and 0xFF) != WIRE_END) return null
-        val start = if ((wire[0].toInt() and 0xFF) == WIRE_START) 1 else 0
+        val lastStartIdx = wire.indexOfLast { (it.toInt() and 0xFF) == WIRE_START }
+        val start = if (lastStartIdx >= 0) lastStartIdx + 1 else 0
         val hexLen = wire.size - start - 1
         if (hexLen <= 0 || hexLen % 2 != 0) return null
         val frame = fromHex(String(wire, start, hexLen, Charsets.US_ASCII)) ?: return null
@@ -197,6 +200,10 @@ class QzxyBleScanner(context: Context) {
                 _devices.value = seen.values.sortedByDescending { it.rssi }
             }
         }
+
+        override fun onScanFailed(errorCode: Int) {
+            _scanning.value = false
+        }
     }
 
     fun startScan(): Result<Unit> {
@@ -302,7 +309,12 @@ class QzxyBleController(private val context: Context) {
 
         return try {
             withTimeout(timeoutMs) {
-                val connection = device.connectGatt(context, false, callbackFor(generation))
+                val connection = device.connectGatt(
+                    context,
+                    false,
+                    callbackFor(generation),
+                    BluetoothDevice.TRANSPORT_LE,
+                )
                 if (connection == null) {
                     signal.complete(false)
                 } else {
@@ -410,10 +422,9 @@ class QzxyBleController(private val context: Context) {
         }
         if (connectionGeneration == 0L) return null
         val generation = replyGate.beginOperation()
+        synchronized(rxBuf) { rxBuf.reset() }
         return try {
-            if (!writeWire(QzxyBleFrame.cmdToWire(cmd, data), connectionGeneration)) return null
-            // 写帧期间收到的帧不可能是本次请求的应答（无请求序号），必须丢弃旧 ACK。
-            if (!replyGate.markWriteComplete(generation)) return null
+            if (!writeWire(QzxyBleFrame.cmdToWire(cmd, data), connectionGeneration, generation)) return null
             withTimeout(timeoutMs) {
                 while (true) {
                     replyGate.poll(generation, replyCmd)?.let { return@withTimeout it }
@@ -429,10 +440,15 @@ class QzxyBleController(private val context: Context) {
         }
     }
 
-    private suspend fun writeWire(wire: ByteArray, connectionGeneration: Long): Boolean {
+    private suspend fun writeWire(
+        wire: ByteArray,
+        connectionGeneration: Long,
+        replyGeneration: Long,
+    ): Boolean {
         var offset = 0
         while (offset < wire.size) {
             val len = minOf(CHUNK, wire.size - offset)
+            val isLastChunk = offset + len >= wire.size
             val chunk = wire.copyOfRange(offset, offset + len)
             val sig = CompletableDeferred<Boolean>()
             var c: BluetoothGattCharacteristic? = null
@@ -446,6 +462,13 @@ class QzxyBleController(private val context: Context) {
             }
             val targetGatt = g ?: return false
             val targetChar = c ?: return false
+            if (isLastChunk) {
+                // 在提交最后一包（含 '\n'）前打开接收屏障，避免 MCU 快速回包在 Dispatchers.IO 恢复前被丢弃。
+                if (!replyGate.markWriteComplete(replyGeneration)) {
+                    synchronized(stateLock) { if (writeSignal === sig) writeSignal = null }
+                    return false
+                }
+            }
             val accepted = runCatching { writeChunk(targetGatt, targetChar, chunk) }.getOrDefault(false)
             if (!accepted) {
                 synchronized(stateLock) { if (writeSignal === sig) writeSignal = null }
@@ -481,19 +504,35 @@ class QzxyBleController(private val context: Context) {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (!connectionGate.isCurrent(generation)) return
             when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> runCatching { g.discoverServices() }
+                BluetoothProfile.STATE_CONNECTED -> {
+                    val discovered = status == BluetoothGatt.GATT_SUCCESS &&
+                        runCatching { g.discoverServices() }.getOrDefault(false)
+                    if (!discovered) {
+                        val notify = synchronized(stateLock) {
+                            if (connectionGate.isCurrent(generation)) notifySignal else null
+                        }
+                        notify?.takeIf { !it.isCompleted }?.complete(false)
+                    }
+                }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     if (g !== gatt && !connectionGate.isCurrent(generation)) return
                     val notify: CompletableDeferred<Boolean>?
                     val writer: CompletableDeferred<Boolean>?
+                    val shouldCloseGatt: Boolean
                     synchronized(stateLock) {
                         if (!connectionGate.isCurrent(generation)) return
                         ready = false
                         connectedMacPlain = null
                         replyGate.reset()
+                        shouldCloseGatt = (gatt === g)
+                        if (shouldCloseGatt) {
+                            gatt = null
+                            writeChar = null
+                        }
                         notify = notifySignal
                         writer = writeSignal
                     }
+                    if (shouldCloseGatt) runCatching { g.close() }
                     notify?.takeIf { !it.isCompleted }?.complete(false)
                     writer?.takeIf { !it.isCompleted }?.complete(false)
                 }
@@ -524,22 +563,23 @@ class QzxyBleController(private val context: Context) {
                 if (!connectionGate.isCurrent(generation)) return
                 writeChar = write
             }
-            runCatching { g.setCharacteristicNotification(notify, true) }
+            val notifyEnabled = runCatching { g.setCharacteristicNotification(notify, true) }.getOrDefault(false)
             val cccd = notify.getDescriptor(CCCD_UUID)
-            if (cccd == null) {
+            if (!notifyEnabled || cccd == null) {
                 signal?.takeIf { !it.isCompleted }?.complete(false)
                 return
             }
-            runCatching {
+            val writeAccepted = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     @Suppress("DEPRECATION")
                     g.writeDescriptor(cccd)
                 }
-            }.onFailure {
+            }.getOrDefault(false)
+            if (!writeAccepted) {
                 signal?.takeIf { !it.isCompleted }?.complete(false)
             }
         }

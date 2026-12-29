@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -31,6 +32,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -57,6 +59,7 @@ class ChargingRepository internal constructor(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val sessionLock = Any()
+    private val inFlightCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
     @Volatile
     private var sessionEpoch: Long = 0L
 
@@ -70,12 +73,16 @@ class ChargingRepository internal constructor(
 
     /** 仅退出本机的闪开充电账号，不影响校园、教务、快递等其它会话。 */
     override fun clearSession() {
+        val callsToCancel: List<Call>
         synchronized(sessionLock) {
             sessionEpoch++
             tokenStore.putSecret(SECRET_TOKEN, null)
             tokenStore.putSecret(SECRET_MOBILE, null)
             tokenStore.putSecret(SECRET_LAST_RECORD, null)
+            callsToCancel = inFlightCalls.toList()
+            inFlightCalls.clear()
         }
+        callsToCancel.forEach { runCatching { it.cancel() } }
     }
 
     /**
@@ -137,7 +144,7 @@ class ChargingRepository internal constructor(
                                 builder.header("Accept", "application/json")
                             }
                             val raw = execute(builder.build())
-                            ChargingParser.parseOutletStatus(raw, outlet)
+                            payload { ChargingParser.parseOutletStatus(raw, outlet) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: ChargingException) {
@@ -209,6 +216,7 @@ class ChargingRepository internal constructor(
         requireValidMobile(mobile)
         val code = smsCode.trim()
         if (code.isBlank()) throw ChargingException("请输入短信验证码")
+        val epochAtStart = synchronized(sessionLock) { sessionEpoch }
         val body = buildJsonObject {
             put("code", code)
             put("mobile", mobile)
@@ -224,6 +232,9 @@ class ChargingRepository internal constructor(
         val token = parsed.first
         val accountMobile = parsed.second?.takeIf { it.isNotBlank() } ?: mobile
         synchronized(sessionLock) {
+            if (sessionEpoch != epochAtStart) {
+                throw ChargingException("登录请求已被清理或新操作替代，请重试")
+            }
             sessionEpoch++
             tokenStore.putSecret(SECRET_TOKEN, token)
             tokenStore.putSecret(SECRET_MOBILE, accountMobile)
@@ -379,8 +390,10 @@ class ChargingRepository internal constructor(
     }
 
     private fun execute(request: Request): String {
+        val call = client.newCall(request)
+        inFlightCalls.add(call)
         try {
-            client.newCall(request).execute().use { response ->
+            call.execute().use { response ->
                 if (response.code == 401) {
                     throw ChargingException("闪开登录已过期，请重新登录", authExpired = true)
                 }
@@ -400,6 +413,8 @@ class ChargingRepository internal constructor(
             throw e
         } catch (e: IOException) {
             throw ChargingException("连接闪开充电服务失败：${TransportFailure.userReason(e)}", e)
+        } finally {
+            inFlightCalls.remove(call)
         }
     }
 

@@ -253,6 +253,13 @@ class QzxyRepository @Inject constructor(
         )
         if (!baseSession.isLoggedIn) throw AppError.Parse("未获取到有效的趣智登录凭证")
         val baseReq = accountMutex.withLock {
+            val nextOwner = accountOwner(baseSession)
+            val prevActive = cacheStore.get(KEY_ACTIVE_ORDER, QzxyActiveOrder.serializer())?.value
+            val prevWallet = cacheStore.get(KEY_WALLET, QzxyWalletSnapshot.serializer())?.value
+            val prevOwner = prevActive?.ownerKey?.takeIf { it.isNotBlank() }
+                ?: prevWallet?.ownerKey?.takeIf { it.isNotBlank() }
+                ?: _session.value.takeIf { it.isLoggedIn }?.let(::accountOwner)
+            val sameAccount = prevOwner == nextOwner
             synchronized(accountLock) {
                 ensureLoginAttempt(attempt)
                 // 先撤掉旧账号的可见性并换 epoch，随后才允许请求写钱包/订单。
@@ -260,10 +267,12 @@ class QzxyRepository @Inject constructor(
                 accountEpoch.incrementAndGet()
                 saveSessionLocked(QzxySession())
             }
-            // 旧账号钱包、进行中订单和本地设备列表不带到新账号；磁盘清理完成前绝不发布新会话。
+            // 同账号过期重登保留未结算活跃订单与设备列表；切换其他账号时彻底隔离清空。
             cacheStore.clearKey(KEY_WALLET)
-            cacheStore.clearKey(KEY_ACTIVE_ORDER)
-            cacheStore.clearKey(KEY_DEVICES)
+            if (!sameAccount) {
+                cacheStore.clearKey(KEY_ACTIVE_ORDER)
+                cacheStore.clearKey(KEY_DEVICES)
+            }
             val epoch = synchronized(accountLock) {
                 ensureLoginAttempt(attempt)
                 saveSessionLocked(baseSession)
@@ -601,6 +610,12 @@ class QzxyRepository @Inject constructor(
         val req = beginAccountRequest()
         val s = req.session
         ensureCurrent(req)
+        val existingActive = getActiveOrder(req)
+        if (existingActive != null && existingActive.device.macPlain != device.macPlain) {
+            throw AppError.Business(
+                "当前有进行中/待核对的订单（${existingActive.device.deviceName.ifBlank { existingActive.device.macPlain }}），请先停止结算后再开启其他设备",
+            )
+        }
         val path = if (modeId != null) "/order/tcpDevice/downRate/modeOrder" else "/order/tcpDevice/downRate/rateOrder"
         val startObj = postAuthed(
             path = path,
@@ -610,6 +625,19 @@ class QzxyRepository @Inject constructor(
         )
         ensureCurrent(req)
         ensureSuccess(startObj, "开启设备失败")
+
+        // 写前落盘（WAL）：云端开阀已受理，立即持久化待确认订单，避免轮询期间进程被杀丢失计费状态。
+        val startedAt = System.currentTimeMillis()
+        persistActiveOrder(
+            req,
+            QzxyActiveOrder(
+                device = device,
+                orderNo = "",
+                startedAtMillis = startedAt,
+                viaBle = false,
+                ownerKey = accountOwner(s),
+            ),
+        )
 
         var confirmedOrderNo = ""
         for (attempt in 0 until 8) {
@@ -650,7 +678,7 @@ class QzxyRepository @Inject constructor(
         val order = QzxyActiveOrder(
             device = device,
             orderNo = confirmedOrderNo,
-            startedAtMillis = System.currentTimeMillis(),
+            startedAtMillis = startedAt,
             viaBle = false,
             ownerKey = accountOwner(s),
         )
@@ -667,6 +695,7 @@ class QzxyRepository @Inject constructor(
         val req = beginAccountRequest()
         val s = req.session
         ensureCurrent(req)
+        var confirmedIdleWithoutOrder = false
         val orderNo = active.orderNo.ifBlank {
             ensureCurrent(req)
             val using = runCatching {
@@ -679,12 +708,22 @@ class QzxyRepository @Inject constructor(
             }.getOrNull()
             ensureCurrent(req)
             if (using?.bool("success") == true) {
-                (using["data"] as? JsonObject)?.str("orderNo").orEmpty()
+                val found = (using["data"] as? JsonObject)?.str("orderNo").orEmpty()
+                if (found.isBlank() && using["data"] is JsonObject) {
+                    confirmedIdleWithoutOrder = true
+                }
+                found
             } else {
                 ""
             }
         }
-        if (orderNo.isBlank()) throw AppError.Business("未获取到进行中的订单号，请稍后重试或到账单核对")
+        if (orderNo.isBlank()) {
+            if (confirmedIdleWithoutOrder) {
+                persistActiveOrder(req, null)
+                return@withContext null
+            }
+            throw AppError.Business("未获取到进行中的订单号，请稍后重试或到账单核对")
+        }
 
         val closeObj = postAuthed(
             path = "/order/tcpDevice/closeOrder",
@@ -791,8 +830,9 @@ class QzxyRepository @Inject constructor(
                 return@withLock ActiveRunObservation.UNKNOWN
             }
             val connectMac = latest.bleConnectMac.ifBlank { latest.device.bleConnectMac }
+            val wasReady = bleController.isReady
             val conn = try {
-                bleController.connect(connectMac, timeoutMs = 5_000L)
+                bleController.ensureConnected(connectMac, timeoutMs = 5_000L)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -816,7 +856,7 @@ class QzxyRepository @Inject constructor(
                     else -> ActiveRunObservation.UNKNOWN
                 }
             } finally {
-                bleController.disconnect()
+                if (!wasReady) bleController.disconnect()
             }
         }
 
@@ -839,14 +879,14 @@ class QzxyRepository @Inject constructor(
             val s = req.session
             val connectMac = device.bleConnectMac
             ensureCurrent(req)
-            // 另一台水表还有结果待确认的订单：先不要开新表，避免覆盖/丢失上一笔可能仍在出水或已出水的订单。
-            val otherPending = getActiveOrder(req)?.takeIf {
-                it.viaBle && it.blePending != QzxyBlePending.NONE && it.device.macPlain != device.macPlain
+            // 另一台设备还有活跃或待确认的订单：禁止开新表，防止覆盖并丢失上一笔订单/预扣凭证。
+            val otherActive = getActiveOrder(req)?.takeIf {
+                it.device.macPlain != device.macPlain
             }
-            if (otherPending != null) {
+            if (otherActive != null) {
                 throw AppError.Business(
-                    "还有一笔待确认的蓝牙订单（${otherPending.device.deviceName.ifBlank { otherPending.device.macPlain }}），" +
-                        "请先到原水表刷新状态或处理后再开启其他设备",
+                    "当前还有未结束的订单（${otherActive.device.deviceName.ifBlank { otherActive.device.macPlain }}），" +
+                        "请先停止结算或刷新原设备状态后再开启其他设备",
                 )
             }
             onProgress("正在连接蓝牙水表…")
@@ -970,16 +1010,11 @@ class QzxyRepository @Inject constructor(
                 val downHex = d.str("downData").orEmpty()
                 val consumeDate = d.str("consumeDate").orEmpty()
                 val serverOrderNo = d.str("orderNo") ?: d.str("liquidOrderNo")
-                val downBytes = QzxyBleFrame.fromHex(downHex)?.takeIf { it.isNotEmpty() }
-                    ?: throw AppError.Parse("费率包 HEX 格式无效")
-
-                // ④ 写 0x21 费率包开阀
-                ensureCurrent(req)
-                onProgress("正在向水表下发开阀指令…")
+                val startedAt = System.currentTimeMillis()
                 fun newActiveOrder(pending: QzxyBlePending) = QzxyActiveOrder(
                     device = device,
-                    orderNo = serverOrderNo ?: consumeDate.ifBlank { "BLE_${System.currentTimeMillis()}" },
-                    startedAtMillis = System.currentTimeMillis(),
+                    orderNo = serverOrderNo ?: consumeDate.ifBlank { "BLE_$startedAt" },
+                    startedAtMillis = startedAt,
                     viaBle = true,
                     bleConsumeDate = consumeDate,
                     bleProtocolType = qs.protocolType,
@@ -988,30 +1023,51 @@ class QzxyRepository @Inject constructor(
                     blePending = pending,
                     ownerKey = accountOwner(s),
                 )
+
+                // 写前落盘（WAL）：rateOrder 已扣预授权（如 ¥5），在解析/写 0x21 之前立即持久化 consumeDate，防崩丢钱。
+                persistActiveOrder(req, newActiveOrder(QzxyBlePending.START_UNCONFIRMED))
+
+                val downBytes = QzxyBleFrame.fromHex(downHex)?.takeIf { it.isNotEmpty() }
+                if (downBytes == null) {
+                    val voided = consumeDate.isNotBlank() && runCatching {
+                        reportBleFail(s, device.projectId, consumeDate)
+                    }.getOrDefault(false)
+                    if (voided) persistActiveOrder(req, null)
+                    throw AppError.Parse(
+                        if (voided) "费率包格式无效，已作废本次预扣订单"
+                        else "费率包格式无效，已保留待确认记录，请刷新水表状态退还预扣款",
+                    )
+                }
+
+                // ④ 写 0x21 费率包开阀
+                ensureCurrent(req)
+                onProgress("正在向水表下发开阀指令…")
                 val ack = try {
                     bleController.writeRate(downBytes)
                 } catch (e: CancellationException) {
-                    // 取消/离开页面时写包可能已发出：不当作失败，也不上报作废，尽最大努力把待确认订单落盘。
-                    withContext(NonCancellable) {
-                        if (isCurrent(req)) {
-                            runCatching { persistActiveOrder(req, newActiveOrder(QzxyBlePending.START_UNCONFIRMED)) }
-                        }
-                    }
+                    // WAL 已提前落盘为 START_UNCONFIRMED，取消时直接上抛即可保留现场。
                     throw e
                 }
                 ensureCurrent(req)
                 val openPlan = planQzxyBleOpenAck(ack)
                 if (openPlan.reportVoidNow) {
-                    // 设备明确返回非成功状态码 = 明确拒绝/未启动：沿用旧路径上报作废，不保留待确认订单。
+                    // 设备明确返回非成功状态码 = 明确拒绝/未启动：仅在服务端确认作废后才清 WAL；否则保留待确认供重试退预扣。
                     ensureCurrent(req)
-                    if (consumeDate.isNotBlank()) {
-                        runCatching { reportBleFail(s, device.projectId, consumeDate) }
+                    val voided = if (consumeDate.isNotBlank()) {
+                        runCatching { reportBleFail(s, device.projectId, consumeDate) }.getOrDefault(false)
+                    } else {
+                        true
                     }
                     ensureCurrent(req)
-                    throw AppError.Network("设备明确拒绝开阀（未启动），已尝试上报作废，请核对水表状态后重试")
+                    if (voided) {
+                        persistActiveOrder(req, null)
+                        throw AppError.Network("设备明确拒绝开阀（未启动），已作废未生效预扣单，请核对水表状态后重试")
+                    } else {
+                        throw AppError.Network("设备明确拒绝开阀，但作废上报暂未成功；已保留待确认订单，请点击「刷新状态」重试退还预扣款")
+                    }
                 }
                 if (!openPlan.confirmedStarted) {
-                    // ACK 超时/断连/取消/空载荷：设备可能已经出水，绝不上报作废，先保存为待确认订单。
+                    // ACK 超时/断连/取消/空载荷：设备可能已经出水，绝不上报作废，保留 WAL 为待确认订单。
                     val pendingOrder = newActiveOrder(openPlan.pending)
                     persistActiveOrder(req, pendingOrder)
                     return@withLock QzxyBleStartResult.Pending(
@@ -1189,6 +1245,40 @@ class QzxyRepository @Inject constructor(
             throw AppError.Network("请靠近蓝牙水表保持蓝牙开启再点击结束结算")
         }
         try {
+            // ⓪ 先查 0x23 现状：若水表已在待结算(3/6)直接采集结算；若已空闲(0)按开阀确认情况作废或清单，不盲发 0x22。
+            ensureCurrent(req)
+            onProgress("正在读取水表状态…")
+            val preState = queryBleStateWithRetry(req)
+            ensureCurrent(req)
+            if (preState != null) {
+                when (preState.state) {
+                    BLE_STATE_PENDING_SETTLE, BLE_STATE_PENDING_SETTLE_ALT -> {
+                        val settle = settleBleRecord(req, device, preState, onProgress)
+                        ensureCurrent(req)
+                        if (!settle.recordCleared) {
+                            throw AppError.Business("账单已上传，但水表本地记录清理未确认；已保留活跃订单，请靠近水表重试并核对账单，切勿重复结算")
+                        }
+                        val existing = getActiveOrder(req)
+                        if (shouldClearQzxyBleActiveOrder(settle.recordCleared, existing?.device?.macPlain == device.macPlain)) {
+                            persistActiveOrder(req, null)
+                        }
+                        return settle
+                    }
+                    0 -> {
+                        if (resolveQzxyBlePendingState(pending, 0) == QzxyBlePendingResolution.NOT_STARTED_VOID) {
+                            onProgress("确认水表未启动，正在作废未生效订单…")
+                            voidBleOrderOrThrow(req, device.projectId, consumeDateForFail)
+                            ensureCurrent(req)
+                        }
+                        val existing = getActiveOrder(req)
+                        if (shouldClearQzxyBleActiveOrder(true, existing?.device?.macPlain == device.macPlain)) {
+                            persistActiveOrder(req, null)
+                        }
+                        return BleSettleOutcome(costYuan = null, recordCleared = true)
+                    }
+                }
+            }
+
             // ① 发 0x22 关阀
             ensureCurrent(req)
             onProgress("正在关闭阀门…")
@@ -1203,20 +1293,33 @@ class QzxyRepository @Inject constructor(
             }
             ensureCurrent(req)
             val closePlan = planQzxyBleCloseAck(pending, closeAck)
-            if (closePlan.reportVoidNow) {
-                // 仅设备明确拒绝关阀才沿用旧的明确失败路径；绝不当作已关闭。
-                ensureCurrent(req)
-                if (consumeDateForFail.isNotBlank()) {
-                    runCatching { reportBleFail(s, device.projectId, consumeDateForFail) }
+            if (!closePlan.confirmedClosed) {
+                // 0x22 被拒绝或 ACK 未知：绝不调用 bleFail 作废（可能已出水或待结算），重查 0x23 或标为待确认。
+                val afterReject = if (closeAck == QzxyBleAckOutcome.REJECTED) {
+                    runCatching { queryBleStateWithRetry(req) }.getOrNull()
+                } else {
+                    null
                 }
                 ensureCurrent(req)
-                throw AppError.Network("设备明确拒绝关阀（未执行），已尝试上报作废，请核对水表状态后重试")
-            }
-            if (!closePlan.confirmedClosed) {
-                // ACK 超时/断连/取消/空载荷：可能仍在出水，不上报作废、不清卡，只把订单标成待确认。
+                if (afterReject != null && (afterReject.state == BLE_STATE_PENDING_SETTLE || afterReject.state == BLE_STATE_PENDING_SETTLE_ALT)) {
+                    val settle = settleBleRecord(req, device, afterReject, onProgress)
+                    ensureCurrent(req)
+                    if (!settle.recordCleared) {
+                        throw AppError.Business("账单已上传，但水表本地记录清理未确认；已保留活跃订单，请靠近水表重试并核对账单，切勿重复结算")
+                    }
+                    val existing = getActiveOrder(req)
+                    if (shouldClearQzxyBleActiveOrder(settle.recordCleared, existing?.device?.macPlain == device.macPlain)) {
+                        persistActiveOrder(req, null)
+                    }
+                    return settle
+                }
                 markBlePendingAfterUnknownStop(req, device, connectMac)
                 throw AppError.Network(
-                    "关阀结果待确认：未收到水表明确应答，水表可能仍在出水。已保留当前订单为待确认，请靠近水表刷新状态或重新停止，切勿重复开水",
+                    if (closeAck == QzxyBleAckOutcome.REJECTED) {
+                        "水表未受理关阀指令，已保留当前订单为待确认；请靠近水表刷新状态或重试，切勿重复开水"
+                    } else {
+                        "关阀结果待确认：未收到水表明确应答，水表可能仍在出水。已保留当前订单为待确认，请靠近水表刷新状态或重新停止，切勿重复开水"
+                    },
                 )
             }
             ensureCurrent(req)
@@ -1226,7 +1329,8 @@ class QzxyRepository @Inject constructor(
             val reconnected = reconnectBleWithRetry(req, connectMac)
             ensureCurrent(req)
             if (!reconnected) {
-                throw AppError.Network("水表已关阀，但重连读取消费数据失败，请靠近水表再点一次停止结算")
+                markBlePendingAfterUnknownStop(req, device, connectMac)
+                throw AppError.Network("水表已关阀，但重连读取消费数据失败；已标为待确认，请靠近水表点击「刷新状态」或重试结算")
             }
 
             var st = queryBleStateWithRetry(req)
@@ -1242,7 +1346,8 @@ class QzxyRepository @Inject constructor(
                 }
             }
             if (st == null) {
-                throw AppError.Network("水表已关阀，但未收到状态应答，请靠近水表重试")
+                markBlePendingAfterUnknownStop(req, device, connectMac)
+                throw AppError.Network("水表已关阀，但未收到状态应答；已标为待确认，请靠近水表点击「刷新状态」重试")
             }
             when (st.state) {
                 0 -> {
@@ -1437,13 +1542,20 @@ class QzxyRepository @Inject constructor(
 
     private fun reportBleFail(s: QzxySession, projectId: String, consumeDate: String): Boolean {
         val sig = QzxyCrypto.signBleFail(s.loginCode, s.telephone, consumeDate) ?: return false
-        postAuthed(
+        val res = postAuthed(
             path = "/order/upload/bluetooth/fail",
             session = s,
             extraFields = buildBleFailFields(consumeDate = consumeDate, signature = sig),
             targetProjectId = projectId,
             bleCompat = true,
         )
+        // 必须校验服务端响应：只有明确 success=true（或已知幂等已作废码 206/209）才允许清掉本地 consumeDate。
+        val success = res.bool("success") == true
+        val errCode = res.int("errorCode")
+        if (success && (errCode == null || errCode in setOf(0, 206, 209))) {
+            return true
+        }
+        ensureSuccess(res, "作废未生效蓝牙订单失败")
         return true
     }
 
@@ -1551,7 +1663,7 @@ class QzxyRepository @Inject constructor(
         private const val BLE_STATE_PENDING_SETTLE_ALT = 6
         private const val BLE_CONSUMPTION_MIN_BYTES = 42
         private const val BLE_ACK_OK = 0x80
-        private val SESSION_EXPIRED_HINTS = listOf("登录", "token", "失效", "过期", "认证", "未登录", "请重新")
+        private val SESSION_EXPIRED_HINTS = listOf("未登录", "登录失效", "登录过期", "登录状态", "token", "认证失败", "身份认证", "请重新登录")
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
         internal fun buildBleRateOrderFields(

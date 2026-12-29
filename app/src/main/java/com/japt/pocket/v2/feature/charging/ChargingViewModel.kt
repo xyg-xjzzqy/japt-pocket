@@ -51,7 +51,12 @@ data class PendingChargingAction(
     val recordId: Long? = null,
     val accepted: Boolean,
     val message: String,
-)
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val recheckCount: Int = 0,
+) {
+    fun canUnlockManually(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        recheckCount >= 1 || (nowMillis - createdAtMillis) >= 60_000L
+}
 
 data class ChargingUiState(
     val stations: List<ChargingStation> = emptyList(),
@@ -85,6 +90,7 @@ data class ChargingUiState(
     val actionMessage: String? = null,
     val actionError: String? = null,
     val pendingAction: PendingChargingAction? = null,
+    val recheckingPending: Boolean = false,
 ) {
     val canLoadMore: Boolean
         get() = stations.isNotEmpty() && stations.size < total && !loadingMore && !loading && !refreshing
@@ -320,27 +326,68 @@ class ChargingViewModel @Inject constructor(
     fun recheckPendingAction() {
         val current = _state.value
         val pending = current.pendingAction ?: return
-        if (!current.loggedIn || current.outletsLoading || current.outletsRefreshing) return
+        if (!current.loggedIn || current.outletsLoading || current.outletsRefreshing || current.recheckingPending) return
         val generation = writeGeneration
+        val sessionEpoch = repository.currentSessionEpoch()
+        _state.update { it.copy(recheckingPending = true, actionError = null) }
         viewModelScope.launch {
             try {
                 val outlets = repository.loadOutletStatuses(pending.stationId)
-                if (generation != writeGeneration || !_state.value.loggedIn) return@launch
+                if (generation != writeGeneration || !_state.value.loggedIn || repository.currentSessionEpoch() != sessionEpoch) return@launch
+                var wasResolved = false
                 _state.update { state ->
                     val matched = outlets.firstOrNull { it.outletNo == pending.outletNo }
-                    if (matched == null) state else resolvePending(state, pending.stationId, listOf(matched))
+                    val updatedOutlets = if (state.selectedStation?.id == pending.stationId) outlets else state.outlets
+                    val base = state.copy(
+                        outlets = updatedOutlets,
+                        recheckingPending = false,
+                    )
+                    val next = if (matched == null) base else resolvePending(base, pending.stationId, listOf(matched))
+                    wasResolved = next.pendingAction == null
+                    if (wasResolved) {
+                        next.copy(actionMessage = "已同步最新插座状态，操作已解锁")
+                    } else {
+                        val bumped = next.pendingAction?.let { it.copy(recheckCount = it.recheckCount + 1) }
+                        next.copy(
+                            pendingAction = bumped,
+                            actionMessage = "插座状态暂未变更；如现场确认已结束/未启动，可点击「手动解锁」",
+                        )
+                    }
                 }
+                if (wasResolved && _state.value.loggedIn) loadAccount()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (generation != writeGeneration) return@launch
                 if (e is ChargingException && e.authExpired) {
+                    _state.update { it.copy(recheckingPending = false) }
                     expireAuth(e.userMessage())
                 } else {
-                    _state.update { it.copy(actionError = "查询充电结果失败：${e.userMessage()}") }
+                    _state.update { state ->
+                        val bumped = state.pendingAction?.let { it.copy(recheckCount = it.recheckCount + 1) }
+                        state.copy(
+                            recheckingPending = false,
+                            pendingAction = bumped,
+                            actionError = "查询充电结果失败：${e.userMessage()}",
+                        )
+                    }
                 }
             }
         }
+    }
+
+    /** 防止设备掉线或异常中断导致全局写锁永久死锁：核对至少一次或超过 60 秒后允许用户手动解除锁定。 */
+    fun dismissPendingActionManually() {
+        val pending = _state.value.pendingAction ?: return
+        if (!pending.canUnlockManually()) return
+        _state.update {
+            it.copy(
+                pendingAction = null,
+                recheckingPending = false,
+                actionMessage = "已手动解除待确认锁定，请以现场插座实际状态为准",
+            )
+        }
+        if (_state.value.loggedIn) loadAccount()
     }
 
     fun openLogin() {
@@ -451,6 +498,7 @@ class ChargingViewModel @Inject constructor(
             _state.update { it.copy(login = it.login.copy(smsError = "请先按住滑块完成拼图验证")) }
             return
         }
+        val generation = captchaGeneration
         _state.update {
             it.copy(
                 login = it.login.copy(
@@ -464,6 +512,7 @@ class ChargingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val message = repository.sendSmsCode(normalized, sliderToken)
+                if (generation != captchaGeneration || !_state.value.login.visible) return@launch
                 _state.update {
                     it.copy(
                         login = it.login.copy(
@@ -480,6 +529,7 @@ class ChargingViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (generation != captchaGeneration || !_state.value.login.visible) return@launch
                 _state.update {
                     it.copy(
                         login = it.login.copy(
@@ -513,6 +563,7 @@ class ChargingViewModel @Inject constructor(
                 val account = repository.loginWithSms(normalizedMobile, normalizedCode)
                 captchaGeneration++
                 writeGeneration++
+                outletGeneration++
                 rechargeReturnPending = false
                 smsCooldownJob?.cancel()
                 _state.update {
@@ -524,12 +575,16 @@ class ChargingViewModel @Inject constructor(
                         accountLoading = true,
                         accountError = null,
                         accountUpdatedAt = null,
+                        outlets = emptyList(),
+                        outletsUpdatedAt = null,
+                        outletsError = null,
                         login = ChargingLoginState(),
                         actionMessage = null,
                         actionError = null,
                         startingOutletNo = null,
                         stoppingRecordId = null,
                         pendingAction = null,
+                        recheckingPending = false,
                     )
                 }
                 loadAccount()
@@ -553,6 +608,7 @@ class ChargingViewModel @Inject constructor(
         if (!_state.value.loggedIn) return
         accountGeneration++
         writeGeneration++
+        outletGeneration++
         rechargeReturnPending = false
         repository.clearSession()
         _state.update {
@@ -564,11 +620,15 @@ class ChargingViewModel @Inject constructor(
                 accountLoading = false,
                 accountError = null,
                 accountUpdatedAt = null,
+                outlets = emptyList(),
+                outletsUpdatedAt = null,
+                outletsError = null,
                 actionMessage = null,
                 actionError = null,
                 startingOutletNo = null,
                 stoppingRecordId = null,
                 pendingAction = null,
+                recheckingPending = false,
             )
         }
         reloadOutletsAfterSessionChange()
@@ -804,7 +864,8 @@ class ChargingViewModel @Inject constructor(
                     sliderVerifying = false,
                     sliderVerified = false,
                     sliderError = if (keepSliderError) it.login.sliderError else null,
-                    // 用户开始换图即代表放弃旧验证码请求；旧失败文案不应继续挂在新的滑块下。
+                    // 用户开始换图即代表放弃旧验证码请求；旧失败文案和旧发送提示不应继续挂在新的滑块下。
+                    smsMessage = null,
                     smsError = null,
                 )
             )
@@ -897,6 +958,7 @@ class ChargingViewModel @Inject constructor(
         accountGeneration++
         captchaGeneration++
         writeGeneration++
+        outletGeneration++
         rechargeReturnPending = false
         repository.clearSession()
         smsCooldownJob?.cancel()
@@ -909,11 +971,15 @@ class ChargingViewModel @Inject constructor(
                 accountLoading = false,
                 accountError = null,
                 accountUpdatedAt = null,
+                outlets = emptyList(),
+                outletsUpdatedAt = null,
+                outletsError = null,
                 actionMessage = null,
                 actionError = null,
                 startingOutletNo = null,
                 stoppingRecordId = null,
                 pendingAction = null,
+                recheckingPending = false,
                 login = ChargingLoginState(visible = true, notice = message),
             )
         }
@@ -994,10 +1060,13 @@ class ChargingViewModel @Inject constructor(
     }
 
     private suspend fun fetchOutlets(generation: Int, stationId: Long, initial: Boolean) {
+        val capturedSessionEpoch = repository.currentSessionEpoch()
         try {
             val outlets = repository.loadOutletStatuses(stationId)
-            if (generation != outletGeneration) return
+            if (generation != outletGeneration || repository.currentSessionEpoch() != capturedSessionEpoch) return
+            var pendingResolved = false
             _state.update { state ->
+                val hadPending = state.pendingAction != null
                 val updated = state.copy(
                     outlets = outlets,
                     outletsLoading = false,
@@ -1005,12 +1074,15 @@ class ChargingViewModel @Inject constructor(
                     outletsError = null,
                     outletsUpdatedAt = System.currentTimeMillis(),
                 )
-                resolvePending(updated, stationId, outlets)
+                val next = resolvePending(updated, stationId, outlets)
+                pendingResolved = hadPending && next.pendingAction == null
+                next
             }
+            if (pendingResolved && _state.value.loggedIn) loadAccount()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (generation != outletGeneration) return
+            if (generation != outletGeneration || repository.currentSessionEpoch() != capturedSessionEpoch) return
             if (e is ChargingException && e.authExpired) expireAuth(e.userMessage())
             _state.update {
                 it.copy(

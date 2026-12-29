@@ -117,11 +117,12 @@ class ChargingRepositoryRaceTest {
             baseUrl = baseUrl,
         )
 
-        val oldRefresh = async { repository.refreshAccount() }
+        val oldRefresh = async { runCatching { repository.refreshAccount() } }
         withTimeout(5_000L) { arrived.await() }
         repository.clearSession()
         release.complete(Unit)
 
+        // clearSession 会立即取消在途 OkHttp 请求，允许抛出取消/网络异常，但绝不得复活旧会话数据。
         oldRefresh.await()
         assertFalse(repository.hasSession())
         assertNull(repository.savedMobile())
@@ -174,12 +175,13 @@ class ChargingRepositoryRaceTest {
         )
 
         val oldStart = async {
-            repository.startCharging(availableOutlet, sessionEpoch = repository.currentSessionEpoch())
+            runCatching { repository.startCharging(availableOutlet, sessionEpoch = repository.currentSessionEpoch()) }
         }
         withTimeout(5_000L) { arrived.await() }
         repository.clearSession()
         release.complete(Unit)
 
+        // clearSession 会立即取消在途 OkHttp 请求，允许抛出取消/网络异常，但绝不得写回旧订单号。
         oldStart.await()
         assertFalse(repository.hasSession())
         assertNull(repository.savedMobile())
@@ -273,5 +275,28 @@ class ChargingRepositoryRaceTest {
         assertEquals(0, requests)
         assertEquals("token-new", store.getSecret(tokenKey))
         assertEquals(null, store.getSecret(recordKey))
+    }
+
+    @Test
+    fun outletDetailA0340PropagatesAuthExpiredInsteadOfUnknown() = runBlocking {
+        val store = storeWithSession()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            when {
+                request.url.encodedPath.contains("/charge/v1/outlet/station/outlets/") -> jsonResponse(
+                    request,
+                    """{"code":"1","data":[{"outletNo":"O-1","outletSerialNo":1,"vOutletName":"1号口"}]}""",
+                )
+                request.url.encodedPath.contains("/charge/v1/charging/outlet/") -> jsonResponse(
+                    request,
+                    """{"code":"A0340","msg":"登录已过期"}""",
+                )
+                else -> error("unexpected path: ${request.url.encodedPath}")
+            }
+        }.build()
+        val repository = ChargingRepository(store, client, baseUrl)
+
+        val err = runCatching { repository.loadOutletStatuses(1L) }.exceptionOrNull()
+        assertEquals(true, (err as? com.japt.pocket.v2.domain.charging.ChargingException)?.authExpired)
     }
 }
