@@ -52,7 +52,7 @@ class ControlPlaneRepositoryTest {
     fun primarySuccessThen304RespectsEtagAndTtl() = runTest {
         val baseline = bundledContractJson()
         val updatedJson = baseline
-            .replace("\"revision\": \"f3b1e6a85cf77191\"", "\"revision\": \"aaaaaaaaaaaaaaaa\"")
+            .replace("\"revision\": \"7b2db9d068d5e95e\"", "\"revision\": \"aaaaaaaaaaaaaaaa\"")
             .replace("\"globalNotice\": \"\"", "\"globalNotice\": \"热水维护通知\"")
         val cache = InMemoryCacheStore()
         var now = 1_000_000L
@@ -108,7 +108,7 @@ class ControlPlaneRepositoryTest {
               "channels": {
                 "primaryUrl": "",
                 "mirrorUrls": [
-                  "https://raw.githubusercontent.com/xiaoyige666/japt-pocket/main/contracts/remote-config/control-plane.v1.json"
+                  "https://raw.githubusercontent.com/xyg-xjzzqy/japt-pocket/main/contracts/remote-config/control-plane.v1.json"
                 ]
               },
               "modules": {

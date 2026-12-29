@@ -646,7 +646,7 @@ do {
         // 3) Tampered mirror allowlist anchoring + hard write gate
         let runtime = ControlPlaneRuntime(baselineJSON: ControlPlaneDefaults.manifestJSON, clientIosBuild: 11)
         checkEq(runtime.manifest.modules.count, 18, "iOS 控制面默认基线应包含 18 个模块")
-        checkEq(runtime.manifest.revision, "f3b1e6a85cf77191", "iOS 控制面默认基线 revision 匹配")
+        checkEq(runtime.manifest.revision, "7b2db9d068d5e95e", "iOS 控制面默认基线 revision 匹配")
         let tampered = #"""
         {
           "schemaVersion": 1,

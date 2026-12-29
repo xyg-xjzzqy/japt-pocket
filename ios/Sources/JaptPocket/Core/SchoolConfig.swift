@@ -95,7 +95,7 @@ enum SchoolConfig {
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
 
     static let appDisplayName = "吉通"
-    static let appVersionName = "2.4.3"
-    static let appVersionCode = "11"
+    static let appVersionName = "2.5.0"
+    static let appVersionCode = "12"
     static let appAuthor = "笑一个"
 }
