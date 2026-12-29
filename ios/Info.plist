@@ -11,7 +11,9 @@
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>NSCameraUsageDescription</key>
-    <string>吉通需要使用相机扫描设备二维码，用于快速绑定趣智热水与胖乖生活设备。</string>
+    <string>吉通需要使用相机扫描设备二维码，用于快速绑定趣智热水、胖乖生活与闪开充电设备。</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>吉通需要使用你的位置信息，用于查找附近的闪开充电站与公交站点。</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>趣智热水需要使用蓝牙连接附近的趣智水控水表，用于查询水表状态、下发开阀指令及关闭水阀。</string>
     <key>LSApplicationQueriesSchemes</key>

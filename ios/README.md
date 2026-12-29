@@ -58,7 +58,10 @@ ios/
 | 后勤报修 / 失物二手 / 意见通 | ✅ | 联奕后勤服务平台 CAS 会话：宿舍报修列表与提交新报修、失物招领与二手市场浏览/发帖、意见通反馈浏览/发布/删除 |
 | 办事大厅 / 学生请假 / 志愿服务 | ✅ | 智慧门户一网通办目录检索、节假日离校登记批次与一键返校确认；学生请假我的申请/待办/已办结与审批节点时间线；志愿服务总时长、达标等级、各学期分布与个人认证记录 |
 | 首次免责声明 & 服务端公告 | ✅ | 首次启动展示不可跳过免责声明；启动与下拉刷新自动拉取 `/api/v1/announcements/active`，首页置顶横幅 + 大圆角玻璃弹窗提示（按版本去重） |
-| 原生扫码 | ✅ | 基于 AVFoundation + CoreImage `CIDetector` 的原生相机扫描与相册识图，已接入趣智热水与胖乖生活设备绑定 |
+| 原生扫码 | ✅ | 基于 AVFoundation + CoreImage `CIDetector` 的原生相机扫描与相册识图，已接入趣智热水、胖乖生活与闪开充电 |
+| 取快递（4 平台） | ✅ | 拼多多（扫码 / 多题 3002 问答 / 短信 2FA / 官方网页）、淘宝菜鸟（H5 短信 / 多账号 / 风控网页 / MTOP 两阶段签名）、京东（3 步 JCAP 滑块+短信 / 手动 Cookie）、顺丰（极验 v4 + MIMP 短信 + 滑动 Cookie 持久化 + 离线伪动态身份码 / 手动 JWT）；4 平台独立 Keychain 凭据、CODE_128 条形码（白底 10 模块静区 + 亮屏 + 1 秒倒计时）、包裹合并去重筛选与物流轨迹 |
+| 闪开充电 | ✅ | 对齐 Android `ChargingRepository`：CoreLocation 按需定位 + WGS84↔GCJ02 火星坐标转换（拒授定位自动回退吉安校区坐标）、附近充电站与空闲口筛选、扫码快搜、手动拼图滑块+短信登录、插座并发实时状态、二次确认启停与操作安全锁、微信充值跳转 |
+| 公交查询 | ✅ | 对齐 Android `BusRepository`：城市选择（默认吉安）、线路/站点 350ms 防抖检索（含 AES-256-ECB 响应解密）、附近站牌与 GPS 定位、电子站牌、线路详情与在途实时车辆（MD5 `cryptoSign` + `timeTable` 动态兜底）及本地线路收藏 |
 | 火车票查询 | ✅ | 12306 实时余票（只读公众查询，不登录 12306、不保存乘客信息、不发起下单）：内置全国 3423 个客运站索引（来自 Android `train_stations.tsv`），支持站名/全拼/简拼/电报码检索（如 `jax` → 吉安西）、出发/到达站互换、15 天内日期选择、学生票（`purpose_codes=0X00`）；从 `leftTicket/init` 动态发现查询路径并维护独立匿名会话，接口异常自动重建会话重试一次；结果卡片展示车次/车型、始发终到、出发到达时刻、跨日 +N 天、历时中文格式化、可预订状态与各席别余票（商务/一等/二等/特等/高软/动卧/软卧/硬卧/软座/硬座/无座） |
 | 趣智热水（云端） | ✅ | 对齐 Android 端 `data/qzxy` 的 **HTTP 云端路径**：手机号 + 短信验证码登录（未注册自动注册，`registerAndLogin`）；钱包余额（`/account/wallet`）、一卡通免密状态（`/settlement/campus/userInfo`，未接入时优雅回退）、近两个月消费账单（`/order/query/account/bill/list`）；设备 MAC 查询绑定（`/device/info/mac`，自动尝试冒号 MAC / 公开台账 MAC 多个变体，支持从扫码链接提取 MAC）；云端设备启停（`rateOrder` → 轮询 `downRateResult` 确认订单号 → 兜底 `queryUsing`；`closeOrder` → 轮询确认空闲 → `consumeOrder/result/query` 厘转元结算）；进行中订单计时、只读探测自动结束、退出清除本机缓存。登录会话存 Keychain。**蓝牙 BLE 直连（isBle 水表）**：CoreBluetooth 扫描附近外设（按 RSSI 排序、广播 FF00 服务优先）→ 连接 FF00 服务、FF01 Notify / FF02 Write 特征 → 帧协议 `#<HEX>\n`（`60 00 len 80 cmd 00 data crc 16`，20 字节分片写入 + 20ms 间隔，通知按 `\n` 重组校验）→ 0x23 查询状态 → 服务端 `bleCompat`（phoneSystem=ios / version=6.5.34）+ `order/downRate/bluetooth/rateOrder` 取费率包 → 0x21 开阀 → 0x80 确认成功 / 非成功上报作废 / 无应答保留「待确认」订单；支持再次靠近水表「刷新水表状态」确认。**完整关阀结算**：0x22 关阀（0x80/0x81 确认；拒绝则上报作废、无应答标记待确认）→ 断开重连（3 次重试）→ 轮询 0x23 状态（state=1 时最多再等 4 次）→ 0x85 采集消费数据（至少 42 字节且首字节 0x80）→ 小写 HEX 签名上传 `/order/upload/bluetooth/data`（成功/错误码 0/206/209 受理；170 签名拒绝；缺 success 视为不确定）→ AES-128-ECB（CommonCrypto `CCCrypt` 必须显式 `CCOptions(kCCOptionECBMode)`，默认是 CBC；NoPadding + 自实现去 PKCS 填充/截零）解密 `clData`，失败再回退 `writeBackData`/`downData` 取 0x86 写回 HEX → 0x86 写回（回复首字节 0x80）→ 重查 0x23 确认 state=0，两次重试；清表成功后清除本机订单、刷新钱包与账单，并按 `upMoney/consumeMoney`（厘÷1000）显示本次消费。开启时若发现水表遗留待结算记录（state=3/6）会自动采集上传、写回清表并提示再次点击开启；关阀结算中任何一步不确定都会保留订单/待确认状态并给出下一步指引。**扫描周围蓝牙开热水**（对齐 Android「扫描附近 BLE 水表→开启」）：登录后首页主入口「扫描周围蓝牙开热水」→ CoreBluetooth 扫描附近外设（显示名称/信号/FF00 标记，自动排除已识别项并发起下一项）→ 自动识别：从名称中的 12 位 HEX 或冒号 MAC、广播厂商自定义数据首/尾 6 字节正倒序推导候选 MAC，查 `/device/info/mac`；未命中则连接读取 GATT Device Information Service `180A / SystemID 2A23`（8 字节取末 6/前 6 字节正倒序）推导 MAC 再查；命中的设备自动写入常用设备并显示「开热水」按钮，直接进入完整开阀/计时/结算流程；识别失败的设备可「重试识别」或回设备列表用贴纸 MAC 手动绑定。**限制**：iOS 无法获取外设蓝牙 MAC，自动识别依赖广播数据或 System ID 暴露 MAC，否则需手动 MAC 绑定 |
 | 胖乖生活 | ✅（查询 / 绑定 / 下单支付 / 启停 / 结算） | 对齐 Android 端 `data/qiekj` 的签名协议（`sha256("appSecret=…&channel=android_app&timestamp=…&token=…&version=1.151.1&<path>")`，官方 QEUser UA 与完整头）：手机号+短信验证码登录（`/common/sms/sendCode` → `/user/reg`）、从 Android 端导入 Token 或 `qiekj-login:1|…` 迁移串；账户信息（`/user/info`）、余额/小票余额/积分（`/user/balance`）、今日签到状态（`/signin/todaySignIn`）与每日一键签到（`/signin/signInAcList` → `/signin/doUserSignIn`）；常用设备（`/goods/latestUsed`）与订单列表（`/order/list`）；扫码/SN 绑定设备（`/goods/scan/v2`：解析 NQT/SN/IMEI 参数、嵌套 URL 编码、短链路径尾段与 302 Location 探测、无显式参数的 NQT 回退）；设备详情与档位费率（`/goods/normal/details` + `/goods/normal/skus`，含设备异常码、离线状态、未支付订单 2128 拦截、按流量计费 `/L`·`/秒`、`extAttr.level` 阶梯价解析）。**使用设备（对齐 Android `startWaterOrShower` / `stopWaterOrShower` / `startPrepayDevice` 等）**：① 后付设备（饮水机/淋浴）：启动前风控三连（`checkUserIsRisk`、`addUserAfterPayChannel`、`isCheckLocation`）→ `/goods/water/unlock` 或 `/goods/shower/unlock`（带 `orderRiskSign`：`signOrderRisk` 签名 + `categoryCode/imei/lat/lng/orderRiskTimestamp/orderRiskSign` 头；淋浴有 `msgId` 时轮询 `/machine/msg/sync` 最多 12 次）→ 持久化活跃会话并计时；结束：先 `sync` 只读确认（设备端已先结束则不重复下发）→ `/goods/endWater` 或 `/shower/goods/remoteEnd` → 轮询 `sync` 确认 `workStatus≠2`（饮水机 6 次 / 淋浴结束直接核对）→ `/order/afterPay/creating` 生成账单 → `/order/detail` 判状态（1/2 已付、3-9 终态、0 待付）→ 待付走统一通道 `prePay`→`pay`（`payType=2`，仅一次，不换通道不循环）→ 按 SETTLED/UNPAID/PAYMENT_UNCERTAIN/STOP_UNCERTAIN/BILL_PENDING/ORDER_CLOSED 给出结论；任何不确定都保留“待核对”活跃会话禁止重复停止/扣款。② 预付设备（洗衣机/洗鞋机/烘干机/吹风机/充电桩）：`/trade/create`（items JSON + 风控头）→ 同一统一支付 → `/machine/device_is_start` 轮询 4 次、未启动补发一次 `/trade/order/start` → 结果持久化：明确被拒（未扣款）可手动“重试支付”，已扣款未确认启动只能“重试启动（不再扣款）”，可复制订单号到官方小程序支付宝直付。③ 下拉刷新时自动只读探测活跃后付会话，明确已停止才结算（不自动重发停止指令） |
@@ -70,9 +73,9 @@ ios/
 | 我的 / 设置 / 关于 | ✅ | 学籍档案卡片、账号状态、退出登录；液态玻璃 / 简约 Miuix 双风格、深浅色、8 种强调色、开学日期与总周数、作息模板、自动同步、清缓存、版本信息 |
 | 凭据与缓存安全 | ✅ | CAS TGT 会话存 Keychain（失败自动退化为沙盒受保护文件）；课表/成绩/档案为本地 JSON 缓存；退出登录清 Cookie 与缓存 |
 
-### 尚未迁移（工具页显示“即将上线”，计划下一批接入）
+### 尚未迁移
 
-取快递（拼多多/淘宝/京东/顺丰）、闪开充电、公交查询、桌面小组件（WidgetKit）。
+桌面小组件（WidgetKit 扩展）。工具箱全部 5 大分类功能已全部上线。
 
 > 说明：iOS 不允许应用内自更新，Android 端的「应用内下载安装新版本」在 iOS 端需改为跳转 App Store / TestFlight。
 
@@ -104,7 +107,7 @@ xtool dev
 bash ios/DevTests/run_core_tests.sh
 ```
 
-覆盖：周次文本解析（单双周/全角/位串/“共N周第M周开始”）、课表/成绩/校历/选课/评教/预警/空教室/火车票/消息待办/宿舍电费/图书馆 OPAC 解析、成绩统计与重修去重、课程展开与今日议程、RSA 密文与 Python `pow` 逐字节比对。共 205 项断言。
+覆盖：周次文本解析（单双周/全角/位串/“共N周第M周开始”）、课表/成绩/校历/选课/评教/预警/空教室/火车票/消息待办/宿舍电费/图书馆 OPAC/火星坐标/公交/闪开充电/取快递策略解析、成绩统计与重修去重、课程展开与今日议程、RSA 密文与 Python `pow` 逐字节比对。共 230 项断言。
 
 ## 协议与实现来源
 

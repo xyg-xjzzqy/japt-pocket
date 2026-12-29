@@ -22,6 +22,9 @@ enum AppRoute: Hashable {
     case serviceHall
     case leave
     case volunteer
+    case parcel
+    case charging
+    case bus
     case settings
     case about
     case comingSoon(title: String, icon: String, summary: String)
@@ -62,6 +65,9 @@ struct RouteDestination: View {
         case .serviceHall: ServiceHallView()
         case .leave: LeaveView()
         case .volunteer: VolunteerView()
+        case .parcel: ParcelView()
+        case .charging: ChargingView()
+        case .bus: BusView()
         case .settings: SettingsView()
         case .about: AboutView()
         case .comingSoon(let title, let icon, let summary):

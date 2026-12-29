@@ -453,6 +453,63 @@ do {
     check(e1.toCourse(semesterName: "2026-3").id != e2.toCourse(semesterName: "2026-3").id, "不同周次/教室的同名课程 ID 不冲突")
 }
 
+// MARK: 火星坐标转换 / 公交解析 / 闪开充电解析 / 取快递领域策略
+do {
+    // ChinaCoordinates 往返精度
+    let wgs = ChinaCoordinates.chargingCampusWgs84
+    let gcj = ChinaCoordinates.wgs84ToGcj02(wgs)
+    let back = ChinaCoordinates.gcj02ToWgs84(gcj)
+    check(abs(gcj.latitude - wgs.latitude) > 0.0001 || abs(gcj.longitude - wgs.longitude) > 0.0001, "国内坐标 WGS84->GCJ02 产生偏移")
+    check(abs(back.latitude - wgs.latitude) < 1e-4 && abs(back.longitude - wgs.longitude) < 1e-4, "GCJ02->WGS84 往返误差小于 1e-4")
+    let outside = GeoPoint(latitude: 35.68, longitude: 139.76)
+    checkEq(ChinaCoordinates.wgs84ToGcj02(outside), outside, "境外坐标不偏移")
+
+    // BusParser
+    let busCityRaw = "**YGKJ{\"jsonr\":{\"status\":\"00\",\"data\":{\"allRealtimeCity\":[{\"cityId\":\"360800\",\"cityName\":\"吉安\",\"pinyin\":\"jian\",\"hot\":1},{\"cityId\":\"360100\",\"cityName\":\"南昌\",\"pinyin\":\"nanchang\",\"hot\":0}]}}}YGKJ##"
+    let busCities = (try? BusParser.parseCities(busCityRaw)) ?? []
+    checkEq(busCities.count, 2, "公交城市解析数量")
+    checkEq(busCities.first?.name ?? "", "吉安", "热门城市置顶")
+    checkEq(BusPresentation.arrivalLabel(BusArrival(stopsAway: 2, etaMinutes: 5)), "约5分钟 · 2站", "公交到站文案")
+    checkEq(BusPresentation.arrivalLabel(BusArrival(stopsAway: 0, etaMinutes: 0)), "即将到站", "公交即将到站")
+    checkEq(BusPresentation.distanceLabel(1250), "1.2公里", "公交公里格式化")
+
+    // ChargingParser
+    let nearRaw = "{\"code\":\"1\",\"data\":{\"totalRows\":1,\"elecStationData\":[{\"stationId\":101,\"stationName\":\"南区车棚\",\"stationNo\":\"S01\",\"freeNum\":4,\"distance\":128.4,\"latitude\":27.094,\"longitude\":114.923,\"address\":\"宿舍楼下\"}]}}"
+    let near = try? ChargingParser.parseNearbyStations(nearRaw)
+    checkEq(near?.stations.count ?? -1, 1, "闪开附近站点数量")
+    checkEq(near?.stations.first?.freeCount ?? -1, 4, "闪开空闲口数")
+    check(near?.stations.first?.locationWgs84 != nil, "闪开站点 GCJ02 转 WGS84")
+
+    let outletRaw = "{\"code\":\"1\",\"data\":{\"station\":{\"iHardWareState\":\"在线\"},\"outlet\":{\"vOutletNo\":\"O1\",\"vOutletName\":\"1号口\",\"iCurrentChargingRecordId\":0,\"iState\":1},\"billListDtoList\":[{\"isDefaultBilling\":1,\"billingType\":1,\"stationBillingTypeId\":99}]}}"
+    let ost = try? ChargingParser.parseOutletStatus(outletRaw, fallback: ChargingOutlet(outletNo: "O1", serialNo: 1, name: "1号口"))
+    checkEq(ost?.availability, .available, "在线且 switchOn=1 且 recordId=0 -> AVAILABLE")
+    checkEq(ost?.stationBillingTypeId ?? 0, 99, "默认计费方案提取")
+    let expiredRaw = "{\"code\":\"A0340\",\"msg\":\"登录过期\"}"
+    do {
+        _ = try ChargingParser.parseEnvelope(expiredRaw, allowedCodes: ["1"])
+        failures += 1; print("FAIL: A0340 应触发 authExpired")
+    } catch let e as ChargingError {
+        check(e.authExpired, "A0340 映射 authExpired=true")
+    } catch { failures += 1; print("FAIL: 错误类型应为 ChargingError") }
+
+    // Parcel 策略
+    checkEq(ParcelPickupPolicy.usableCode("12-3-4567"), "12-3-4567", "有效 ASCII 取件码")
+    check(ParcelPickupPolicy.usableCode("***") == nil, "脱敏取件码不可用")
+    check(ParcelPickupPolicy.usableCode("取件码已过期") == nil, "中文提示不作为条码")
+    check(ParcelPickupPolicy.unavailableNotice("取件码已过期")?.contains("平台提示") ?? false, "中文提示转为平台提示")
+
+    let pWait = ParcelItem(id: "T1", platform: .pdd, trackingNo: "T1", status: .waitPickup, station: "南区驿站", pickupCode: "1-2-3")
+    let pPicked = ParcelItem(id: "T1", platform: .pdd, trackingNo: "T1", status: .picked, station: "")
+    let mergedParcels = ParcelMergePolicy.dedupeAndSort([pWait, pPicked])
+    checkEq(mergedParcels.count, 1, "同平台同单号去重")
+    checkEq(mergedParcels.first?.status, .picked, "合并优先级 PICKED > WAIT_PICKUP")
+    checkEq(mergedParcels.first?.pickupCode ?? "", "1-2-3", "合并保留有效取件码")
+    checkEq(ParcelErrorPolicy.classifyMessage("error 100111 用户信息失效"), .needRelogin, "100111 分类需重登")
+    checkEq(ParcelErrorPolicy.classifyMessage("54001 请求太快"), .rateLimited, "54001 分类限频")
+    checkEq(ParcelErrorPolicy.classifyMessage("waybill-5026 手淘用户不存在"), .needActivate, "菜鸟未激活分类")
+    checkEq(ParcelDateUtil.normalizePddExpiryMs(587_000, nowMs: 1_700_000_000_000), 1_700_000_587_000, "PDD 相对毫秒过期时间归一化")
+}
+
 print("----------------------------------------")
 print("passed: \(passed), failed: \(failures)")
 exit(failures == 0 ? 0 : 1)

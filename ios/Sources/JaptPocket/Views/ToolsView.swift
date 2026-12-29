@@ -38,9 +38,9 @@ enum ToolCatalog {
             ready("academic", "校历选课", "calendar.badge.clock", "官方校历、已选课程与学分、学籍档案、学业预警与评教状态。", .academic),
         ]),
         ToolSection(id: "life", title: "生活", items: [
-            soon("parcel", "取快递", "shippingbox.fill", "拼多多 / 淘宝 / 京东 / 顺丰取件码与身份码，独立账号不混用校园会话。"),
+            ready("parcel", "取快递", "shippingbox.fill", "拼多多 / 淘宝菜鸟 / 京东 / 顺丰取件码、身份码与物流轨迹，独立账号不混用校园会话。", .parcel),
             ready("electricity", "宿舍电费", "bolt.fill", "完美校园智能水电免登录查询：学号绑定宿舍电表（含分表/空调表）、剩余电量、今日用电、单价、近 7 天日耗电、日均与预计可用天数、本地抄表记录与同宿舍预付费水表。", .electricity),
-            soon("charging", "闪开充电", "plug.fill", "附近充电站、空闲插座、实时功率与计费状态，经确认后启停充电。"),
+            ready("charging", "闪开充电", "bolt.car.fill", "附近充电站、空闲插座、实时功率与计费状态，经二次确认后启停充电。", .charging),
             ready("hotwater", "趣智热水", "drop.fill", "趣智校园热水：短信登录、钱包/账单、扫描周围蓝牙水表自动识别并一键开热水（也可从设备列表蓝牙开启）、云端启停结算、关阀自动上传账单结算与写回清表。", .qzxyWater),
             ready("qiekj", "胖乖生活", "washer.fill", "胖乖生活：短信登录/Token 导入、余额与小票积分、每日签到、常用设备与订单、扫码/SN 绑定设备、档位费率查询。", .qiekjLife),
             ready("card", "校园卡", "creditcard.fill", "完美校园校园卡余额、吉职码动态付款码与一卡通消费账单。", .campusCard),
@@ -51,7 +51,7 @@ enum ToolCatalog {
         ]),
         ToolSection(id: "traffic", title: "交通", items: [
             ready("train", "火车票查询", "tram.fill", "12306 实时余票查询：站名/拼音检索车站、日期与学生票筛选、席别余票与历时。", .trainTickets),
-            soon("bus", "公交查询", "bus.fill", "城市 / 线路 / 站点查询、附近线路、动态车辆与收藏。"),
+            ready("bus", "公交查询", "bus.fill", "城市 / 线路 / 站点查询、附近站牌、实时车辆动态与线路收藏。", .bus),
         ]),
         ToolSection(id: "campus", title: "校园服务", items: [
             ready("hall", "办事大厅", "building.columns.fill", "学校一网通办服务目录与节假日离校登记批次、返校确认。", .serviceHall),
@@ -96,7 +96,7 @@ struct ToolsView: View {
                 IconBadge(icon: "square.grid.2x2.fill", color: app.accentColor, size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("校园工具箱").font(.headline)
-                    Text("校内教务、图书馆、通知公告、校园卡与吉职码、后勤报修、失物二手、办事大厅、请假、志愿服务、水电热水与聊天室均已就绪；取快递、闪开充电与公交查询将在下一批上线")
+                    Text("学业、生活、交通、校园服务与交流五大分类全部工具均已就绪，点按即可使用")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -122,8 +122,8 @@ struct ToolsView: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            Image(systemName: "hammer.fill")
-            Text("带「即将上线」标记的工具尚未在 iOS 端开放")
+            Image(systemName: "checkmark.seal.fill")
+            Text("全部校园与生活工具已开放")
         }
         .font(.caption2)
         .foregroundStyle(.tertiary)
