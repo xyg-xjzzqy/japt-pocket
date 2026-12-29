@@ -21,7 +21,6 @@ struct VolunteerView: View {
                     VStack(spacing: 12) {
                         IconBadge(icon: "heart.fill", color: .secondary, size: 54)
                         Text("请先登录校园账号").font(.headline)
-                        Text("志愿活动报名与服务时长查询需要统一身份认证会话。").font(.caption).foregroundStyle(.secondary)
                         Button("去登录") { app.showLogin = true }
                             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                             .frame(maxWidth: 160)

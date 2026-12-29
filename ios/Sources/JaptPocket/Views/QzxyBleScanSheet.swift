@@ -30,7 +30,6 @@ struct QzxyBleScanSheet: View {
                         if let err = model.errorMessage { banner(err, isError: true) }
                         if let info = model.infoMessage { banner(info, isError: false) }
                         nearbySection
-                        rulesCard
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -74,10 +73,9 @@ struct QzxyBleScanSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "dot.radiowaves.left.and.right", color: Color(hex: 0x0891B2), size: 46)
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("扫描附近水表").font(.headline)
-                        Text("保持手机蓝牙开启，靠近水表 1 米内；扫描到的水表会自动识别，识别成功即可一键开热水。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("靠近水表自动识别").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -155,11 +153,7 @@ struct QzxyBleScanSheet: View {
                 GlassCard(padding: 16, cornerRadius: 22) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "dot.radiowaves.left.and.right", color: .secondary, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ble.isScanning ? "正在搜索附近的水表…" : "还没有发现设备").font(.subheadline.weight(.semibold))
-                            Text("请靠近水表 1 米内并保持手机蓝牙开启，然后点「重新扫描」。")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(ble.isScanning ? "搜索中…" : "未发现水表").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                 }

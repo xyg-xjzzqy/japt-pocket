@@ -43,6 +43,39 @@ struct QiekjPrepayOutcome: Codable {
     var deviceName: String = ""
     var createdAt: Double = 0
     var ownerFingerprint: String = ""
+    var accountPhone: String = ""
+
+    init(
+        orderNo: String,
+        paidAndStarted: Bool,
+        paymentStatusRaw: String,
+        message: String = "",
+        deviceName: String = "",
+        createdAt: Double = 0,
+        ownerFingerprint: String = "",
+        accountPhone: String = ""
+    ) {
+        self.orderNo = orderNo
+        self.paidAndStarted = paidAndStarted
+        self.paymentStatusRaw = paymentStatusRaw
+        self.message = message
+        self.deviceName = deviceName
+        self.createdAt = createdAt
+        self.ownerFingerprint = ownerFingerprint
+        self.accountPhone = accountPhone
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        orderNo = try c.decode(String.self, forKey: .orderNo)
+        paidAndStarted = try c.decode(Bool.self, forKey: .paidAndStarted)
+        paymentStatusRaw = try c.decode(String.self, forKey: .paymentStatusRaw)
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
+        ownerFingerprint = try c.decodeIfPresent(String.self, forKey: .ownerFingerprint) ?? ""
+        accountPhone = try c.decodeIfPresent(String.self, forKey: .accountPhone) ?? ""
+    }
 
     var paymentStatus: QiekjPaymentStatus {
         switch paymentStatusRaw {
@@ -66,6 +99,36 @@ struct QiekjActiveRun: Codable, Hashable {
     /// 已发出停止请求但尚未确认设备/账单/扣款结果；为 true 时禁止自动或盲目再次停止。
     var stopPendingConfirmation: Bool = false
     var ownerFingerprint: String = ""
+    var accountPhone: String = ""
+
+    init(
+        device: QiekjDevice,
+        skuId: String = "",
+        orderNo: String = "",
+        startedAtMillis: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        stopPendingConfirmation: Bool = false,
+        ownerFingerprint: String = "",
+        accountPhone: String = ""
+    ) {
+        self.device = device
+        self.skuId = skuId
+        self.orderNo = orderNo
+        self.startedAtMillis = startedAtMillis
+        self.stopPendingConfirmation = stopPendingConfirmation
+        self.ownerFingerprint = ownerFingerprint
+        self.accountPhone = accountPhone
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        device = try c.decode(QiekjDevice.self, forKey: .device)
+        skuId = try c.decodeIfPresent(String.self, forKey: .skuId) ?? ""
+        orderNo = try c.decodeIfPresent(String.self, forKey: .orderNo) ?? ""
+        startedAtMillis = try c.decodeIfPresent(Int64.self, forKey: .startedAtMillis) ?? Int64(Date().timeIntervalSince1970 * 1000)
+        stopPendingConfirmation = try c.decodeIfPresent(Bool.self, forKey: .stopPendingConfirmation) ?? false
+        ownerFingerprint = try c.decodeIfPresent(String.self, forKey: .ownerFingerprint) ?? ""
+        accountPhone = try c.decodeIfPresent(String.self, forKey: .accountPhone) ?? ""
+    }
 }
 
 enum QiekjObservation { case running, stopped, unknown }

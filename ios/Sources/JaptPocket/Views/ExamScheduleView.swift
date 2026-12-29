@@ -40,7 +40,7 @@ struct ExamScheduleView: View {
                         ForEach(exams) { exam in examCard(exam) }
                     } else if batch == nil {
                         GlassCard(padding: 18, cornerRadius: 22) {
-                            Text("暂未同步到本学期考试安排表，请稍后重试或输入班级名查询。")
+                            Text("暂无考试安排")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -79,9 +79,11 @@ struct ExamScheduleView: View {
                 HStack(spacing: 10) {
                     IconBadge(icon: "doc.text.magnifyingglass", color: app.accentColor, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("期末考试安排查询").font(.headline)
-                        Text(batch.map { "\($0.term.isEmpty ? "已同步考表" : $0.term) · \($0.classCount) 个班级" } ?? "支持按班级名称与学号精准匹配考场")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text("期末考试安排").font(.headline)
+                        if let b = batch {
+                            Text("\(b.term.isEmpty ? "考表" : b.term) · \(b.classCount) 个班级")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                 }
@@ -168,7 +170,7 @@ struct ExamScheduleView: View {
             batch = res.batch
             matchedClass = res.matchedClassName.isEmpty ? q : res.matchedClassName
             exams = res.exams
-            if exams.isEmpty { error = "未找到「\(q)」的考试安排，可点击「选班」从列表挑选" }
+            if exams.isEmpty { error = "未找到「\(q)」的考试安排" }
         } catch {
             self.error = (error as? ChatError)?.message ?? AppError.userMessage(error)
         }

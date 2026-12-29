@@ -292,10 +292,20 @@ final class ChargingClient {
 
     // MARK: - Start / Stop Charging
 
-    func startCharging(outlet: ChargingOutletStatus, locationWgs84: GeoPoint?, safeOpenFlag: Int = 0) async throws -> ChargingOpenResult {
-        let epoch = currentEpoch()
-        let s = currentSession()
-        guard s.isLoggedIn else { throw ChargingError("请先登录闪开账号", authExpired: true) }
+    private func requireTokenForWrite(expectedEpoch: Int64) throws -> ChargingSession {
+        try lock.withLock {
+            guard sessionEpoch == expectedEpoch else {
+                throw ChargingError("闪开账号会话已变化，已中止操作，请刷新后重试", authExpired: true)
+            }
+            guard cachedSession.isLoggedIn else {
+                throw ChargingError("请先登录闪开账号", authExpired: true)
+            }
+            return cachedSession
+        }
+    }
+
+    func startCharging(outlet: ChargingOutletStatus, locationWgs84: GeoPoint?, expectedEpoch: Int64, safeOpenFlag: Int = 0) async throws -> ChargingOpenResult {
+        let s = try requireTokenForWrite(expectedEpoch: expectedEpoch)
         guard outlet.availability == .available, outlet.hardwareOnline == true, outlet.recordId == nil else {
             throw ChargingError("当前插座不可启动，请刷新后再试")
         }
@@ -320,15 +330,13 @@ final class ChargingClient {
         let raw = try await execute(req, allowRetry: false)
         let res = try ChargingParser.parseOpenResult(raw)
         if let rid = res.recordId {
-            commitLastRecordIfEpoch(String(rid), expectedEpoch: epoch, expectedToken: s.token)
+            commitLastRecordIfEpoch(String(rid), expectedEpoch: expectedEpoch, expectedToken: s.token)
         }
         return res
     }
 
-    func stopCharging(recordId: Int64) async throws -> String {
-        let epoch = currentEpoch()
-        let s = currentSession()
-        guard s.isLoggedIn else { throw ChargingError("请先登录闪开账号", authExpired: true) }
+    func stopCharging(recordId: Int64, expectedEpoch: Int64) async throws -> String {
+        let s = try requireTokenForWrite(expectedEpoch: expectedEpoch)
         guard recordId > 0 else { throw ChargingError("充电记录 ID 无效") }
         var req = URLRequest(url: URL(string: base + "/charge/v1/end-charge/with-id")!)
         req.httpMethod = "POST"
@@ -340,7 +348,7 @@ final class ChargingClient {
         ])
         let raw = try await execute(req, allowRetry: false)
         let msg = try ChargingParser.parseStopResult(raw)
-        commitLastRecordIfEpoch("", expectedEpoch: epoch, expectedToken: s.token)
+        commitLastRecordIfEpoch("", expectedEpoch: expectedEpoch, expectedToken: s.token)
         return msg
     }
 }

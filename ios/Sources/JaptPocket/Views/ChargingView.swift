@@ -27,6 +27,7 @@ struct ChargingView: View {
 
     @State private var selectedStation: ChargingStation?
     @State private var outlets: [ChargingOutletStatus] = []
+    @State private var outletsEpoch: Int64 = ChargingClient.shared.currentEpoch()
     @State private var loadingOutlets = false
     @State private var outletError: String?
 
@@ -43,6 +44,12 @@ struct ChargingView: View {
         var recordId: Int64?
         var accepted: Bool
         var message: String
+        var createdAt: Date = Date()
+        var unchangedChecks: Int = 0
+
+        var canUnlockManually: Bool {
+            Date().timeIntervalSince(createdAt) >= 30 || unchangedChecks >= 2
+        }
     }
 
     private var filteredStations: [ChargingStation] {
@@ -90,6 +97,10 @@ struct ChargingView: View {
         .sheet(isPresented: $showLoginSheet) {
             ChargingLoginSheet {
                 session = ChargingClient.shared.currentSession()
+                outlets = []
+                pendingStartOutlet = nil
+                pendingStopOutlet = nil
+                outletsEpoch = ChargingClient.shared.currentEpoch()
                 showLoginSheet = false
                 app.toast("闪开账号已登录")
                 Task {
@@ -121,19 +132,21 @@ struct ChargingView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("吉通不直接发起资金支付。请前往微信小程序「闪开来电」完成充值，返回后会自动刷新余额。")
+            Text("前往微信小程序「闪开来电」充值")
         }
         .alert("退出闪开账号？", isPresented: $showLogoutConfirm) {
             Button("退出", role: .destructive) {
                 ChargingClient.shared.clearSession()
                 session = ChargingClient.shared.currentSession()
                 account = nil
+                outlets = []
+                pendingStartOutlet = nil
+                pendingStopOutlet = nil
                 pendingAction = nil
+                outletsEpoch = ChargingClient.shared.currentEpoch()
                 app.toast("已退出闪开账号")
             }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("仅清除本机保存的闪开充电登录态，不影响校园账号。")
         }
         .task {
             session = ChargingClient.shared.currentSession()
@@ -160,8 +173,9 @@ struct ChargingView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(session.isLoggedIn ? "闪开账号 · \(ChargingFormat.maskedMobile(account?.mobile.isEmpty == false ? account!.mobile : session.mobile))" : "未登录闪开账号")
                             .font(.subheadline.weight(.bold))
-                        Text(session.isLoggedIn ? "可查看个人充电中插座并二次确认启停" : "免登录可查看附近站点与空闲插座，登录后可启停充电")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if !session.isLoggedIn {
+                            Text("登录后可启停充电").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 4)
                 }
@@ -312,7 +326,7 @@ struct ChargingView: View {
                 }
             } else if filteredStations.isEmpty {
                 GlassCard(padding: 22) {
-                    Text(onlyFree ? "附近暂无空闲插座站点，可关闭筛选查看全部站点。" : "暂未查询到附近充电站。")
+                    Text(onlyFree ? "暂无空闲站点" : "附近暂无充电站")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
@@ -389,7 +403,12 @@ struct ChargingView: View {
                                     ProgressView().controlSize(.small)
                                     Text(pending.message).font(.caption).foregroundStyle(.secondary)
                                     Spacer()
-                                    Button("刷新状态") { Task { await loadOutlets(for: station) } }
+                                    if pending.canUnlockManually {
+                                        Button("解除锁定") { pendingAction = nil }
+                                            .font(.caption.weight(.bold)).foregroundStyle(Color(hex: 0xE8710A))
+                                            .buttonStyle(.plain)
+                                    }
+                                    Button("刷新") { Task { await loadOutlets(for: station) } }
                                         .font(.caption.weight(.bold)).foregroundStyle(app.accentColor)
                                         .buttonStyle(.plain)
                                 }
@@ -402,13 +421,13 @@ struct ChargingView: View {
                             GlassCard(padding: 24) {
                                 HStack(spacing: 10) {
                                     ProgressView()
-                                    Text("正在并发查询各插座实时状态…").font(.caption).foregroundStyle(.secondary)
+                                    Text("加载中…").font(.caption).foregroundStyle(.secondary)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
                         } else if outlets.isEmpty {
                             GlassCard(padding: 20) {
-                                Text("该站点暂无插座信息").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                                Text("暂无插座").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                             }
                         } else {
                             ForEach(outlets) { outlet in
@@ -443,7 +462,7 @@ struct ChargingView: View {
                 Button("取消", role: .cancel) { pendingStartOutlet = nil }
             } message: {
                 if let o = pendingStartOutlet {
-                    Text("即将为「\(station.name) · \(o.name)」通电，请确认充电器已可靠插入对应插座。\(o.billingFeeText.isEmpty ? "" : "\n计费：\(o.billingFeeText)")")
+                    Text("确认启动「\(o.name)」充电？\(o.billingFeeText.isEmpty ? "" : "\n\(o.billingFeeText)")")
                 }
             }
             .alert("确认结束充电？", isPresented: Binding(
@@ -459,7 +478,7 @@ struct ChargingView: View {
                 Button("取消", role: .cancel) { pendingStopOutlet = nil }
             } message: {
                 if let o = pendingStopOutlet {
-                    Text("将立即停止「\(o.name)」供电并结算费用。")
+                    Text("确认停止「\(o.name)」充电？")
                 }
             }
             .task(id: station.id) {
@@ -623,9 +642,11 @@ struct ChargingView: View {
     private func loadOutlets(for station: ChargingStation) async {
         loadingOutlets = true
         outletError = nil
+        let epochBefore = ChargingClient.shared.currentEpoch()
         do {
             let list = try await ChargingClient.shared.loadOutletStatuses(stationId: station.id)
             outlets = list
+            outletsEpoch = epochBefore
             resolvePending(with: list, stationId: station.id)
         } catch let e as ChargingError where e.authExpired {
             handleAuthExpired(e.message)
@@ -636,7 +657,7 @@ struct ChargingView: View {
     }
 
     private func resolvePending(with list: [ChargingOutletStatus], stationId: Int64) {
-        guard let p = pendingAction, p.stationId == stationId,
+        guard var p = pendingAction, p.stationId == stationId,
               let cur = list.first(where: { $0.outletNo == p.outletNo }),
               cur.hardwareOnline == true,
               cur.availability == .available || cur.availability == .occupied else { return }
@@ -646,22 +667,29 @@ struct ChargingView: View {
         }
         switch p.kind {
         case .start:
-            if cur.availability == .occupied { pendingAction = nil }
+            if cur.availability == .occupied { pendingAction = nil; return }
         case .stop:
             if (cur.availability == .available && cur.recordId == nil)
                 || (cur.availability == .occupied && cur.recordId != p.recordId) {
-                pendingAction = nil
+                pendingAction = nil; return
             }
         }
+        p.unchangedChecks += 1
+        pendingAction = p
     }
 
     private func executeStart(outlet: ChargingOutletStatus, station: ChargingStation) async {
         guard actingOutletNo == nil, pendingAction == nil else { return }
         let live = outlets.first(where: { $0.outletNo == outlet.outletNo }) ?? outlet
+        let expectedEpoch = outletsEpoch
         actingOutletNo = live.outletNo
         defer { actingOutletNo = nil }
         do {
-            let res = try await ChargingClient.shared.startCharging(outlet: live, locationWgs84: station.locationWgs84 ?? queryLocation)
+            let res = try await ChargingClient.shared.startCharging(
+                outlet: live,
+                locationWgs84: station.locationWgs84 ?? queryLocation,
+                expectedEpoch: expectedEpoch
+            )
             pendingAction = PendingAction(kind: .start, stationId: station.id, outletNo: live.outletNo, recordId: res.recordId, accepted: true, message: res.message)
             app.toast(res.message)
         } catch let e as ChargingError where e.authExpired {
@@ -678,12 +706,17 @@ struct ChargingView: View {
 
     private func executeStop(outlet: ChargingOutletStatus, station: ChargingStation) async {
         guard actingOutletNo == nil, pendingAction == nil else { return }
-        let live = outlets.first(where: { $0.outletNo == outlet.outletNo }) ?? outlet
-        guard let rid = live.recordId, rid > 0 else { return }
+        guard let live = outlets.first(where: { $0.outletNo == outlet.outletNo }),
+              live.isCurrentUserCharging,
+              let rid = live.recordId, rid > 0, rid == outlet.recordId else {
+            outletError = "插座状态已变化，请刷新后再核对"
+            return
+        }
+        let expectedEpoch = outletsEpoch
         actingOutletNo = live.outletNo
         defer { actingOutletNo = nil }
         do {
-            let msg = try await ChargingClient.shared.stopCharging(recordId: rid)
+            let msg = try await ChargingClient.shared.stopCharging(recordId: rid, expectedEpoch: expectedEpoch)
             pendingAction = PendingAction(kind: .stop, stationId: station.id, outletNo: live.outletNo, recordId: rid, accepted: true, message: msg)
             app.toast(msg)
         } catch let e as ChargingError where e.authExpired {
@@ -702,7 +735,11 @@ struct ChargingView: View {
         ChargingClient.shared.clearSession()
         session = ChargingClient.shared.currentSession()
         account = nil
+        outlets = []
+        pendingStartOutlet = nil
+        pendingStopOutlet = nil
         pendingAction = nil
+        outletsEpoch = ChargingClient.shared.currentEpoch()
         app.toast(msg)
         showLoginSheet = true
     }

@@ -12,7 +12,6 @@ struct ElectricityView: View {
             AppBackdrop().ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    headerCard
                     configCard
                     if let err = model.errorMessage { banner(err, isError: true) }
                     if let info = model.infoMessage { banner(info, isError: false) }
@@ -27,7 +26,6 @@ struct ElectricityView: View {
                     } else if !model.loading {
                         emptyHintCard
                     }
-                    footnote
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -61,14 +59,9 @@ struct ElectricityView: View {
     private var configCard: some View {
         GlassCard(padding: 16, cornerRadius: 24) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Pill(text: "吉安职业技术学院", icon: "building.columns.fill", color: app.accentColor)
-                    Pill(text: "学校编码 3109", color: Color(hex: 0x0891B2))
-                    Spacer(minLength: 0)
-                }
                 HStack(spacing: 12) {
                     IconBadge(icon: "person.text.rectangle.fill", color: app.accentColor, size: 34)
-                    TextField("学号（完美校园绑定的学号）", text: $model.accountInput)
+                    TextField("学号", text: $model.accountInput)
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -112,9 +105,6 @@ struct ElectricityView: View {
                 .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                 .disabled(model.loading)
                 .opacity(model.loading ? 0.75 : 1)
-
-                Text("只读查询：学号走 getbindroom → h5_getstuindexpage 读取完美校园「智能水电」已绑定的宿舍；不会绑定/修改任何房间，也不会发起充值。未填学号时可直接用房间验证码查单个房间。")
-                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -266,8 +256,6 @@ struct ElectricityView: View {
                 .buttonStyle(.plain)
                 .disabled(model.loading)
             }
-            Text("同一学号可能绑定多个房间或多块电表（含空调表）；点按其它电表即可切换当前查看的宿舍，数据会重新从完美校园读取。")
-                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -324,8 +312,6 @@ struct ElectricityView: View {
                     }
                 }
             }
-            Text("同一电表每天保留最近一次抄表；只统计相邻两次间隔 0.2～30 天且电量下降的区间来估算日均，充值导致的电量跳升会被忽略。")
-                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -353,11 +339,7 @@ struct ElectricityView: View {
         GlassCard(padding: 16, cornerRadius: 22) {
             HStack(spacing: 12) {
                 IconBadge(icon: "bolt.slash.fill", color: .secondary, size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("还没有电费数据").font(.subheadline.weight(.semibold))
-                    Text("填写学号后点「保存并查询电费」。首次会依次读取学号绑定的宿舍与每块电表的读数，请稍候。")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                Text("暂无电费数据").font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
             }
         }

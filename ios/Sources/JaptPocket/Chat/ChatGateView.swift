@@ -37,7 +37,6 @@ struct ChatGateView: View {
                     } else {
                         loadingCard
                     }
-                    rulesCard
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -61,11 +60,7 @@ struct ChatGateView: View {
         GlassCard(padding: 18, cornerRadius: 24) {
             HStack(spacing: 14) {
                 IconBadge(icon: "bubble.left.and.bubble.right.fill", color: app.accentColor, size: 52)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("吉职公共聊天室").font(.system(size: 19, weight: .heavy, design: .rounded))
-                    Text("轻松交流，友善发言 · 请勿发送账号密码等敏感信息")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                Text("吉职公共聊天室").font(.system(size: 19, weight: .heavy, design: .rounded))
                 Spacer(minLength: 0)
             }
         }
@@ -76,11 +71,7 @@ struct ChatGateView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "person.badge.key.fill", color: Color(hex: 0xE8710A), size: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("请先登录校园账号").font(.headline)
-                        Text("聊天室使用统一身份认证确认学号身份，登录后才能申请开通或进入聊天室。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("请先登录校园账号").font(.headline)
                 }
                 Button {
                     app.showLogin = true
@@ -184,7 +175,7 @@ struct ChatGateView: View {
             case .pending:
                 HStack(spacing: 8) {
                     Image(systemName: "hourglass").foregroundStyle(Color(hex: 0xE8710A))
-                    Text("申请正在审核中，请耐心等待").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    Text("审核中").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -205,7 +196,7 @@ struct ChatGateView: View {
                 } else {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "iphone.slash").foregroundStyle(Color(hex: 0xE8710A))
-                        Text("当前设备与申请开通时的设备不一致，无法进入。请使用原设备，或联系管理员处理。")
+                        Text("当前设备与绑定设备不一致")
                             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,7 +206,7 @@ struct ChatGateView: View {
             case .blacklisted:
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(Color(hex: 0xD93025))
-                    Text("当前学号已被限制使用聊天室，如有疑问请联系管理员。")
+                    Text("当前学号暂不可用")
                         .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -265,26 +256,26 @@ struct ChatGateView: View {
 
     private func statusTitle(_ access: ChatAccessResponse, _ status: ChatAccessStatus) -> String {
         switch status {
-        case .none: return "还未开通聊天室"
-        case .pending: return "申请已提交，等待管理员审核"
-        case .approved: return access.canChat ? "申请已通过，可以进入聊天室" : "申请已通过，但当前设备不匹配"
-        case .rejected: return "申请未通过"
-        case .blacklisted: return "聊天室暂不可用"
+        case .none: return "未开通"
+        case .pending: return "等待审核"
+        case .approved: return access.canChat ? "已通过" : "设备不匹配"
+        case .rejected: return "未通过"
+        case .blacklisted: return "不可用"
         }
     }
 
     private func statusMessage(_ access: ChatAccessResponse, _ status: ChatAccessStatus) -> String {
         switch status {
         case .none:
-            return "聊天室采用「学号申请 + 管理员审批」开通。提交申请后请等待管理员审核，通过后回到这里即可进入。"
+            return "需管理员审批后进入"
         case .pending:
-            return "管理员审核通过后即可进入聊天室。可随时点击刷新状态或下拉刷新查看进度。"
+            return "通过后即可进入"
         case .approved:
-            return access.canChat ? "已绑定当前设备，点击下方「进入聊天室」开始聊天。" : "该学号已在其它设备申请开通，同一学号只能绑定一台设备。"
+            return access.canChat ? "已绑定当前设备" : "该学号已绑定其他设备"
         case .rejected:
-            return access.rejectReason == nil ? "本次申请未通过，可以重新提交申请。" : "本次申请未通过，原因见下方审核意见，可重新提交申请。"
+            return "可重新提交申请"
         case .blacklisted:
-            return "当前学号无法使用聊天室。"
+            return "已限制使用"
         }
     }
 

@@ -131,8 +131,10 @@ struct BusView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(selectedCity?.name ?? "吉安") · \(locationLabel)")
                         .font(.subheadline.weight(.bold))
-                    Text(allLines.isEmpty ? "实时公交到站与线路查询" : "共收录 \(allLines.count) 条实时线路")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if !allLines.isEmpty {
+                        Text("\(allLines.count) 条线路")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 4)
                 Button {
@@ -285,7 +287,7 @@ struct BusView: View {
                 GlassCard(padding: 16) {
                     HStack(spacing: 10) {
                         Image(systemName: "location.slash").foregroundStyle(.secondary)
-                        Text(currentPoint == nil ? "点击右上「定位」获取当前城市附近站牌，或直接搜索线路。" : "附近暂未查询到实时站牌。")
+                        Text(currentPoint == nil ? "定位后查看附近站牌" : "附近暂无站牌")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

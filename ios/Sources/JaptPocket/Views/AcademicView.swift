@@ -137,8 +137,6 @@ struct AcademicView: View {
                     }
                 }
             }
-            Text("校历来自教务系统「校历查询」（Y210501）。课表周次与「第几周」均按此校历计算；如需纠正，可在 设置 → 课表与作息 中手动指定开学日期或总周数。")
-                .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4)
             Button {
                 Task { await loadCalendar() }
             } label: {
@@ -165,8 +163,8 @@ struct AcademicView: View {
                 HStack(spacing: 12) {
                     IconBadge(icon: "calendar", color: app.accentColor, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("暂未读取到官方校历").font(.headline)
-                        Text("当前使用本地学期设置：\(sem.label)，\(sem.startDate) 开学，共 \(sem.totalWeeks) 周")
+                        Text("未获取到官方校历").font(.headline)
+                        Text("\(sem.label) · \(sem.startDate) 开学 · 共 \(sem.totalWeeks) 周")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -187,11 +185,7 @@ struct AcademicView: View {
             GlassCard(padding: 18) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "list.bullet.rectangle", color: app.accentColor, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("本学期暂无选课记录").font(.headline)
-                        Text("选课名单来自教务「我的选课」（N255010），以学校实时数据为准")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("本学期暂无选课").font(.headline)
                     Spacer(minLength: 0)
                 }
             }
@@ -290,9 +284,9 @@ struct AcademicView: View {
                         if let e = warningsError {
                             Text(e).font(.caption).foregroundStyle(Color(hex: 0xD93025)).fixedSize(horizontal: false, vertical: true)
                         } else if warnings.isEmpty {
-                            Text("状态正常，暂无学业预警").font(.caption).foregroundStyle(.secondary)
+                            Text("暂无学业预警").font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("发现 \(warnings.count) 条学业预警，请及时关注").font(.caption).foregroundStyle(Color(hex: 0xE8710A))
+                            Text("\(warnings.count) 条学业预警").font(.caption).foregroundStyle(Color(hex: 0xE8710A))
                         }
                     }
                     Spacer(minLength: 0)
@@ -336,11 +330,7 @@ struct AcademicView: View {
         let p = app.profile
         return GlassCard(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("学籍档案").font(.subheadline.weight(.bold))
-                    Spacer()
-                    Text("来自教务公开信息").font(.caption2).foregroundStyle(.tertiary)
-                }
+                Text("学籍档案").font(.subheadline.weight(.bold))
                 if p.hasAcademicInfo {
                     VStack(spacing: 9) {
                         if !p.name.isEmpty { DetailRow(label: "姓名", value: p.name) }
@@ -354,7 +344,7 @@ struct AcademicView: View {
                         if !p.status.isEmpty { DetailRow(label: "学籍状态", value: p.status) }
                     }
                 } else {
-                    Text("暂无学籍档案，同步课表后会自动补全姓名、学院、专业与班级。")
+                    Text("暂无学籍档案")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -392,10 +382,7 @@ struct AcademicView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "calendar.badge.clock", color: app.accentColor, size: 46)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("登录后查看校历与选课").font(.headline)
-                        Text("官方校历、已选课程与学分、学业预警与评教状态").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("请先登录").font(.headline)
                 }
                 Button("去登录") { app.showLogin = true }
                     .buttonStyle(PrimaryButtonStyle(color: app.accentColor))

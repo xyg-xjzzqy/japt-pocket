@@ -8,6 +8,7 @@ struct QzxyWaterView: View {
     @StateObject private var model = QzxyModel()
     @State private var macInput = ""
     @State private var showLogoutConfirm = false
+    @State private var pendingCloudStartDevice: QzxyDevice?
     @State private var bleSheetDevice: QzxyDevice?
     @State private var showBleScan = false
     @State private var showQrScanner = false
@@ -39,11 +40,44 @@ struct QzxyWaterView: View {
         }
         .alert("退出趣智账号", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
-            Button("退出", role: .destructive) {
+            Button(model.hasActiveOrders ? "仍要退出" : "退出", role: .destructive) {
                 withAnimation { model.logout() }
             }
         } message: {
-            Text("退出后将清除本机保存的趣智登录状态、设备列表、钱包与订单缓存。")
+            if model.hasActiveOrders {
+                Text("当前仍有未结算订单，请先关阀结算后再退出，以免丢失预扣退款记录。")
+            }
+        }
+        .alert("确认启动设备？", isPresented: Binding(
+            get: { pendingCloudStartDevice != nil },
+            set: { if !$0 { pendingCloudStartDevice = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingCloudStartDevice = nil }
+            Button("确认启动") {
+                if let dev = pendingCloudStartDevice {
+                    pendingCloudStartDevice = nil
+                    Task { await model.start(device: dev) }
+                }
+            }
+        } message: {
+            if let dev = pendingCloudStartDevice {
+                Text("即将开启「\(dev.deviceName)」，将按平台规则预扣计费。")
+            }
+        }
+        .alert("水表正在出水", isPresented: Binding(
+            get: { model.occupiedBlePrompt != nil },
+            set: { if !$0 { model.occupiedBlePrompt = nil } }
+        )) {
+            Button("取消", role: .cancel) { model.occupiedBlePrompt = nil }
+            Button("强制关阀并结算", role: .destructive) {
+                if let prompt = model.occupiedBlePrompt {
+                    Task { await model.forceStopOccupiedBleMeter(prompt) }
+                }
+            }
+        } message: {
+            if let prompt = model.occupiedBlePrompt {
+                Text("检测到「\(prompt.device.deviceName)」正在出水但本机无计时记录，是否立即关阀并结算？")
+            }
         }
         .sheet(item: $bleSheetDevice) { device in
             QzxyBleSheet(model: model, device: device)
@@ -75,11 +109,7 @@ struct QzxyWaterView: View {
             GlassCard(padding: 18, cornerRadius: 24) {
                 HStack(spacing: 14) {
                     IconBadge(icon: "drop.fill", color: Color(hex: 0x0891B2), size: 52)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("趣智热水").font(.system(size: 19, weight: .heavy, design: .rounded))
-                        Text("手机号 + 短信验证码登录趣智校园账号，查看钱包、账单并控制云端热水设备")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("趣智热水").font(.system(size: 19, weight: .heavy, design: .rounded))
                     Spacer(minLength: 0)
                 }
             }
@@ -145,15 +175,6 @@ struct QzxyWaterView: View {
             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
             .disabled(!model.canLogin)
             .opacity(model.canLogin ? 1 : 0.6)
-
-            GlassCard(padding: 16, cornerRadius: 22) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ruleRow("1.circle.fill", "未注册的手机号验证通过后将自动注册并登录")
-                    ruleRow("2.circle.fill", "登录后扫码或输入设备贴纸上的 12 位 MAC 地址即可绑定设备")
-                    ruleRow("3.circle.fill", "云端设备可在 App 内直接启停结算；蓝牙水表（isBle）靠近后可通过「蓝牙开启」连接开阀，停止时自动关阀、采集消费数据、上传结算并写回清表")
-                    ruleRow("lock.shield.fill", "登录凭证保存在系统钥匙串；所有请求直连趣智校园官方接口")
-                }
-            }
         }
     }
 
@@ -178,7 +199,7 @@ struct QzxyWaterView: View {
         } label: {
             HStack(spacing: 6) {
                 if model.busy == "refresh" { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
-                Text(model.busy == "refresh" ? "正在刷新…" : "刷新余额、账单与设备状态")
+                Text(model.busy == "refresh" ? "正在刷新…" : "刷新")
             }
             .font(.footnote.weight(.bold))
             .foregroundStyle(app.accentColor)
@@ -278,8 +299,6 @@ struct QzxyWaterView: View {
                 }
                 .buttonStyle(PrimaryButtonStyle(color: Color(hex: 0xD93025)))
                 .disabled(model.isBusy)
-                Text("停止会先关阀，再轮询确认设备空闲并查询消费金额；网络异常时请到设备现场确认，切勿重复关水。")
-                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -304,9 +323,9 @@ struct QzxyWaterView: View {
                     .font(.caption2).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                 if active.isPending {
-                    Text(active.pending == QzxyModel.blePendingStartUnconfirmed
-                         ? "上次开阀未收到水表明确应答，水表可能已开始出水。请靠近水表点击「刷新水表状态」确认，切勿重复开启。"
-                         : "上次关阀未收到水表明确应答。请靠近水表点击「刷新水表状态」确认，切勿盲目重复关阀。")
+                    Text(active.needsStartVoidIfIdle
+                         ? "开阀待确认，请靠近水表刷新状态"
+                         : "关阀待确认，请靠近水表刷新状态")
                         .font(.caption).foregroundStyle(Color(hex: 0xE8710A)).fixedSize(horizontal: false, vertical: true)
                 }
                 if let p = model.bleProgress, model.busy == "ble-refresh" || model.busy == "ble-stop" {
@@ -348,23 +367,17 @@ struct QzxyWaterView: View {
                     .buttonStyle(.plain)
                     .disabled(model.isBusy)
                 }
-                Text("点「关阀停止」会依次：关阀 → 断开重连 → 采集消费数据 → 上传账单结算 → 写回清表并确认空闲；完成后显示本次消费。中途失败会保留待确认状态，靠近水表点「刷新水表状态」可继续结算。")
-                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// 主入口：像 Android 端一样直接扫描周围蓝牙水表并开启（无需先在设备列表里查找）。
     private var scanEntryButton: some View {
         Button {
             showBleScan = true
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 18, weight: .semibold))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("扫描周围蓝牙开热水").font(.subheadline.weight(.bold))
-                    Text("靠近水表 → 自动识别 → 一键开阀，无需先查设备").font(.caption2).opacity(0.88)
-                }
+                Text("扫描周围蓝牙开热水").font(.subheadline.weight(.bold))
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.caption.weight(.bold))
             }
@@ -438,8 +451,6 @@ struct QzxyWaterView: View {
                         .buttonStyle(.plain)
                         .disabled(macInput.trimmed.isEmpty || model.isBusy)
                     }
-                    Text("可粘贴扫码得到的设备链接（自动识别其中的 MAC），或手动输入 12 位 MAC 地址。")
-                        .font(.caption2).foregroundStyle(.tertiary)
                 }
             }
 
@@ -447,10 +458,7 @@ struct QzxyWaterView: View {
                 GlassCard(padding: 16, cornerRadius: 22) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "drop.triangle.fill", color: .secondary, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("还没有绑定设备").font(.subheadline.weight(.semibold))
-                            Text("扫描热水设备贴纸上的二维码，或输入设备 MAC 地址后查询添加").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("暂无设备").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                 }
@@ -461,7 +469,7 @@ struct QzxyWaterView: View {
                         isActive: model.activeDeviceMac == device.macPlain,
                         isBleActive: model.bleActive?.device.macPlain == device.macPlain,
                         busy: model.busy,
-                        onStart: { Task { await model.start(device: device) } },
+                        onStart: { pendingCloudStartDevice = device },
                         onStop: { Task { await model.stop() } },
                         onBleStart: { bleSheetDevice = device },
                         onRemove: { model.removeDevice(device) }

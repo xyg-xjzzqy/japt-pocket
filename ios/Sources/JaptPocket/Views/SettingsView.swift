@@ -79,8 +79,6 @@ struct SettingsView: View {
         .confirmationDialog("清除离线缓存？", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("清除课表、成绩与档案缓存", role: .destructive) { app.clearOfflineCache() }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("不会退出登录，也不会删除倒计时；下次刷新会重新从教务同步。")
         }
     }
 
@@ -106,7 +104,6 @@ struct SettingsView: View {
                 IconBadge(icon: "paintpalette.fill", color: Color(hex: 0xE8710A), size: 34)
                 Text("强调色").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("点击立即全局生效").font(.caption2).foregroundStyle(.tertiary)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 12) {
                 ForEach(AppPrefs.accentChoices, id: \.key) { c in
@@ -163,7 +160,7 @@ struct SettingsView: View {
     private var timetableSection: some View {
         sectionCard("课表与作息") {
             toggleRow(icon: "calendar.circle.fill", tint: Color(hex: 0x2563EB), title: "手动指定开学日期",
-                      subtitle: "关闭时优先跟随教务官方校历", isOn: manualStartBinding)
+                      isOn: manualStartBinding)
             if manualStart {
                 rowDivider()
                 HStack(spacing: 12) {
@@ -186,8 +183,7 @@ struct SettingsView: View {
                        selection: presetBinding)
             rowDivider()
             toggleRow(icon: "calendar.badge.exclamationmark", tint: Color(hex: 0x0891B2), title: "课表显示周末",
-                      subtitle: "关闭后周视图只显示周一至周五", isOn: showWeekendBinding)
-            footnote("未手动指定时，优先采用教务官方校历（Y210501）返回的开学日期与总周数。")
+                      isOn: showWeekendBinding)
         }
     }
 
@@ -219,11 +215,10 @@ struct SettingsView: View {
     private var syncSection: some View {
         sectionCard("同步与数据") {
             toggleRow(icon: "arrow.triangle.2.circlepath", tint: app.accentColor, title: "启动后自动同步",
-                      subtitle: "打开 App 时自动刷新课表与成绩", isOn: autoSyncBinding)
+                      isOn: autoSyncBinding)
             rowDivider()
             toggleRow(icon: "bell.badge.fill", tint: Color(hex: 0xE11D48), title: "上课提醒",
-                      subtitle: "课前 15 分钟 · 系统本地通知 · 随课表自动重排", isOn: reminderBinding)
-            footnote("上课提醒会为未来 7 天的课程排定系统通知，需允许通知并已同步课表；每次同步课表后自动重排。")
+                      subtitle: "课前 15 分钟提醒", isOn: reminderBinding)
             rowDivider()
             Button {
                 Task { await app.refreshAll() }

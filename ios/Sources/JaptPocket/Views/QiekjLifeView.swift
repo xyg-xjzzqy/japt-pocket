@@ -54,9 +54,11 @@ struct QiekjLifeView: View {
         }
         .alert("退出胖乖账号", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
-            Button("退出", role: .destructive) { withAnimation { model.logout() } }
+            Button(model.hasPendingFinancialState ? "仍要退出" : "退出", role: .destructive) { withAnimation { model.logout() } }
         } message: {
-            Text("退出后将清除本机保存的登录 Token、账户快照、设备与订单缓存。")
+            if model.hasPendingFinancialState {
+                Text("当前存在未完成订单，请先结束并核对账单后再退出。")
+            }
         }
     }
 
@@ -67,11 +69,7 @@ struct QiekjLifeView: View {
             GlassCard(padding: 18, cornerRadius: 24) {
                 HStack(spacing: 14) {
                     IconBadge(icon: "washer.fill", color: Color(hex: 0x7C3AED), size: 52)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("胖乖生活").font(.system(size: 19, weight: .heavy, design: .rounded))
-                        Text("校园洗衣、洗鞋、烘干、饮水、淋浴与吹风设备。手机号短信登录，或从 Android 端导入登录 Token。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("胖乖生活").font(.system(size: 19, weight: .heavy, design: .rounded))
                     Spacer(minLength: 0)
                 }
             }
@@ -141,8 +139,8 @@ struct QiekjLifeView: View {
                     HStack(spacing: 8) {
                         IconBadge(icon: "key.horizontal.fill", color: Color(hex: 0x0891B2), size: 34)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("从 Android 端导入登录 Token").font(.subheadline.weight(.semibold))
-                            Text("粘贴 Android 端导出的 Token 或 qiekj-login:1|… 迁移串").font(.caption2).foregroundStyle(.secondary)
+                            Text("导入登录 Token").font(.subheadline.weight(.semibold))
+                            Text("粘贴 Token 或迁移串").font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                     }
@@ -166,15 +164,6 @@ struct QiekjLifeView: View {
                     }
                 }
             }
-
-            GlassCard(padding: 16, cornerRadius: 22) {
-                VStack(alignment: .leading, spacing: 9) {
-                    ruleRow("1.circle.fill", "未注册的手机号验证通过后将自动注册并登录胖乖账号")
-                    ruleRow("2.circle.fill", "登录后扫描/粘贴设备二维码、NQT/SN 或纯 SN 码即可绑定设备，并查看可用档位与费率")
-                    ruleRow("3.circle.fill", "设备可用：饮水机/淋浴后付解锁，结束用水自动核对账单并扣款一次；洗衣机/洗鞋机/烘干机/吹风机/充电桩下单后自动支付并启动。余额不足的待支付订单可手动重试支付或复制订单号到官方小程序支付宝直付")
-                    ruleRow("lock.shield.fill", "登录 Token 保存在系统钥匙串；请求按官方 App 同款签名直连胖乖服务")
-                }
-            }
         }
     }
 
@@ -196,7 +185,7 @@ struct QiekjLifeView: View {
         } label: {
             HStack(spacing: 6) {
                 if model.busy == "refresh" { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
-                Text(model.busy == "refresh" ? "正在刷新…" : "刷新账户、设备与订单")
+                Text(model.busy == "refresh" ? "正在刷新…" : "刷新")
             }
             .font(.footnote.weight(.bold))
             .foregroundStyle(app.accentColor)
@@ -206,8 +195,6 @@ struct QiekjLifeView: View {
         }
         .buttonStyle(.plain)
         .disabled(model.isBusy)
-        Text("支持：饮水机/淋浴后付解锁与结束自动结算；洗衣机/洗鞋机/烘干机/吹风机/充电桩 下单 → 自动支付 → 启动。余额不足的待支付订单可在本页手动重试支付，或复制订单号到胖乖官方小程序用支付宝直付。")
-            .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4).fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - 使用中 / 支付结果
@@ -245,8 +232,35 @@ struct QiekjLifeView: View {
                     Text("订单号 \(run.orderNo)").font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
                 }
                 if run.stopPendingConfirmation {
-                    Text(model.lastStopResult?.message.isEmpty == false ? (model.lastStopResult?.message ?? "") : "上一次停止或结算结果仍在核对中，请勿重复停止或支付；稍后下拉刷新订单列表查看结果。")
+                    Text(model.lastStopResult?.message.isEmpty == false ? (model.lastStopResult?.message ?? "") : "结算核对中，请稍后刷新")
                         .font(.caption).foregroundStyle(Color(hex: 0xE8710A)).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await model.reconcilePendingStop() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if model.busy == "reconcile" { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                                Text("核对状态")
+                            }
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(app.accentColor))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isBusy)
+
+                        Button("已核对清除") {
+                            model.dismissPendingStopAfterManualCheck()
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.07)))
+                        .buttonStyle(.plain)
+                        .disabled(model.isBusy)
+                    }
                 } else {
                     Button {
                         Task { await model.stopActiveRun() }
@@ -263,10 +277,6 @@ struct QiekjLifeView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isBusy)
-                    Text(run.device.category == .shower
-                         ? "结束时会下发淋浴远程结束指令，随后核对后付账单并自动用余额/小票扣款一次。"
-                         : "结束后会确认设备停水 → 生成并核对后付账单 → 自动用余额/小票扣款一次。中途任何一步不确定都会保留本卡片待核对，不会重复扣款。")
-                        .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -303,13 +313,11 @@ struct QiekjLifeView: View {
                     } label: {
                         HStack(spacing: 6) {
                             if model.busy == "pay" { ProgressView().tint(.white).scaleEffect(0.8) } else { Image(systemName: "creditcard.fill") }
-                            Text(model.busy == "pay" ? "正在重试支付…" : "手动重试余额/小票支付")
+                            Text(model.busy == "pay" ? "正在重试支付…" : "重试余额支付")
                         }
                         .font(.footnote.weight(.bold)).foregroundStyle(.white).frame(maxWidth: .infinity).padding(.vertical, 11)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(app.accentColor))
                     }.buttonStyle(.plain).disabled(model.isBusy)
-                    Text("只在上一轮明确未扣款时提供；同一订单只尝试一次统一通道（prePay → pay），失败不会循环或换通道。")
-                        .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
                 if p.canRetryStartManually {
                     Button {
@@ -322,8 +330,6 @@ struct QiekjLifeView: View {
                         .font(.footnote.weight(.bold)).foregroundStyle(.white).frame(maxWidth: .infinity).padding(.vertical, 11)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(hex: 0x7C3AED)))
                     }.buttonStyle(.plain).disabled(model.isBusy)
-                    Text("已确认扣款，仅查询设备状态并按需补发一次启动指令，绝不再次支付。")
-                        .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -410,10 +416,7 @@ struct QiekjLifeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     IconBadge(icon: "qrcode.viewfinder", color: app.accentColor, size: 36)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("添加胖乖设备").font(.subheadline.weight(.semibold))
-                        Text("粘贴设备二维码链接 / NQT / SN / 纯 SN 码，或从 Android 端复制）。").font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Text("添加胖乖设备").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                 }
                 HStack(spacing: 8) {
@@ -480,10 +483,7 @@ struct QiekjLifeView: View {
                 GlassCard(padding: 16, cornerRadius: 22) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "washer.fill", color: .secondary, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("还没有常用设备").font(.subheadline.weight(.semibold))
-                            Text("在上方粘贴设备二维码链接 / SN 添加设备，添加后会同步到胖乖账号").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("暂无设备").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                 }
@@ -617,6 +617,7 @@ struct QiekjInspectSheet: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: QiekjModel
+    @State private var pendingStart: (device: QiekjDevice, sku: QiekjSkuOption)?
 
     var body: some View {
         NavigationStack {
@@ -633,26 +634,42 @@ struct QiekjInspectSheet: View {
                                 if let err = model.errorMessage { sheetBanner(err, isError: true) }
                                 if let info = model.infoMessage { sheetBanner(info, isError: false) }
                                 skuSection(device, skus)
-                            case .unpaid(_, let orderNo, _, let message):
+                            case .unpaid(_, let orderNo, let orderId, let message):
                                 GlassCard(padding: 16, cornerRadius: 24) {
-                                    VStack(alignment: .leading, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 10) {
                                         HStack(spacing: 10) {
                                             IconBadge(icon: "exclamationmark.triangle.fill", color: Color(hex: 0xE8710A), size: 40)
                                             Text("存在未支付订单").font(.headline)
                                         }
                                         Text(message).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                                         if !orderNo.isEmpty {
-                                            Text("订单号：\(orderNo)").font(.caption).foregroundStyle(.secondary)
+                                            HStack(spacing: 6) {
+                                                Text("订单号：\(orderNo)").font(.caption).foregroundStyle(.secondary)
+                                                Button("复制") {
+                                                    UIPasteboard.general.string = orderNo
+                                                    model.infoMessage = "已复制订单号"
+                                                }
+                                                .font(.caption.weight(.bold)).foregroundStyle(app.accentColor)
+                                                .buttonStyle(.plain)
+                                            }
+                                            Button {
+                                                Task { await model.settleUnpaidOrder(orderNo: orderNo, orderId: orderId) }
+                                            } label: {
+                                                Text(model.busy == "pay" ? "结清中…" : "使用余额结清")
+                                                    .font(.footnote.weight(.bold)).foregroundStyle(.white)
+                                                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(app.accentColor))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(model.isBusy)
                                         }
-                                        Text("请先在 Android 端或胖乖官方小程序结清未支付订单，再回到这里查看档位。")
-                                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }
                         } else {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("正在读取设备详情与档位…").font(.subheadline).foregroundStyle(.secondary)
+                                Text("加载中…").font(.subheadline).foregroundStyle(.secondary)
                             }
                             .padding(.top, 40)
                             .frame(maxWidth: .infinity)
@@ -667,6 +684,30 @@ struct QiekjInspectSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
+                }
+            }
+            .alert("确认启动设备？", isPresented: Binding(
+                get: { pendingStart != nil },
+                set: { if !$0 { pendingStart = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingStart = nil }
+                Button("确认启动") {
+                    if let target = pendingStart {
+                        pendingStart = nil
+                        Task {
+                            await model.startDevice(device: target.device, sku: target.sku)
+                            if model.activeRun != nil || model.prepayOutcome != nil || model.errorMessage == nil {
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+            } message: {
+                if let target = pendingStart {
+                    let isPostpay = target.device.category == .water || target.device.category == .shower
+                    Text(isPostpay
+                         ? "启动「\(target.device.goodsName) · \(target.sku.name)」，结束用水后结算。"
+                         : "启动「\(target.device.goodsName) · \(target.sku.name)」，将自动扣款 ¥\(target.sku.priceYuan)。")
                 }
             }
         }
@@ -751,12 +792,7 @@ struct QiekjInspectSheet: View {
                             }
                             if sku.available {
                                 Button {
-                                    Task {
-                                        await model.startDevice(device: device, sku: sku)
-                                        if model.activeRun != nil || model.prepayOutcome != nil || model.errorMessage == nil {
-                                            dismiss()
-                                        }
-                                    }
+                                    pendingStart = (device, sku)
                                 } label: {
                                     HStack(spacing: 4) {
                                         if model.busy == "start" { ProgressView().tint(.white).scaleEffect(0.7) } else { Image(systemName: "play.fill").font(.caption2) }
@@ -775,13 +811,6 @@ struct QiekjInspectSheet: View {
                             Divider().opacity(0.5).padding(.leading, 62)
                         }
                     }
-                }
-            }
-            GlassCard(padding: 14, cornerRadius: 20) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill").foregroundStyle(app.accentColor)
-                    Text("以上为设备当前上报的档位与费率。点档位右侧「启动」：饮水机/淋浴为后付解锁（结束用水后在首页卡片点结束，自动核对账单并扣款一次）；洗衣机/洗鞋机/烘干机/吹风机/充电桩为先下单并自动支付、再启动设备。")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

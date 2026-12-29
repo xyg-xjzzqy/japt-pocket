@@ -73,14 +73,12 @@ struct ToolsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    banner
                     ForEach(ToolCatalog.sections) { section in
                         sectionView(section)
                     }
-                    footer
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
+                .padding(.top, 8)
                 .padding(.bottom, 30)
             }
             .background(AppBackdrop().ignoresSafeArea())
@@ -180,22 +178,13 @@ struct ComingSoonView: View {
             VStack(spacing: 16) {
                 IconBadge(icon: icon, color: app.accentColor, size: 78)
                 Text(title).font(.system(size: 24, weight: .heavy, design: .rounded))
-                Pill(text: "即将上线 · 正在适配 iOS 端", icon: "hammer.fill", color: Color(hex: 0xE8710A))
+                Pill(text: "即将上线", icon: "hammer.fill", color: Color(hex: 0xE8710A))
                 Text(summary)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(4)
                     .padding(.horizontal, 12)
-                GlassCard(padding: 14) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle.fill").foregroundStyle(app.accentColor)
-                        Text("该功能在 Android 端已经上线。iOS 端会按「学业 → 生活 → 交通 → 校园服务 → 交流」的优先级逐步接入，已实现的协议解析与账号体系可以直接复用。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
             }
             .padding(.horizontal, 24)
         }

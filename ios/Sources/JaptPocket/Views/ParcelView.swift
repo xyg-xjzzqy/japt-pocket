@@ -114,7 +114,7 @@ struct ParcelView: View {
             }
             Button("取消", role: .cancel) { logoutPlatform = nil }
         } message: {
-            Text("仅清除本机该快递平台的独立会话与缓存包裹。")
+            Text("清除本机该平台登录与缓存。")
         }
         .task {
             credentials = ParcelCredentialStore.shared.allCredentials()
@@ -141,11 +141,11 @@ struct ParcelView: View {
                 HStack {
                     IconBadge(icon: "shippingbox.fill", color: app.accentColor, size: 42)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("我的快递汇总").font(.headline)
-                        Text(lastUpdatedAt > 0
-                             ? "更新于 \(ParcelDateUtil.relativeTimeText(epochMs: Int64(lastUpdatedAt * 1000)))"
-                             : "支持拼多多、淘宝菜鸟、京东、顺丰独立登录")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text("我的快递").font(.headline)
+                        if lastUpdatedAt > 0 {
+                            Text("更新于 \(ParcelDateUtil.relativeTimeText(epochMs: Int64(lastUpdatedAt * 1000)))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     if Date().timeIntervalSince1970 < rateLimitCooldownUntil {
@@ -268,7 +268,7 @@ struct ParcelView: View {
         GlassCard(padding: 12, cornerRadius: 16) {
             HStack(spacing: 8) {
                 Image(systemName: "info.circle.fill").foregroundStyle(Color(hex: 0xC81623))
-                Text("京东仅支持取件身份码展示，暂不提供包裹列表同步。")
+                Text("京东仅支持取件身份码")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -302,9 +302,7 @@ struct ParcelView: View {
                 GlassCard(padding: 24, cornerRadius: 24) {
                     VStack(spacing: 10) {
                         IconBadge(icon: "shippingbox", color: app.accentColor, size: 52)
-                        Text("尚未添加快递平台账号").font(.headline)
-                        Text("点击上方任意平台卡片「登录」，所有凭据仅保存在本机钥匙串，与校园账号完全隔离。")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text("未登录快递账号").font(.headline)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -550,7 +548,7 @@ private struct ParcelIdentitySheet: View {
                                     .font(.system(size: 16, weight: .bold, design: .monospaced))
                                     .textSelection(.enabled)
                                 if c.isOfflinePseudoDynamic {
-                                    Text("离线伪动态码 · 无需联网即可出示扫码")
+                                    Text("离线动态码")
                                         .font(.caption2).foregroundStyle(Color(hex: 0x059669))
                                 }
                                 HStack(spacing: 10) {

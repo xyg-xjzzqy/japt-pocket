@@ -11,6 +11,8 @@ final class QzxyModel: ObservableObject {
     @Published var activeOrder: QzxyActiveOrder?
     /// 蓝牙直连开启后的本机活跃订单（计时/待确认状态）。
     @Published var bleActive: QzxyBleActiveOrder?
+    /// 扫描/开启发现水表正在出水但本机无记录时，提示用户是否强制关阀结算。
+    @Published var occupiedBlePrompt: QzxyOccupiedBlePrompt?
     @Published var bleProgress: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
@@ -33,6 +35,7 @@ final class QzxyModel: ObservableObject {
 
     var isLoggedIn: Bool { session?.isLoggedIn == true }
     var isBusy: Bool { busy != nil }
+    var hasActiveOrders: Bool { activeOrder != nil || bleActive != nil }
     var canSendCode: Bool { busy == nil && smsCountdown == 0 && QzxyCrypto.isValidPhone(phone) }
     var canLogin: Bool { busy == nil && QzxyCrypto.isValidPhone(phone) && !smsCode.trimmed.isEmpty }
     var activeDeviceMac: String? { activeOrder?.device.macPlain }
@@ -71,18 +74,24 @@ final class QzxyModel: ObservableObject {
     private func saveWallet() { if let w = wallet { DiskStore.save(w, name: walletFile) } }
     private func saveActive() { if let a = activeOrder { DiskStore.save(a, name: activeFile) } }
 
-    private func clearAllLocal() {
+    /// 仅清除登录态（会话过期时调用）：保留未结算活跃订单与设备缓存，同账号重登后可继续结算/作废退款。
+    private func clearSessionOnly() {
         countdownTask?.cancel()
         QzxyBleCentral.shared.disconnect()
         session = nil
-        wallet = nil
-        devices = []
-        activeOrder = nil
-        bleActive = nil
         bleProgress = nil
         smsCountdown = 0
         KeychainStore.delete(service: keychainService, account: keychainAccount)
         DiskStore.delete(name: secureFallbackFile)
+    }
+
+    private func clearAllLocal() {
+        clearSessionOnly()
+        wallet = nil
+        devices = []
+        activeOrder = nil
+        bleActive = nil
+        occupiedBlePrompt = nil
         DiskStore.delete(name: devicesFile)
         DiskStore.delete(name: walletFile)
         DiskStore.delete(name: activeFile)
@@ -99,8 +108,9 @@ final class QzxyModel: ObservableObject {
     private func handle(_ error: Error) {
         if let e = error as? QzxyError {
             if e.isAuthExpired {
-                clearAllLocal()
-                errorMessage = e.message
+                let hadPending = hasActiveOrders
+                clearSessionOnly()
+                errorMessage = hadPending ? "\(e.message)（未结算订单已保留，请用同一手机号重新登录后继续结算）" : e.message
             } else {
                 errorMessage = e.message
             }
@@ -140,21 +150,33 @@ final class QzxyModel: ObservableObject {
         defer { busy = nil }
         do {
             let s = try await client.loginWithSms(phone: cleanPhone, smsCode: code)
-            // 新账号：彻底清理上一个账号的内存与磁盘缓存（含蓝牙活跃订单）再发布新会话
             QzxyBleCentral.shared.disconnect()
-            wallet = nil
-            devices = []
-            activeOrder = nil
-            bleActive = nil
             bleProgress = nil
-            DiskStore.delete(name: devicesFile)
-            DiskStore.delete(name: walletFile)
-            DiskStore.delete(name: activeFile)
-            DiskStore.delete(name: bleActiveFile)
+            // 同账号重登保留未结算活跃订单与设备列表，防止会话过期后丢失预扣 5 元结算/作废记录；切换不同账号才清缓存
+            let existingCloud = activeOrder ?? DiskStore.load(QzxyActiveOrder.self, name: activeFile)
+            let existingBle = bleActive ?? DiskStore.load(QzxyBleActiveOrder.self, name: bleActiveFile)
+            let sameCloud = existingCloud.flatMap { ($0.ownerKey.isEmpty || $0.ownerKey == s.ownerKey) ? $0 : nil }
+            let sameBle = existingBle.flatMap { ($0.ownerKey.isEmpty || $0.ownerKey == s.ownerKey) ? $0 : nil }
+            let isSameOwner = (sameCloud != nil || sameBle != nil)
+
+            if isSameOwner {
+                if var c = sameCloud { c.ownerKey = s.ownerKey; activeOrder = c; saveActive() } else { activeOrder = nil; DiskStore.delete(name: activeFile) }
+                if var b = sameBle { b.ownerKey = s.ownerKey; bleActive = b; saveBleActive() } else { bleActive = nil; DiskStore.delete(name: bleActiveFile) }
+                if devices.isEmpty { devices = DiskStore.load([QzxyDevice].self, name: devicesFile) ?? [] }
+            } else {
+                wallet = nil
+                devices = []
+                activeOrder = nil
+                bleActive = nil
+                DiskStore.delete(name: devicesFile)
+                DiskStore.delete(name: walletFile)
+                DiskStore.delete(name: activeFile)
+                DiskStore.delete(name: bleActiveFile)
+            }
             session = s
             saveSession()
             smsCode = ""
-            infoMessage = "登录成功"
+            infoMessage = (bleActive != nil || activeOrder != nil) ? "登录成功，已恢复未结算订单" : "登录成功"
             await refreshAllInternal(session: s)
         } catch {
             handle(error)
@@ -269,18 +291,20 @@ final class QzxyModel: ObservableObject {
         defer { busy = nil }
         do {
             let orderNo = try await client.startCloudDevice(session: s, device: device)
-            guard !orderNo.isEmpty else {
-                errorMessage = "设备启动结果未知，尚未确认订单号，请核对设备状态，切勿重复启动"
-                return
-            }
+            // 即使轮询未及时返回订单号，服务端已受理开阀预扣，必须先落地活跃订单以便后续停止/结算
             activeOrder = QzxyActiveOrder(
                 device: device,
                 orderNo: orderNo,
                 startedAtMillis: Int64(Date().timeIntervalSince1970 * 1000),
-                viaBle: false
+                viaBle: false,
+                ownerKey: s.ownerKey
             )
             saveActive()
-            infoMessage = "设备已开启，正在计时"
+            if orderNo.isEmpty {
+                errorMessage = "启动指令已发出但未确认订单号，已保留活跃订单，请核对设备状态后再停止，切勿重复启动"
+            } else {
+                infoMessage = "设备已开启，正在计时"
+            }
         } catch {
             handle(error)
         }
@@ -322,11 +346,13 @@ final class QzxyModel: ObservableObject {
     static let blePendingNone = "NONE"
     static let blePendingStartUnconfirmed = "START_UNCONFIRMED"
     static let blePendingStopUnconfirmed = "STOP_UNCONFIRMED"
+    static let blePendingStartAndStopUnconfirmed = "START_AND_STOP_UNCONFIRMED"
     private static let bleConsumptionMinBytes = 42
 
+    /// 绝不覆盖开阀待确认标记，否则水表空闲(state=0)时会跳过 bleFail 作废导致预扣 5 元无法退回。
     private func markBleStopPending(_ active: QzxyBleActiveOrder) {
         var updated = active
-        updated.pending = Self.blePendingStopUnconfirmed
+        updated.pending = active.needsStartVoidIfIdle ? Self.blePendingStartAndStopUnconfirmed : Self.blePendingStopUnconfirmed
         bleActive = updated
         saveBleActive()
     }
@@ -486,9 +512,13 @@ final class QzxyModel: ObservableObject {
                 }
                 return
             }
-            // ② 水表非空闲：通常在出水或上次未正常关水，拦截以免重复开阀
+            // ② 水表正在出水（state=1）但本机无活跃记录：提供强制关阀结算恢复入口，避免预扣 5 元持续计费
+            if qs.state == 1 {
+                occupiedBlePrompt = QzxyOccupiedBlePrompt(device: device, peripheralId: peripheralId, peripheralName: peripheralName)
+                throw QzxyError.business("水表正在出水（状态码 1），可选择强制关阀并结算以防止继续扣费")
+            }
             if qs.state != 0 {
-                throw QzxyError.business("水表当前非空闲（状态码 \(qs.state)），可能正在出水或上次未正常关水。若为本机蓝牙订单，请在订单卡片点「刷新水表状态」确认；否则请先确认现场状态")
+                throw QzxyError.business("水表当前非空闲（状态码 \(qs.state)），请先核对现场状态")
             }
 
             let randomLower = qs.randomNumber.lowercased()
@@ -503,12 +533,6 @@ final class QzxyModel: ObservableObject {
                 session: s, device: device, protocolType: qs.protocolType, randomNumberLower: randomLower,
                 macType: QzxyCrypto.macType(devType: qs.devType, a1: qs.a1), signature: signature
             )
-            guard let downBytes = QzxyBleFrame.fromHex(payload.downHex), !downBytes.isEmpty else {
-                throw QzxyError.parse("服务端返回的蓝牙费率包为空或格式异常")
-            }
-
-            bleProgress = "正在向水表下发开阀指令…"
-            let ack = await ble.writeRate(downData: downBytes)
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             func makeOrder(pending: String) -> QzxyBleActiveOrder {
                 QzxyBleActiveOrder(
@@ -522,9 +546,32 @@ final class QzxyModel: ObservableObject {
                     startedAtMillis: nowMs,
                     pending: pending,
                     peripheralId: peripheralId.uuidString,
-                    peripheralName: peripheralName
+                    peripheralName: peripheralName,
+                    ownerKey: s.ownerKey
                 )
             }
+
+            // 预写持久化（WAL）：服务端 bleRateOrder 已预扣 5 元，必须在写 0x21 之前落地 consumeDate！
+            bleActive = makeOrder(pending: Self.blePendingStartUnconfirmed)
+            saveBleActive()
+
+            guard let downBytes = QzxyBleFrame.fromHex(payload.downHex), !downBytes.isEmpty else {
+                var voided = false
+                if !payload.consumeDate.isEmpty,
+                   let sigFail = QzxyCrypto.signBleFail(loginCode: s.loginCode, telephone: s.telephone, consumeDate: payload.consumeDate) {
+                    voided = await client.bleFail(session: s, projectId: device.projectId, consumeDate: payload.consumeDate, signature: sigFail)
+                }
+                if voided {
+                    bleActive = nil
+                    saveBleActive()
+                    throw QzxyError.parse("服务端费率包格式异常，已自动作废本次预扣订单")
+                } else {
+                    throw QzxyError.parse("服务端费率包格式异常且作废上报失败，已保留待确认订单，请点「刷新水表状态」完成退款")
+                }
+            }
+
+            bleProgress = "正在向水表下发开阀指令…"
+            let ack = await ble.writeRate(downData: downBytes)
 
             switch ack {
             case .confirmed:
@@ -533,18 +580,23 @@ final class QzxyModel: ObservableObject {
                 keepConnected = true
                 infoMessage = "蓝牙水表已开阀，正在出水计时"
             case .rejected:
-                // 设备明确拒绝 = 明确未启动：沿用旧路径上报作废，不保留待确认订单。
+                // 设备明确拒绝 = 明确未启动：仅在 bleFail 明确受理时才清卡，否则保留待确认订单以防 5 元无法退回！
+                var voided = payload.consumeDate.isEmpty
                 if !payload.consumeDate.isEmpty,
                    let sigFail = QzxyCrypto.signBleFail(loginCode: s.loginCode, telephone: s.telephone, consumeDate: payload.consumeDate) {
-                    _ = await client.bleFail(session: s, projectId: device.projectId, consumeDate: payload.consumeDate, signature: sigFail)
+                    voided = await client.bleFail(session: s, projectId: device.projectId, consumeDate: payload.consumeDate, signature: sigFail)
                 }
-                throw QzxyError.network("设备明确拒绝开阀（未启动），已尝试上报作废，请核对水表状态后重试")
+                if voided {
+                    bleActive = nil
+                    saveBleActive()
+                    throw QzxyError.network("水表拒绝开阀（未启动），已作废本次预扣订单，请核对后重试")
+                } else {
+                    throw QzxyError.network("水表拒绝开阀，但作废上报暂未受理；已保留待确认订单，请网络恢复后点「刷新水表状态」退回预扣")
+                }
             case .unknown:
-                // ACK 超时/断连/取消/空载荷：设备可能已经出水，绝不上报作废，保存为待确认订单。
-                bleActive = makeOrder(pending: Self.blePendingStartUnconfirmed)
-                saveBleActive()
+                // ACK 超时/断连/取消：已提前持久化为 START_UNCONFIRMED，绝不上报作废。
                 keepConnected = true
-                infoMessage = "开阀结果待确认：未收到水表明确应答，水表可能已开始出水。已保留待确认订单，请靠近水表点击「刷新水表状态」确认，切勿重复开水"
+                infoMessage = "开阀结果待确认，已保留订单，请靠近水表点「刷新水表状态」确认"
             }
         } catch {
             handle(error)
@@ -590,20 +642,19 @@ final class QzxyModel: ObservableObject {
                     infoMessage = "水表确认正在出水，计时继续"
                 }
             } else if qs.state == 0 {
-                if active.pending == Self.blePendingStartUnconfirmed {
+                if active.needsStartVoidIfIdle {
                     try await reportVoidForNotStarted(s: s, projectId: active.device.projectId, consumeDate: active.consumeDate)
                     bleActive = nil
                     saveBleActive()
-                    infoMessage = "已确认上次开阀未启动，未生效订单已作废并清除待确认状态"
+                    infoMessage = "已确认水表未启动，预扣订单已作废退回"
                 } else if active.pending == Self.blePendingStopUnconfirmed {
                     bleActive = nil
                     saveBleActive()
-                    infoMessage = "已确认水表已停止且无消费记录，已清除进行中状态"
+                    infoMessage = "已确认水表已停止且无待结算记录"
                 } else {
-                    // 正常进行中却确认空闲：设备已被现场关阀/自动停水；无待结算记录则结束本地计时
                     bleActive = nil
                     saveBleActive()
-                    infoMessage = "水表已停止出水（状态空闲），已结束本地计时；如有消费请稍后核对账单"
+                    infoMessage = "水表已停止出水（空闲），请稍后核对账单"
                 }
             } else if qs.state == 3 || qs.state == 6 {
                 bleProgress = "检测到待结算记录，正在采集账单…"
@@ -627,7 +678,26 @@ final class QzxyModel: ObservableObject {
         }
     }
 
-    /// 蓝牙关阀并结算：0x22 关阀 → 断开重连 → 轮询状态 → 0x85 采集 → 上传结算 → AES 解密 clData → 0x86 写回 → 查询确认空闲。
+    /// 强制关阀并结算本机无记录但现场正在出水（state=1）的水表，防止持续计费/丢失预扣。
+    func forceStopOccupiedBleMeter(_ prompt: QzxyOccupiedBlePrompt) async {
+        occupiedBlePrompt = nil
+        guard let s = session, s.isLoggedIn, busy == nil else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        bleActive = QzxyBleActiveOrder(
+            device: prompt.device,
+            orderNo: "RECOVER_\(nowMs)",
+            consumeDate: "",
+            startedAtMillis: nowMs,
+            pending: Self.blePendingStopUnconfirmed,
+            peripheralId: prompt.peripheralId.uuidString,
+            peripheralName: prompt.peripheralName,
+            ownerKey: s.ownerKey
+        )
+        saveBleActive()
+        await stopBleValve()
+    }
+
+    /// 蓝牙关阀并结算：复用连接 → 先查 0x23（已为 3/6 直接结算，已为 0 按需作废）→ 0x22 关阀 → 断开重连 → 0x85 采集上传 → 0x86 清表。
     func stopBleValve() async {
         guard let s = session, s.isLoggedIn, let active = bleActive, busy == nil else { return }
         busy = "ble-stop"
@@ -638,13 +708,40 @@ final class QzxyModel: ObservableObject {
         defer { busy = nil; bleProgress = nil; ble.disconnect() }
         do {
             guard let pid = UUID(uuidString: active.peripheralId) else {
-                throw QzxyError.network("请靠近蓝牙水表保持蓝牙开启再点击结束结算（本机缺少该水表的蓝牙标识）")
+                throw QzxyError.network("缺少该水表的蓝牙标识，请重新扫描并处理")
             }
-            let conn = await ble.connect(peripheralId: pid)
+            let conn = await ble.ensureConnected(peripheralId: pid)
             switch conn {
             case .ready: break
             case .noService: throw QzxyError.network("该设备未提供蓝牙水控服务，请靠近水表后重试")
-            case .failed: throw QzxyError.network("请靠近蓝牙水表保持蓝牙开启再点击结束结算")
+            case .failed(let reason): throw QzxyError.network(reason)
+            }
+
+            // ⓪ 先查当前水表状态：若已关阀且存在待结算记录(3/6)，直接采集上传清表，绝不重复发 0x22 或误调 bleFail！
+            bleProgress = "正在读取水表状态…"
+            if let preState = await ble.queryState(timeoutMs: 4000) {
+                if preState.state == 3 || preState.state == 6 {
+                    let settle = try await settleBleRecord(s: s, device: active.device, qs: preState)
+                    guard settle.cleared else {
+                        markBleStopPending(active)
+                        throw QzxyError.business("账单已上传，但水表本地记录清理未确认；已保留订单，请靠近重试")
+                    }
+                    bleActive = nil
+                    saveBleActive()
+                    await refreshWalletAfterSettle(s)
+                    infoMessage = settle.costYuan.map { String(format: "已完成结算 · 本次消费 ¥%.2f", $0) } ?? "已完成结算"
+                    return
+                }
+                if preState.state == 0 {
+                    if active.needsStartVoidIfIdle {
+                        bleProgress = "确认水表未启动，正在作废预扣订单…"
+                        try await reportVoidForNotStarted(s: s, projectId: active.device.projectId, consumeDate: active.consumeDate)
+                    }
+                    bleActive = nil
+                    saveBleActive()
+                    infoMessage = active.needsStartVoidIfIdle ? "已确认未启动，预扣订单已作废退回" : "水表已停止且无待结算记录"
+                    return
+                }
             }
 
             // ① 0x22 关阀
@@ -654,20 +751,43 @@ final class QzxyModel: ObservableObject {
             case .confirmed:
                 break
             case .rejected:
-                if !active.consumeDate.isEmpty,
-                   let sig = QzxyCrypto.signBleFail(loginCode: s.loginCode, telephone: s.telephone, consumeDate: active.consumeDate) {
-                    _ = await client.bleFail(session: s, projectId: active.device.projectId, consumeDate: active.consumeDate, signature: sig)
+                // 绝不盲目调用 bleFail（可能已有真实消费）：改为查 0x23 判断真实状态
+                bleProgress = "关阀被拒绝，正在核对水表状态…"
+                if let afterRej = await queryBleStateWithRetry() {
+                    if afterRej.state == 3 || afterRej.state == 6 {
+                        let settle = try await settleBleRecord(s: s, device: active.device, qs: afterRej)
+                        guard settle.cleared else {
+                            markBleStopPending(active)
+                            throw QzxyError.business("账单已上传，但清表未确认；已保留订单，请靠近重试")
+                        }
+                        bleActive = nil
+                        saveBleActive()
+                        await refreshWalletAfterSettle(s)
+                        infoMessage = settle.costYuan.map { String(format: "已完成结算 · 本次消费 ¥%.2f", $0) } ?? "已完成结算"
+                        return
+                    }
+                    if afterRej.state == 0 {
+                        if active.needsStartVoidIfIdle {
+                            try await reportVoidForNotStarted(s: s, projectId: active.device.projectId, consumeDate: active.consumeDate)
+                        }
+                        bleActive = nil
+                        saveBleActive()
+                        infoMessage = active.needsStartVoidIfIdle ? "已确认水表未启动，预扣订单已作废" : "水表已停止且无待结算记录"
+                        return
+                    }
                 }
-                throw QzxyError.network("设备明确拒绝关阀（未执行），已尝试上报作废，请核对水表状态后重试")
+                markBleStopPending(active)
+                throw QzxyError.network("水表拒绝关阀，已保留订单，请靠近水表点「刷新水表状态」核对")
             case .unknown:
                 markBleStopPending(active)
-                throw QzxyError.network("关阀结果待确认：未收到水表明确应答，水表可能仍在出水。已保留当前订单为待确认，请靠近水表刷新状态或重新停止，切勿重复开水")
+                throw QzxyError.network("关阀未收到应答，已保留订单，请靠近水表点「刷新水表状态」确认")
             }
 
             // ② 必须断开重连后再查状态并采集（同一连接立刻采集会被服务端判 226 加密校验失败）
             bleProgress = "已关阀，正在重连读取消费数据…"
             guard await reconnectPeripheral(pid) else {
-                throw QzxyError.network("水表已关阀，但重连读取消费数据失败，请靠近水表再点一次「关阀停止」完成结算")
+                markBleStopPending(active)
+                throw QzxyError.network("已关阀但重连失败，已保留订单，请靠近水表再点一次「关阀停止」或「刷新水表状态」完成结算")
             }
             bleProgress = "正在读取水表状态…"
             var st = await queryBleStateWithRetry()
@@ -681,38 +801,39 @@ final class QzxyModel: ObservableObject {
                 }
             }
             guard let state = st else {
-                throw QzxyError.network("水表已关阀，但未收到状态应答，请靠近水表再点一次「关阀停止」重试结算")
+                markBleStopPending(active)
+                throw QzxyError.network("已关阀但未收到状态应答，已保留订单，请靠近水表点「刷新水表状态」完成结算")
             }
 
             switch state.state {
             case 0:
-                // 可信空闲态：若开阀从未确认，必须先作废未生效订单再清卡；已确认开阀的只清卡。
-                if active.pending == Self.blePendingStartUnconfirmed {
+                if active.needsStartVoidIfIdle {
                     bleProgress = "确认水表未启动，正在作废未生效订单…"
                     try await reportVoidForNotStarted(s: s, projectId: active.device.projectId, consumeDate: active.consumeDate)
                 }
                 bleActive = nil
                 saveBleActive()
-                infoMessage = "水表已停止且无消费记录，已结束订单"
+                infoMessage = active.needsStartVoidIfIdle ? "已确认未启动，预扣订单已作废退回" : "水表已停止且无消费记录，已结束订单"
             case 1:
                 markBleStopPending(active)
-                throw QzxyError.network("水表仍报告正在出水，关阀结果待确认；已保留当前订单，请靠近水表刷新状态或重新停止，切勿重复开水")
+                throw QzxyError.network("水表仍报告正在出水，已保留订单，请靠近水表刷新状态或重新停止")
             case 3, 6:
                 let settle = try await settleBleRecord(s: s, device: active.device, qs: state)
                 guard settle.cleared else {
-                    throw QzxyError.business("账单已上传，但水表本地记录清理未确认；已保留活跃订单，请靠近水表重试并核对账单，切勿重复关阀或结算")
+                    markBleStopPending(active)
+                    throw QzxyError.business("账单已上传，但水表清表未确认；已保留订单，请靠近重试")
                 }
                 bleActive = nil
                 saveBleActive()
                 await refreshWalletAfterSettle(s)
                 if let cost = settle.costYuan {
-                    infoMessage = String(format: "已停止设备并完成结算 · 本次消费 ¥%.2f（以账单为准）", cost)
+                    infoMessage = String(format: "已停止并完成结算 · 本次消费 ¥%.2f", cost)
                 } else {
-                    infoMessage = "已停止设备并完成结算，消费金额将在账单中同步"
+                    infoMessage = "已停止并完成结算"
                 }
             default:
                 markBleStopPending(active)
-                throw QzxyError.network("水表返回未知状态码 \(state.state)，关阀与消费记录待确认；已保留当前订单，请靠近水表稍后刷新，切勿重复开水")
+                throw QzxyError.network("水表状态异常（\(state.state)），已保留订单，请靠近水表稍后刷新")
             }
         } catch {
             handle(error)

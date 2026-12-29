@@ -36,17 +36,12 @@ struct CampusGuideView: View {
     }
 
     private static let shortcuts: [GuideShortcut] = [
-        GuideShortcut(id: "job", title: "招聘与实习", subtitle: "校招双选会与实习公告", icon: "briefcase.fill", tag: "就业",
-                      route: .comingSoon(title: "招聘与实习", icon: "briefcase.fill", summary: "学校就业信息网校招双选会与实习公告（通知公告频道 jyxxw_zpxx），iOS 端通知模块迁移中。")),
-        GuideShortcut(id: "jwc", title: "教务办事指南", subtitle: "缓考、免修与学籍流程", icon: "doc.text.fill", tag: "教务",
-                      route: .comingSoon(title: "教务办事指南", icon: "doc.text.fill", summary: "教务处缓考、免修、学籍异动等办事流程（通知公告频道 jwc_bslc），iOS 端通知模块迁移中。")),
-        GuideShortcut(id: "aid", title: "奖贷助学", subtitle: "奖学金、助学金与资助", icon: "heart.text.square.fill", tag: "资助",
-                      route: .comingSoon(title: "奖贷助学", icon: "heart.text.square.fill", summary: "奖学金、助学金、助学贷款与勤工助学政策（通知公告频道 xgc_jdzx），iOS 端通知模块迁移中。")),
-        GuideShortcut(id: "jwcnotice", title: "教务公告", subtitle: "选课、考试与教学通知", icon: "megaphone.fill", tag: "教务",
-                      route: .comingSoon(title: "教务公告", icon: "megaphone.fill", summary: "选课、考试安排与教学通知（通知公告频道 jwc_tzgg），iOS 端通知模块迁移中。")),
-        GuideShortcut(id: "academic", title: "校历与选课", subtitle: "官方周历、选课与学籍", icon: "calendar.badge.clock", tag: "学业", route: .academic),
-        GuideShortcut(id: "leave", title: "学生请假", subtitle: "在线填报与审批进度", icon: "square.and.pencil", tag: "事务",
-                      route: .comingSoon(title: "学生请假", icon: "square.and.pencil", summary: "学生请假在线填报、审批进度与销假（一网通办事务中心），Android 端已上线，iOS 端正在适配。")),
+        GuideShortcut(id: "job", title: "招聘与实习", subtitle: "校招与实习", icon: "briefcase.fill", tag: "就业", route: .notice),
+        GuideShortcut(id: "jwc", title: "教务办事指南", subtitle: "缓考、免修与学籍", icon: "doc.text.fill", tag: "教务", route: .notice),
+        GuideShortcut(id: "aid", title: "奖贷助学", subtitle: "奖学金与资助", icon: "heart.text.square.fill", tag: "资助", route: .notice),
+        GuideShortcut(id: "jwcnotice", title: "教务公告", subtitle: "选课、考试与教学", icon: "megaphone.fill", tag: "教务", route: .notice),
+        GuideShortcut(id: "academic", title: "校历与选课", subtitle: "周历、选课与学籍", icon: "calendar.badge.clock", tag: "学业", route: .academic),
+        GuideShortcut(id: "leave", title: "学生请假", subtitle: "填报与审批进度", icon: "square.and.pencil", tag: "事务", route: .leave),
     ]
 
     private static let tips: [GuideTip] = [
@@ -88,12 +83,10 @@ struct CampusGuideView: View {
             AppBackdrop().ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    introCard
                     shortcutSection
                     tipSection
                     timetableSection
                     contactSection
-                    footer
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -154,7 +147,7 @@ struct CampusGuideView: View {
 
     private var tipSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "高频实用锦囊", trailing: "点击展开全文")
+            SectionHeader(title: "高频实用锦囊")
             GlassCard(padding: 4, cornerRadius: 24) {
                 VStack(spacing: 0) {
                     ForEach(Array(Self.tips.enumerated()), id: \.element.id) { idx, tip in
@@ -211,10 +204,7 @@ struct CampusGuideView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "clock.fill", color: Color(hex: 0x7C3AED), size: 38)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(summer ? "夏季作息（下午 14:30 起）" : "秋冬季作息（下午 14:00 起）").font(.subheadline.weight(.semibold))
-                            Text("与课表、上课提醒共用同一份作息模板").font(.caption2).foregroundStyle(.secondary)
-                        }
+                        Text(summer ? "夏季作息（下午 14:30 起）" : "秋冬季作息（下午 14:00 起）").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                     ForEach(slots) { slot in
@@ -258,7 +248,7 @@ struct CampusGuideView: View {
 
     private var contactSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "校园常用电话与地点", trailing: "点击号码拨打 · 长按复制")
+            SectionHeader(title: "校园常用电话与地点")
             GlassCard(padding: 16, cornerRadius: 24) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {

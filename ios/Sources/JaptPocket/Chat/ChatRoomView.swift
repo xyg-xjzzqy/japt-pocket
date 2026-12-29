@@ -121,7 +121,7 @@ struct ChatRoomView: View {
                 deleteStickerTarget = nil
             }
         } message: {
-            Text("仅从你的「我的表情包」移除，不影响已发出的聊天记录。")
+            Text("仅从本机表情包列表移除。")
         }
     }
 
@@ -150,8 +150,7 @@ struct ChatRoomView: View {
             Spacer()
             VStack(spacing: 10) {
                 IconBadge(icon: "bubble.left.and.bubble.right.fill", color: app.accentColor, size: 60)
-                Text("还没有消息").font(.headline)
-                Text("来发第一条消息，和大家打个招呼吧").font(.footnote).foregroundStyle(.secondary)
+                Text("暂无消息").font(.headline)
             }
             Spacer()
         } else {
@@ -370,9 +369,6 @@ struct ChatRoomView: View {
                     tag: 1
                 )
                 Spacer()
-                if stickerTab == 1 {
-                    Text("长按可移除").font(.caption2).foregroundStyle(.tertiary)
-                }
             }
             .padding(.horizontal, 12)
 

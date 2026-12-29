@@ -34,8 +34,6 @@ struct ChatProfileView: View {
                         nicknameCard
                         infoCard
                         leaveCard
-                        Text("提示：在聊天室中长按消息可以回复、复制、编辑、撤回或进行表情回应。")
-                            .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -72,7 +70,7 @@ struct ChatProfileView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("退出后本机不再保存聊天登录状态，需要重新进入聊天室（审批状态不受影响）。")
+                Text("退出后需重新进入聊天室。")
             }
         }
     }
@@ -122,8 +120,6 @@ struct ChatProfileView: View {
                         .disabled(savingAvatar)
                     }
                 }
-                Text("头像会自动压缩到 32KB 以内再上传，仅保存在聊天服务器")
-                    .font(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
         }
@@ -194,9 +190,7 @@ struct ChatProfileView: View {
                 Divider().opacity(0.5)
                 DetailRow(label: "用户标识", value: session.userId)
                 Divider().opacity(0.5)
-                DetailRow(label: "设备绑定", value: "同一学号绑定一台设备")
-                Text("聊天登录会话默认 30 天有效；退出登录校园账号会同时清除本机聊天登录。")
-                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                DetailRow(label: "设备绑定", value: "单设备绑定")
             }
         }
     }
@@ -210,10 +204,7 @@ struct ChatProfileView: View {
             } label: {
                 HStack(spacing: 12) {
                     IconBadge(icon: "rectangle.portrait.and.arrow.right", color: Color(hex: 0xD93025), size: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("退出聊天室").font(.subheadline.weight(.semibold)).foregroundStyle(Color(hex: 0xD93025))
-                        Text("清除本机聊天登录状态，不影响审批结果").font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Text("退出聊天室").font(.subheadline.weight(.semibold)).foregroundStyle(Color(hex: 0xD93025))
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                 }

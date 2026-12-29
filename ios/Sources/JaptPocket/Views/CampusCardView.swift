@@ -5,6 +5,7 @@ import UIKit
 /// 校园卡与吉职码：完美校园短信/密码登录、校园卡余额、近两月消费明细、动态吉职码（自动倒计时刷新）与支付宝充值直达。
 struct CampusCardView: View {
     @EnvironmentObject private var app: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tab = 0 // 0 校园卡与账单, 1 吉职码
     @State private var session: WanxiaoSession? = WanxiaoCardClient.shared.loadSession()
     @State private var snapshot: CampusCardSnapshot = WanxiaoCardClient.shared.loadSnapshot() ?? CampusCardSnapshot()
@@ -24,6 +25,8 @@ struct CampusCardView: View {
     // 吉职码状态
     @State private var codeState: CampusCodeState = .idle
     @State private var remainingSec = 0
+    @State private var isRefreshingCode = false
+    @State private var lastCodeLoadedAt: Double = 0
     @State private var vcardSmsCode = ""
     @State private var vcardPassword = ""
     @State private var codeTickerTask: Task<Void, Never>?
@@ -87,6 +90,15 @@ struct CampusCardView: View {
                 codeTickerTask?.cancel()
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && tab == 1 && session?.isLoggedIn == true {
+                if case .ready(let res) = codeState {
+                    if Date().timeIntervalSince1970 - lastCodeLoadedAt >= Double(max(res.refreshSeconds, 15)) {
+                        Task { await refreshCampusCode(forceBootstrap: false) }
+                    }
+                }
+            }
+        }
         .onDisappear {
             restoreBrightness()
             codeTickerTask?.cancel()
@@ -102,8 +114,6 @@ struct CampusCardView: View {
                 app.campusCardBalanceYuan = nil
                 app.toast("已退出完美校园账号")
             }
-        } message: {
-            Text("解绑后将清除完美校园本机登录状态与消费记录缓存。")
         }
     }
 
@@ -251,7 +261,7 @@ struct CampusCardView: View {
                             Text([res.holderName, res.studentNo].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.footnote.weight(.semibold))
                         }
-                        Text("点击二维码可手动刷新 · 仅限本人刷卡消费与门禁使用")
+                        Text("点击二维码刷新")
                             .font(.caption2).foregroundStyle(.tertiary)
                         Button("立即刷新吉职码") {
                             Task { await refreshCampusCode(forceBootstrap: false) }
@@ -343,10 +353,7 @@ struct CampusCardView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     IconBadge(icon: "creditcard.fill", color: app.accentColor, size: 42)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("绑定完美校园账号").font(.headline)
-                        Text("登录后可查看校园卡实时余额、近两月消费明细与动态吉职码").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("绑定完美校园账号").font(.headline)
                     Spacer()
                 }
                 LiquidSegmentedControl(
@@ -475,9 +482,12 @@ struct CampusCardView: View {
     }
 
     private func refreshCampusCode(forceBootstrap: Bool) async {
-        guard let s = session, s.isLoggedIn else { return }
+        guard let s = session, s.isLoggedIn, !isRefreshingCode else { return }
+        isRefreshingCode = true
+        defer { isRefreshingCode = false }
         codeState = .loading("正在获取动态吉职码…")
         codeState = await WanxiaoCardClient.shared.fetchCampusCode(session: s, forceBootstrap: forceBootstrap)
+        if case .ready = codeState { lastCodeLoadedAt = Date().timeIntervalSince1970 }
         startCodeTickerIfReady()
     }
 

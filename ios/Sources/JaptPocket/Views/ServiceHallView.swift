@@ -31,7 +31,6 @@ struct ServiceHallView: View {
                     VStack(spacing: 12) {
                         IconBadge(icon: "building.columns.fill", color: .secondary, size: 54)
                         Text("请先登录校园账号").font(.headline)
-                        Text("办事大厅与节假日离校登记需要使用统一身份认证会话。").font(.caption).foregroundStyle(.secondary)
                         Button("去登录") { app.showLogin = true }
                             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                             .frame(maxWidth: 160)
@@ -80,11 +79,8 @@ struct ServiceHallView: View {
                 ProgressView("正在同步离校登记批次…").frame(maxWidth: .infinity).padding(.vertical, 44)
             } else if batches.isEmpty {
                 GlassCard(padding: 20, cornerRadius: 22) {
-                    VStack(spacing: 6) {
-                        Text("当前没有开放的节假日离校批次").font(.subheadline.weight(.bold))
-                        Text("放假前学校发布批次后会显示在这里，也可在下方打开官方移动学工查看。").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text("暂无离校批次").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
                 }
             } else {
                 SectionHeader(title: "节假日离校批次", trailing: "\(batches.count) 项")

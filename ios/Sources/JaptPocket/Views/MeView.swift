@@ -13,7 +13,6 @@ struct MeView: View {
                         accountCard
                     }
                     menuCard
-                    footer
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -26,8 +25,6 @@ struct MeView: View {
             .alert("退出登录", isPresented: $showLogoutConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("退出", role: .destructive) { app.logout() }
-            } message: {
-                Text("将清除本机登录状态以及课表、成绩等离线缓存，倒计时会保留。")
             }
         }
     }
@@ -129,7 +126,7 @@ struct MeView: View {
                               color: app.session.zfConnected ? app.accentColor : Color(hex: 0xE8710A), size: 38)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("正方教务").font(.subheadline.weight(.semibold))
-                        Text(app.session.zfConnected ? "已连接 · 课表与成绩可以同步" : "未连接，无法同步课表与成绩")
+                        Text(app.session.zfConnected ? "已连接" : "未连接")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -171,13 +168,13 @@ struct MeView: View {
     private var menuCard: some View {
         GlassCard(padding: 4, cornerRadius: 24) {
             VStack(spacing: 0) {
-                menuLink(route: .grades, icon: "chart.bar.fill", tint: Color(hex: 0xEA580C), title: "成绩查询", subtitle: app.grades.isEmpty ? "全部学期成绩与绩点统计" : "已同步 \(app.grades.count) 条成绩记录")
+                menuLink(route: .grades, icon: "chart.bar.fill", tint: Color(hex: 0xEA580C), title: "成绩查询", subtitle: app.grades.isEmpty ? "" : "\(app.grades.count) 条成绩")
                 Divider().padding(.leading, 62)
-                menuLink(route: .countdown, icon: "timer", tint: Color(hex: 0xE11D48), title: "倒计时", subtitle: app.countdowns.isEmpty ? "考试与 DDL 倒计时" : "\(app.countdowns.count) 个倒计时进行中")
+                menuLink(route: .countdown, icon: "timer", tint: Color(hex: 0xE11D48), title: "倒计时", subtitle: app.countdowns.isEmpty ? "" : "\(app.countdowns.count) 项")
                 Divider().padding(.leading, 62)
-                menuLink(route: .settings, icon: "gearshape.fill", tint: app.accentColor, title: "设置", subtitle: "外观、课表作息、缓存与关于")
+                menuLink(route: .settings, icon: "gearshape.fill", tint: app.accentColor, title: "设置", subtitle: "")
                 Divider().padding(.leading, 62)
-                menuLink(route: .about, icon: "info.circle.fill", tint: Color(hex: 0x7C3AED), title: "关于吉通", subtitle: "v\(SchoolConfig.appVersionName) (\(SchoolConfig.appVersionCode)) · 作者：\(SchoolConfig.appAuthor)")
+                menuLink(route: .about, icon: "info.circle.fill", tint: Color(hex: 0x7C3AED), title: "关于吉通", subtitle: "v\(SchoolConfig.appVersionName)")
             }
         }
     }
@@ -188,7 +185,9 @@ struct MeView: View {
                 IconBadge(icon: icon, color: tint, size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)

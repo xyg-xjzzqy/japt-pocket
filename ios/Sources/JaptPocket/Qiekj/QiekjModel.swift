@@ -40,6 +40,7 @@ final class QiekjModel: ObservableObject {
 
     var isLoggedIn: Bool { !(token ?? "").isEmpty }
     var isBusy: Bool { busy != nil }
+    var hasPendingFinancialState: Bool { activeRun != nil || prepayOutcome != nil }
     var canSendCode: Bool { busy == nil && smsCountdown == 0 && phone.trimmed.count == 11 && phone.trimmed.allSatisfy { $0.isNumber } }
     var canLogin: Bool { busy == nil && phone.trimmed.count == 11 && !smsCode.trimmed.isEmpty }
     var canImportToken: Bool { busy == nil && !tokenInput.trimmed.isEmpty }
@@ -92,24 +93,40 @@ final class QiekjModel: ObservableObject {
 
     // MARK: - 本地存储
 
-    private func saveToken(_ raw: String) {
+    private func saveToken(_ raw: String, phoneHint: String = "") {
         let clean = raw.trimmed
         let previous = token ?? ""
+        let hintPhone = phoneHint.trimmed
         if clean.isEmpty {
             token = nil
         } else {
+            let newFp = QiekjSigner.sha256Hex(clean)
             if clean != previous {
-                // 换了账号：旧账号的缓存、活跃会话与待核对预付单一律丢弃
+                // 同手机号重登保留未结算后付会话与待核对预付单，防止 Token 过期导致丢失订单号或重复扣款
+                let existingRun = activeRun ?? DiskStore.load(QiekjActiveRun.self, name: activeRunFile)
+                let existingPrepay = prepayOutcome ?? DiskStore.load(QiekjPrepayOutcome.self, name: prepayFile)
+                let keepRun = existingRun.flatMap { r -> QiekjActiveRun? in
+                    if !hintPhone.isEmpty && !r.accountPhone.isEmpty && r.accountPhone == hintPhone {
+                        var copy = r; copy.ownerFingerprint = newFp; return copy
+                    }
+                    return nil
+                }
+                let keepPrepay = existingPrepay.flatMap { p -> QiekjPrepayOutcome? in
+                    if !hintPhone.isEmpty && !p.accountPhone.isEmpty && p.accountPhone == hintPhone {
+                        var copy = p; copy.ownerFingerprint = newFp; return copy
+                    }
+                    return nil
+                }
                 account = QiekjAccountInfo()
                 devices = []
                 orders = []
                 inspection = nil
-                activeRun = nil
                 lastStopResult = nil
-                prepayOutcome = nil
+                activeRun = keepRun
+                prepayOutcome = keepPrepay
                 DiskStore.delete(name: snapshotFile)
-                DiskStore.delete(name: activeRunFile)
-                DiskStore.delete(name: prepayFile)
+                if let r = keepRun { DiskStore.save(r, name: activeRunFile) } else { DiskStore.delete(name: activeRunFile) }
+                if let p = keepPrepay { DiskStore.save(p, name: prepayFile) } else { DiskStore.delete(name: prepayFile) }
             }
             token = clean
         }
@@ -130,9 +147,18 @@ final class QiekjModel: ObservableObject {
         DiskStore.save(snap, name: snapshotFile)
     }
 
-    private func clearAllLocal() {
+    /// 鉴权过期时仅清 Token，保留磁盘上的未结算后付会话与待核对预付单，同手机号重登后自动恢复。
+    private func clearSessionOnly() {
         countdownTask?.cancel()
         token = nil
+        payProgress = nil
+        smsCountdown = 0
+        KeychainStore.delete(service: keychainService, account: keychainAccount)
+        DiskStore.delete(name: tokenFallbackFile)
+    }
+
+    private func clearAllLocal() {
+        clearSessionOnly()
         account = QiekjAccountInfo()
         devices = []
         orders = []
@@ -140,10 +166,6 @@ final class QiekjModel: ObservableObject {
         activeRun = nil
         lastStopResult = nil
         prepayOutcome = nil
-        payProgress = nil
-        smsCountdown = 0
-        KeychainStore.delete(service: keychainService, account: keychainAccount)
-        DiskStore.delete(name: tokenFallbackFile)
         DiskStore.delete(name: snapshotFile)
         DiskStore.delete(name: activeRunFile)
         DiskStore.delete(name: prepayFile)
@@ -163,9 +185,12 @@ final class QiekjModel: ObservableObject {
     private func handle(_ error: Error) {
         if let e = error as? QiekjError {
             if e.isAuthExpired {
-                clearAllLocal()
+                let hadPending = hasPendingFinancialState
+                clearSessionOnly()
+                errorMessage = hadPending ? "\(e.message)（未完成订单已保留，请用同一手机号重新登录）" : e.message
+            } else {
+                errorMessage = e.message
             }
-            errorMessage = e.message
         } else {
             errorMessage = "操作失败：\(error.localizedDescription)"
         }
@@ -202,9 +227,9 @@ final class QiekjModel: ObservableObject {
         defer { busy = nil }
         do {
             let tk = try await client.loginWithSms(phone: cleanPhone, code: code)
-            saveToken(tk)
+            saveToken(tk, phoneHint: cleanPhone)
             smsCode = ""
-            infoMessage = "登录成功"
+            infoMessage = hasPendingFinancialState ? "登录成功，已恢复待核对订单" : "登录成功"
             await refreshAllInternal()
         } catch {
             handle(error)
@@ -290,8 +315,11 @@ final class QiekjModel: ObservableObject {
         if !authExpired { do { latestOrders = try await client.fetchOrders(token: tk) } catch { record(error) } }
 
         if authExpired {
-            clearAllLocal()
-            errorMessage = failures.first ?? "胖乖登录状态已失效，请重新登录"
+            let hadPending = hasPendingFinancialState
+            clearSessionOnly()
+            errorMessage = hadPending
+                ? "胖乖登录已失效，未完成订单已保留，请用同一手机号重新登录"
+                : (failures.first ?? "胖乖登录状态已失效，请重新登录")
             return
         }
         let anySuccess = infoData != nil || balance != nil || signed != nil || latestDevices != nil || latestOrders != nil
@@ -472,7 +500,14 @@ final class QiekjModel: ObservableObject {
                         throw QiekjError.business("淋浴设备启动失败：\(md.zStr("msg") ?? (st.isEmpty ? cd : st))")
                     }
                 }
-                if !confirmed { throw QiekjError.network("淋浴设备未及时响应启动指令，请核对设备或稍后重试") }
+                if !confirmed {
+                    // 超时前再做一次只读探测：若淋浴实际已开始出水，必须落盘活跃会话避免无法停止
+                    if let ev = try? await readActiveSyncEvidence(category: .shower, skuId: sku.skuId, tk: tk), ev.observation == .running {
+                        confirmed = true
+                    } else {
+                        throw QiekjError.network("淋浴设备未及时响应启动指令，请核对设备状态")
+                    }
+                }
             }
             if !isShower && orderNo.isEmpty {
                 throw QiekjError.network("饮水机启动响应缺少订单号，无法确认启动结果，请核对设备状态，切勿重复操作")
@@ -480,10 +515,11 @@ final class QiekjModel: ObservableObject {
             if isShower && orderNo.isEmpty && msgId.isEmpty {
                 throw QiekjError.network("淋浴启动响应缺少订单号或指令标识，无法确认启动结果，请核对设备状态")
             }
+            let currentPhone = account.phone.isEmpty ? phone.trimmed : account.phone
             let run = QiekjActiveRun(
                 device: device, skuId: sku.skuId, orderNo: orderNo,
                 startedAtMillis: Int64(Date().timeIntervalSince1970 * 1000),
-                stopPendingConfirmation: false, ownerFingerprint: ownerFingerprint
+                stopPendingConfirmation: false, ownerFingerprint: ownerFingerprint, accountPhone: currentPhone
             )
             activeRun = run
             lastStopResult = nil
@@ -621,11 +657,130 @@ final class QiekjModel: ObservableObject {
         }
     }
 
+    /// 对处于“待核对”的后付会话进行只读核对（绝不重复发停水/扣款）：
+    /// - 账单已付/关闭 → 清除活跃卡片
+    /// - 设备仍在运行且无账单 → 解除待核对锁，允许用户再次停止
+    func reconcilePendingStop() async {
+        guard let tk = token, !tk.isEmpty, let run = activeRun, run.stopPendingConfirmation, busy == nil else { return }
+        busy = "reconcile"
+        errorMessage = nil
+        infoMessage = nil
+        payProgress = "正在只读核对设备与账单状态…"
+        defer { busy = nil; payProgress = nil }
+        do {
+            var orderNo = run.orderNo
+            var obs: QiekjObservation = .unknown
+            if !run.skuId.isEmpty {
+                if let ev = try await readActiveSyncEvidence(category: run.device.category, skuId: run.skuId, tk: tk) {
+                    obs = ev.observation
+                    if orderNo.isEmpty && !ev.identify.isEmpty { orderNo = ev.identify }
+                }
+            }
+            if !orderNo.isEmpty, let afterRes = try? await client.afterPayCreating(token: tk, orderNo: orderNo), client.isAccepted(afterRes) {
+                let ad = afterRes["data"] as? [String: Any]
+                if let oid = ad?.zStr("orderId") ?? ad?.zStr("id"),
+                   let detail = try? await fetchOrderDetail(tk: tk, orderId: oid) {
+                    let st = QiekjOperationLogic.classifyOrderStatus(detail.zInt("orderStatus"))
+                    let pp = detail.zStr("payPrice") ?? ad?.zStr("payPrice")
+                    switch st {
+                    case .paid:
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: oid, autoPaid: true, payPriceYuan: pp, status: .settled))
+                        return
+                    case .terminalFailure:
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: oid, autoPaid: false, payPriceYuan: pp, status: .orderClosed, message: "账单已关闭或退款，已结束当前卡片"))
+                        return
+                    case .pendingPayment:
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: oid, autoPaid: false, payPriceYuan: pp, status: .unpaid, message: "账单待支付（订单号 \(orderNo)）"))
+                        return
+                    case .unknown:
+                        break
+                    }
+                }
+            }
+            if obs == .running {
+                var resumed = run
+                resumed.stopPendingConfirmation = false
+                activeRun = resumed
+                saveActiveRun()
+                infoMessage = "检测到设备仍在出水，已解锁「结束用水」按钮"
+                return
+            }
+            if let list = try? await client.fetchOrders(token: tk) {
+                orders = list
+                saveSnapshot()
+                if !orderNo.isEmpty, let matched = list.first(where: { $0.orderNo == orderNo }) {
+                    let st = QiekjOperationLogic.classifyOrderStatus(matched.orderStatus)
+                    if st == .paid {
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: matched.id, autoPaid: true, payPriceYuan: matched.payPrice, status: .settled))
+                        return
+                    }
+                    if st == .terminalFailure {
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: matched.id, autoPaid: false, payPriceYuan: matched.payPrice, status: .orderClosed, message: "订单已关闭"))
+                        return
+                    }
+                    if st == .pendingPayment && obs == .stopped {
+                        finishStop(QiekjWaterStopResult(orderNo: orderNo, orderId: matched.id, autoPaid: false, payPriceYuan: matched.payPrice, status: .unpaid, message: "账单待支付，请在下方订单中支付"))
+                        return
+                    }
+                }
+            }
+            errorMessage = "服务端状态仍未明确，请检查下方订单列表；如已结清可点击「已核对并清除」"
+        } catch {
+            handle(error)
+        }
+    }
+
+    /// 用户在订单列表确认结清后，手动解除“待核对”死锁卡片。
+    func dismissPendingStopAfterManualCheck() {
+        guard let run = activeRun, run.stopPendingConfirmation else { return }
+        activeRun = nil
+        saveActiveRun()
+        infoMessage = "已清除待核对卡片"
+    }
+
+    /// 结清设备检测返回的未支付订单（code=2128）：先查订单状态，仅明确待支付时单次扣款。
+    func settleUnpaidOrder(orderNo: String, orderId: String?) async {
+        guard let tk = token, !tk.isEmpty, busy == nil else { return }
+        let cleanNo = orderNo.trimmed
+        guard !cleanNo.isEmpty else { return }
+        busy = "pay"
+        errorMessage = nil
+        infoMessage = nil
+        payProgress = "正在核对未支付订单状态…"
+        defer { busy = nil; payProgress = nil }
+        if let oid = orderId, !oid.isEmpty, let detail = try? await fetchOrderDetail(tk: tk, orderId: oid) {
+            let st = QiekjOperationLogic.classifyOrderStatus(detail.zInt("orderStatus"))
+            if st == .paid {
+                infoMessage = "该订单已支付完成"
+                await refreshAfterDeviceAction()
+                return
+            }
+            if st == .terminalFailure {
+                infoMessage = "该订单已关闭，无需支付"
+                await refreshAfterDeviceAction()
+                return
+            }
+        }
+        payProgress = "正在结清未支付订单…"
+        let res = await attemptAutomaticPayment(tk: tk, orderNo: cleanNo)
+        switch res.status {
+        case .confirmed:
+            infoMessage = "未支付订单已结清，请重新查看设备档位"
+            inspection = nil
+            await refreshAfterDeviceAction()
+        case .rejected:
+            errorMessage = res.message.isEmpty ? "余额不足或扣款失败，请复制订单号到官方小程序支付" : res.message
+        case .uncertain:
+            errorMessage = res.message
+        }
+    }
+
     private func holdActiveRun(run: QiekjActiveRun, orderNo: String, orderId: String?, payPrice: String?, status: QiekjStopStatus, message: String) -> QiekjWaterStopResult {
         var held = run
         held.orderNo = orderNo.isEmpty ? run.orderNo : orderNo
         held.stopPendingConfirmation = true
         held.ownerFingerprint = ownerFingerprint
+        if held.accountPhone.isEmpty { held.accountPhone = account.phone.isEmpty ? phone.trimmed : account.phone }
         activeRun = held
         saveActiveRun()
         return QiekjWaterStopResult(orderNo: held.orderNo, orderId: orderId, autoPaid: false, payPriceYuan: payPrice, status: status, message: message)
@@ -762,8 +917,29 @@ final class QiekjModel: ObservableObject {
             let cData = createRes["data"] as? [String: Any]
             let orderNo = cData?.zStr("tradeNo") ?? cData?.zStr("orderId") ?? ""
             if orderNo.isEmpty { throw QiekjError.parse("下单成功但未返回订单号") }
+
+            let currentPhone = account.phone.isEmpty ? phone.trimmed : account.phone
+            // 预写持久化（WAL）：支付前先落地 orderNo，防止支付中或启动轮询中闪退丢失凭证引发重复扣款
+            prepayOutcome = QiekjPrepayOutcome(
+                orderNo: orderNo, paidAndStarted: false, paymentStatusRaw: "uncertain",
+                message: "订单已创建，支付状态待核对，请勿重复支付",
+                deviceName: device.goodsName, createdAt: Date().timeIntervalSince1970,
+                ownerFingerprint: ownerFingerprint, accountPhone: currentPhone
+            )
+            savePrepayOutcome()
+
             payProgress = "正在支付订单…"
             let payment = await attemptAutomaticPayment(tk: tk, orderNo: orderNo)
+            if payment.status == .confirmed {
+                // 扣款一经确认立即落盘，避免轮询启动期间崩溃丢失“已扣款”事实
+                prepayOutcome = QiekjPrepayOutcome(
+                    orderNo: orderNo, paidAndStarted: false, paymentStatusRaw: "confirmed",
+                    message: "已扣款，正在确认设备启动",
+                    deviceName: device.goodsName, createdAt: Date().timeIntervalSince1970,
+                    ownerFingerprint: ownerFingerprint, accountPhone: currentPhone
+                )
+                savePrepayOutcome()
+            }
             let outcome = try await finishPrepayOutcome(tk: tk, orderNo: orderNo, payment: payment, deviceName: device.goodsName)
             finishPrepay(outcome)
         } catch {
@@ -775,6 +951,10 @@ final class QiekjModel: ObservableObject {
     func retryPendingPayment() async {
         guard let tk = token, !tk.isEmpty, let pending = prepayOutcome, busy == nil else { return }
         guard !pending.orderNo.isEmpty else { errorMessage = "缺少订单号，无法手动重试支付"; return }
+        guard pending.canRetryPaymentManually else {
+            errorMessage = "当前订单不允许重试支付，请核对订单状态，切勿重复扣款"
+            return
+        }
         busy = "pay"
         errorMessage = nil
         infoMessage = nil
@@ -870,6 +1050,7 @@ final class QiekjModel: ObservableObject {
     private func finishPrepay(_ outcome: QiekjPrepayOutcome) {
         var tagged = outcome
         tagged.ownerFingerprint = ownerFingerprint
+        if tagged.accountPhone.isEmpty { tagged.accountPhone = account.phone.isEmpty ? phone.trimmed : account.phone }
         if tagged.paidAndStarted {
             prepayOutcome = nil
             savePrepayOutcome()

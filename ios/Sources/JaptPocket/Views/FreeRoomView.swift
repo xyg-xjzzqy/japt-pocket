@@ -157,7 +157,7 @@ struct FreeRoomView: View {
                 .disabled(loading || selectedSections.isEmpty || !app.session.zfConnected)
 
                 if !app.session.zfConnected {
-                    Text("教务尚未连接，请先回到首页点击「重试连接」或重新登录。")
+                    Text("教务未连接，请重新登录")
                         .font(.caption).foregroundStyle(Color(hex: 0xE8710A))
                 }
             }
@@ -177,10 +177,7 @@ struct FreeRoomView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "building.columns.fill", color: app.accentColor, size: 46)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("登录后查询空闲教室").font(.headline)
-                        Text("按周次、星期与节次筛选全校空闲教室，找自习室更方便").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("请先登录").font(.headline)
                 }
                 Button("去登录") { app.showLogin = true }
                     .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
@@ -220,10 +217,7 @@ struct FreeRoomView: View {
                 GlassCard(padding: 16) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "door.left.hand.open", color: .secondary, size: 42)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("该时段没有查到空闲教室").font(.subheadline.weight(.semibold))
-                            Text("可以换个节次或周次再试试，结果以教务系统实时数据为准").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("暂无空闲教室").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                 }

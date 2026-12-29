@@ -8,6 +8,7 @@ struct QzxyBleSheet: View {
     @ObservedObject var model: QzxyModel
     @ObservedObject private var ble = QzxyBleCentral.shared
     let device: QzxyDevice
+    @State private var unverifiedPeripheral: QzxyNearbyPeripheral?
 
     var body: some View {
         NavigationStack {
@@ -21,7 +22,6 @@ struct QzxyBleSheet: View {
                         if let err = model.errorMessage { banner(err, isError: true) }
                         if let info = model.infoMessage { banner(info, isError: false) }
                         nearbySection
-                        rulesCard
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -34,6 +34,25 @@ struct QzxyBleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
+                }
+            }
+            .alert("确认连接该水表？", isPresented: Binding(
+                get: { unverifiedPeripheral != nil },
+                set: { if !$0 { unverifiedPeripheral = nil } }
+            )) {
+                Button("取消", role: .cancel) { unverifiedPeripheral = nil }
+                Button("确认开启") {
+                    if let p = unverifiedPeripheral {
+                        unverifiedPeripheral = nil
+                        Task {
+                            await model.startBle(device: device, peripheralId: p.id, peripheralName: p.name)
+                            if model.bleActive != nil { dismiss() }
+                        }
+                    }
+                }
+            } message: {
+                if let p = unverifiedPeripheral {
+                    Text("无法从广播直接核对「\(p.name)」与「\(device.deviceName)」的 MAC，请确认这就是面前的水表后再开启。")
                 }
             }
             .onAppear { ble.activate() }
@@ -115,13 +134,13 @@ struct QzxyBleSheet: View {
 
     private var bluetoothStateText: String {
         switch ble.bluetoothState {
-        case .poweredOn: return "蓝牙已开启，可以开始扫描附近的趣智蓝牙水表"
-        case .poweredOff: return "系统蓝牙未开启，请先在控制中心或系统设置中打开蓝牙"
-        case .unauthorized: return "未授权使用蓝牙，请到 设置 → 隐私与安全性 → 蓝牙 中允许「吉通」"
-        case .unsupported: return "此设备不支持蓝牙低功耗"
-        case .resetting: return "蓝牙正在重置，请稍候…"
-        case .unknown: return "正在初始化蓝牙…"
-        @unknown default: return "蓝牙状态未知"
+        case .poweredOn: return "已开启"
+        case .poweredOff: return "系统蓝牙未开启"
+        case .unauthorized: return "未授权蓝牙权限"
+        case .unsupported: return "不支持蓝牙"
+        case .resetting: return "蓝牙重置中…"
+        case .unknown: return "初始化中…"
+        @unknown default: return "状态未知"
         }
     }
 
@@ -142,11 +161,7 @@ struct QzxyBleSheet: View {
                 GlassCard(padding: 16, cornerRadius: 22) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "dot.radiowaves.left.and.right", color: .secondary, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ble.isScanning ? "正在搜索附近的水表…" : "还没有发现设备").font(.subheadline.weight(.semibold))
-                            Text("请靠近水表 1 米内并保持手机蓝牙开启，然后点击「扫描附近水表」；扫描结果按信号强度排序。")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(ble.isScanning ? "搜索中…" : "未发现设备").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                 }
@@ -164,9 +179,15 @@ struct QzxyBleSheet: View {
                             }
                             Spacer(minLength: 4)
                             Button {
-                                Task {
-                                    await model.startBle(device: device, peripheralId: p.id, peripheralName: p.name)
-                                    if model.bleActive != nil { dismiss() }
+                                let cands = QzxyBleCentral.macCandidates(name: p.name, manufacturerHex: p.manufacturerHex)
+                                let expected = Set([device.macPlain, device.connectMac].compactMap { QzxyCrypto.normalizeMacPlain($0) })
+                                if !expected.isEmpty && !cands.isEmpty && cands.contains(where: { expected.contains($0) }) {
+                                    Task {
+                                        await model.startBle(device: device, peripheralId: p.id, peripheralName: p.name)
+                                        if model.bleActive != nil { dismiss() }
+                                    }
+                                } else {
+                                    unverifiedPeripheral = p
                                 }
                             } label: {
                                 Text(model.busy == "ble-start" ? "开启中…" : "连接并开启")

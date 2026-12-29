@@ -327,7 +327,9 @@ struct QiekjClient {
 
     /// 预付设备下单（`/trade/create`）：items = [{goodsId, skuId, quantity:1}]，promotions = []。
     func createTrade(token: String, device: QiekjDevice, skuId: String) async throws -> [String: Any] {
-        let items = "[{\"goodsId\":\"\(device.goodsId)\",\"skuId\":\"\(skuId)\",\"quantity\":1}]"
+        let itemObj: [[String: Any]] = [["goodsId": device.goodsId, "skuId": skuId, "quantity": 1]]
+        let itemsData = try JSONSerialization.data(withJSONObject: itemObj)
+        let items = String(data: itemsData, encoding: .utf8) ?? "[]"
         return try await postForm(
             path: "/trade/create",
             fields: [("items", items), ("promotions", "[]"), ("token", token)],

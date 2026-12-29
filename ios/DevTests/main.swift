@@ -508,6 +508,97 @@ do {
     checkEq(ParcelErrorPolicy.classifyMessage("54001 请求太快"), .rateLimited, "54001 分类限频")
     checkEq(ParcelErrorPolicy.classifyMessage("waybill-5026 手淘用户不存在"), .needActivate, "菜鸟未激活分类")
     checkEq(ParcelDateUtil.normalizePddExpiryMs(587_000, nowMs: 1_700_000_000_000), 1_700_000_587_000, "PDD 相对毫秒过期时间归一化")
+
+    // Payment & Billing State-Machine Safety (Qzxy / Qiekj)
+    do {
+        // 1. QzxyBleActiveOrder: START_UNCONFIRMED & START_AND_STOP_UNCONFIRMED must both keep needsStartVoidIfIdle=true
+        let sampleDev = QzxyDevice(deviceId: "D1", deviceName: "3栋热水表", snCode: "SN1", macPlain: "C01122334455", projectId: "P1", isBle: true)
+        let bleStart = QzxyBleActiveOrder(
+            device: sampleDev, orderNo: "ORD1", consumeDate: "20261229130000",
+            startedAtMillis: 1_700_000_000_000, pending: "START_UNCONFIRMED", ownerKey: "U1\u{0}13800000000"
+        )
+        check(bleStart.isPending, "Qzxy BLE START_UNCONFIRMED isPending")
+        check(bleStart.needsStartVoidIfIdle, "Qzxy BLE START_UNCONFIRMED 需要空表撤单退预扣")
+
+        let bleBoth = QzxyBleActiveOrder(
+            device: sampleDev, orderNo: "ORD1", consumeDate: "20261229130000",
+            startedAtMillis: 1_700_000_000_000, pending: "START_AND_STOP_UNCONFIRMED", ownerKey: "U1\u{0}13800000000"
+        )
+        check(bleBoth.isPending, "Qzxy BLE START_AND_STOP_UNCONFIRMED isPending")
+        check(bleBoth.needsStartVoidIfIdle, "Qzxy BLE 停水失败后仍保留开水不确定标记，防丢5元预扣")
+
+        let bleStopOnly = QzxyBleActiveOrder(
+            device: sampleDev, orderNo: "ORD1", consumeDate: "20261229130000",
+            startedAtMillis: 1_700_000_000_000, pending: "STOP_UNCONFIRMED", ownerKey: "U1\u{0}13800000000"
+        )
+        check(bleStopOnly.isPending, "Qzxy BLE STOP_UNCONFIRMED isPending")
+        check(!bleStopOnly.needsStartVoidIfIdle, "Qzxy BLE 纯 STOP_UNCONFIRMED 不误触发未开水撤单")
+
+        // 2. Qzxy backward-compatible decoding (legacy disk snapshots without ownerKey)
+        let legacyCloudJson = #"{"device":{"deviceId":"D2","deviceName":"饮水机","snCode":"SN2","macPlain":"AABBCCDDEEFF","projectId":"P1","bigTypeId":0,"smallTypeId":0,"withholdMoney":5.0,"onlineStatusId":1,"isBle":false,"connectMac":""},"orderNo":"ORD9","startedAtMillis":1700000000000,"viaBle":false}"#
+        let decodedCloud = try? JSONDecoder().decode(QzxyActiveOrder.self, from: Data(legacyCloudJson.utf8))
+        checkEq(decodedCloud?.orderNo ?? "", "ORD9", "旧版 QzxyActiveOrder 兼容解码")
+        checkEq(decodedCloud?.ownerKey ?? "BAD", "", "旧版 QzxyActiveOrder 缺失 ownerKey 默认空串")
+
+        let legacyBleJson = #"{"device":{"deviceId":"D1","deviceName":"热水","snCode":"SN1","macPlain":"AABBCCDDEEFF","projectId":"P1","bigTypeId":0,"smallTypeId":0,"withholdMoney":5.0,"onlineStatusId":1,"isBle":true,"connectMac":""},"orderNo":"ORD1","consumeDate":"20261229130000","startedAtMillis":1700000000000,"pending":"START_UNCONFIRMED"}"#
+        let decodedBle = try? JSONDecoder().decode(QzxyBleActiveOrder.self, from: Data(legacyBleJson.utf8))
+        checkEq(decodedBle?.consumeDate ?? "", "20261229130000", "旧版 QzxyBleActiveOrder 兼容解码")
+        checkEq(decodedBle?.ownerKey ?? "BAD", "", "旧版 QzxyBleActiveOrder 缺失 ownerKey 默认空串")
+        check(decodedBle?.needsStartVoidIfIdle ?? false, "旧版 START_UNCONFIRMED 解码后保持 needsStartVoidIfIdle")
+
+        // 3. Qzxy MAC lookup variants (random static addr -> public addr)
+        let macVariants = QzxyCrypto.macLookupVariants("C0:11:22:33:44:55")
+        checkEq(macVariants.first ?? "", "C0:11:22:33:44:55", "MAC 首选原样冒号格式")
+        check(macVariants.contains("001122334455"), "MAC 包含清除0xC0后的公开小写台账地址")
+
+        // 4. Qiekj payment envelope classification & retry safety
+        let payOk = QiekjOperationLogic.classifyPaymentEnvelope(["code": 0, "success": true, "msg": "ok"])
+        check(payOk.status == .confirmed, "胖乖 code=0 且 success=true -> confirmed")
+        let payConflict = QiekjOperationLogic.classifyPaymentEnvelope(["code": 0, "success": false, "msg": "处理中"])
+        check(payConflict.status == .uncertain, "胖乖 code=0 但 success=false -> uncertain 防重复扣款")
+        let payReject = QiekjOperationLogic.classifyPaymentEnvelope(["code": 500, "msg": "余额不足"])
+        check(payReject.status == .rejected, "胖乖明确余额不足 -> rejected")
+        let payAmbiguous = QiekjOperationLogic.classifyPaymentEnvelope(["code": 500, "msg": "系统繁忙"])
+        check(payAmbiguous.status == .uncertain, "胖乖系统繁忙 -> uncertain 禁止自动重试支付")
+
+        // 5. QiekjPrepayOutcome retry gating & backward-compatible accountPhone decoding
+        let prepayUncertain = QiekjPrepayOutcome(orderNo: "Q1", paidAndStarted: false, paymentStatusRaw: "uncertain")
+        check(!prepayUncertain.canRetryPaymentManually, "uncertain 禁止手动重试支付")
+        check(!prepayUncertain.canRetryStartManually, "uncertain 禁止直接启动")
+        let prepayConfirmed = QiekjPrepayOutcome(orderNo: "Q2", paidAndStarted: false, paymentStatusRaw: "confirmed")
+        check(!prepayConfirmed.canRetryPaymentManually, "已扣款订单绝不能再重试支付")
+        check(prepayConfirmed.canRetryStartManually, "已扣款未启动允许手动重试启动")
+        let prepayRejected = QiekjPrepayOutcome(orderNo: "Q3", paidAndStarted: false, paymentStatusRaw: "rejected")
+        check(prepayRejected.canRetryPaymentManually, "明确被拒的待支付订单允许手动重试支付")
+
+        let legacyRunJson = #"{"device":{"goodsId":"G1","goodsName":"1号饮水机","categoryCode":"04","sn":"","imei":"","orgId":"","shopId":"","locationLabel":"","workStatus":2,"favorite":false,"isBluetooth":false},"skuId":"S1","orderNo":"O1","startedAtMillis":1700000000000,"stopPendingConfirmation":true,"ownerFingerprint":"fp1"}"#
+        let decodedRun = try? JSONDecoder().decode(QiekjActiveRun.self, from: Data(legacyRunJson.utf8))
+        checkEq(decodedRun?.orderNo ?? "", "O1", "旧版 QiekjActiveRun 兼容解码")
+        checkEq(decodedRun?.accountPhone ?? "BAD", "", "旧版 QiekjActiveRun 缺失 accountPhone 默认空串")
+        check(decodedRun?.stopPendingConfirmation ?? false, "QiekjActiveRun 保留 stopPendingConfirmation")
+
+        let legacyPrepayJson = #"{"orderNo":"P1","paidAndStarted":false,"paymentStatusRaw":"confirmed","message":"已扣款","deviceName":"洗衣机","createdAt":1700000000,"ownerFingerprint":"fp1"}"#
+        let decodedPrepay = try? JSONDecoder().decode(QiekjPrepayOutcome.self, from: Data(legacyPrepayJson.utf8))
+        checkEq(decodedPrepay?.orderNo ?? "", "P1", "旧版 QiekjPrepayOutcome 兼容解码")
+        checkEq(decodedPrepay?.accountPhone ?? "BAD", "", "旧版 QiekjPrepayOutcome 缺失 accountPhone 默认空串")
+        check(decodedPrepay?.canRetryStartManually ?? false, "旧版 QiekjPrepayOutcome confirmed 允许手动重试启动")
+
+        // 6. QiekjStopStatus safety gates
+        check(QiekjStopStatus.settled.canClearActive, "settled 允许清除活跃会话")
+        check(QiekjStopStatus.unpaid.canClearActive, "unpaid 允许清除活跃会话")
+        check(QiekjStopStatus.orderClosed.canClearActive, "orderClosed 允许清除活跃会话")
+        check(!QiekjStopStatus.stopUncertain.canClearActive && QiekjStopStatus.stopUncertain.requiresStopHold, "stopUncertain 必须锁住停水待确认")
+        check(!QiekjStopStatus.billPending.canClearActive && QiekjStopStatus.billPending.requiresStopHold, "billPending 必须锁住停水待确认")
+        check(!QiekjStopStatus.paymentUncertain.canClearActive && QiekjStopStatus.paymentUncertain.requiresStopHold, "paymentUncertain 必须锁住停水待确认")
+
+        // 7. Qiekj read-only water/shower observation
+        let obsRun = QiekjOperationLogic.classifyWaterOrShowerObservation(.water, ["code": 0, "data": ["workStatus": 2]])
+        check(obsRun == .running, "workStatus=2 识别为仍在出水")
+        let obsStop = QiekjOperationLogic.classifyWaterOrShowerObservation(.shower, ["code": 0, "data": ["workStatus": 1]])
+        check(obsStop == .stopped, "workStatus=1 识别为已停止")
+        let obsUnknown = QiekjOperationLogic.classifyWaterOrShowerObservation(.water, ["code": 500])
+        check(obsUnknown == .unknown, "非成功信封识别为 unknown")
+    }
 }
 
 print("----------------------------------------")

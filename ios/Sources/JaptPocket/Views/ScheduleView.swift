@@ -224,7 +224,7 @@ struct ScheduleView: View {
                 .frame(height: CGFloat(maxSlot) * 58 + 4)
 
                 if sessions.isEmpty {
-                    Text(app.courses.isEmpty ? "本学期暂无课程" : "第 \(displayWeek) 周没有课程安排")
+                    Text(app.courses.isEmpty ? "暂无课程" : "本周无课")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
@@ -251,10 +251,7 @@ struct ScheduleView: View {
                 GlassCard(padding: 16) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "calendar.badge.exclamationmark", color: app.accentColor, size: 42)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("第 \(displayWeek) 周没有课程安排").font(.subheadline.weight(.semibold))
-                            Text("切换其他周次看看，或在设置中调整开学日期").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("本周无课").font(.subheadline.weight(.semibold))
                         Spacer()
                     }
                 }
@@ -364,10 +361,7 @@ struct ScheduleView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "calendar.badge.plus", color: app.accentColor, size: 46)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("登录后同步你的课表").font(.headline)
-                        Text("从正方教务读取本学期课程、节次与周次，自动对齐校历").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("请先登录").font(.headline)
                 }
                 Button("去登录") { app.showLogin = true }
                     .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
@@ -394,9 +388,10 @@ struct ScheduleView: View {
                 HStack(spacing: 12) {
                     IconBadge(icon: "calendar", color: app.accentColor, size: 46)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("暂无课表数据").font(.headline)
-                        Text(app.lastSyncError ?? "下拉刷新，或点击下方按钮立即从教务同步")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("暂无课表").font(.headline)
+                        if let err = app.lastSyncError, !err.isEmpty {
+                            Text(err).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 Button {

@@ -18,7 +18,6 @@ struct LeaveView: View {
                     VStack(spacing: 12) {
                         IconBadge(icon: "square.and.pencil", color: .secondary, size: 54)
                         Text("请先登录校园账号").font(.headline)
-                        Text("请假记录与审批流程需使用统一身份认证访问智慧门户。").font(.caption).foregroundStyle(.secondary)
                         Button("去登录") { app.showLogin = true }
                             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                             .frame(maxWidth: 160)
@@ -98,11 +97,7 @@ struct LeaveView: View {
         GlassCard(padding: 16, cornerRadius: 24) {
             HStack(spacing: 12) {
                 IconBadge(icon: "square.and.pencil", color: app.accentColor, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("发起学生请假").font(.subheadline.weight(.bold))
-                    Text("直达学校 BPM 请假流程表单，提交后可在下方实时追踪辅导员审批节点")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                Text("发起学生请假").font(.subheadline.weight(.bold))
                 Spacer(minLength: 4)
                 Button("去申请") {
                     if let u = URL(string: "\(SchoolConfig.portalBase)/restfulBpm/formRender/run?processId=\(ServiceHallService.leaveDefaultProcessId)") {

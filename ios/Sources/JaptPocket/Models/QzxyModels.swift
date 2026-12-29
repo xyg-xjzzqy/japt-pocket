@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 
 // MARK: - 趣智校园（v3-api.china-qzxy.cn）模型，对齐 Android 端 data/qzxy
 
@@ -95,6 +97,24 @@ struct QzxyActiveOrder: Codable, Hashable {
     var orderNo: String
     var startedAtMillis: Int64
     var viaBle: Bool = false
+    var ownerKey: String = ""
+
+    init(device: QzxyDevice, orderNo: String, startedAtMillis: Int64, viaBle: Bool = false, ownerKey: String = "") {
+        self.device = device
+        self.orderNo = orderNo
+        self.startedAtMillis = startedAtMillis
+        self.viaBle = viaBle
+        self.ownerKey = ownerKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        device = try c.decode(QzxyDevice.self, forKey: .device)
+        orderNo = try c.decode(String.self, forKey: .orderNo)
+        startedAtMillis = try c.decode(Int64.self, forKey: .startedAtMillis)
+        viaBle = try c.decodeIfPresent(Bool.self, forKey: .viaBle) ?? false
+        ownerKey = try c.decodeIfPresent(String.self, forKey: .ownerKey) ?? ""
+    }
 }
 
 /// 蓝牙水表开启后的本机活跃订单（iOS 端蓝牙字段 + CoreBluetooth 外设标识）。
@@ -105,12 +125,63 @@ struct QzxyBleActiveOrder: Codable, Hashable {
     var protocolType: String = ""
     var randomNumber: String = ""
     var startedAtMillis: Int64
-    /// NONE / START_UNCONFIRMED / STOP_UNCONFIRMED
+    /// NONE / START_UNCONFIRMED / STOP_UNCONFIRMED / START_AND_STOP_UNCONFIRMED
     var pending: String = "NONE"
     var peripheralId: String = ""
     var peripheralName: String = ""
+    var ownerKey: String = ""
 
     var isPending: Bool { pending != "NONE" }
+    /// 开阀是否从未获得明确确认：若后续水表确认空闲(state=0)，必须上报 bleFail 作废预扣款。
+    var needsStartVoidIfIdle: Bool {
+        pending == "START_UNCONFIRMED" || pending == "START_AND_STOP_UNCONFIRMED"
+    }
+
+    init(
+        device: QzxyDevice,
+        orderNo: String,
+        consumeDate: String = "",
+        protocolType: String = "",
+        randomNumber: String = "",
+        startedAtMillis: Int64,
+        pending: String = "NONE",
+        peripheralId: String = "",
+        peripheralName: String = "",
+        ownerKey: String = ""
+    ) {
+        self.device = device
+        self.orderNo = orderNo
+        self.consumeDate = consumeDate
+        self.protocolType = protocolType
+        self.randomNumber = randomNumber
+        self.startedAtMillis = startedAtMillis
+        self.pending = pending
+        self.peripheralId = peripheralId
+        self.peripheralName = peripheralName
+        self.ownerKey = ownerKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        device = try c.decode(QzxyDevice.self, forKey: .device)
+        orderNo = try c.decode(String.self, forKey: .orderNo)
+        consumeDate = try c.decodeIfPresent(String.self, forKey: .consumeDate) ?? ""
+        protocolType = try c.decodeIfPresent(String.self, forKey: .protocolType) ?? ""
+        randomNumber = try c.decodeIfPresent(String.self, forKey: .randomNumber) ?? ""
+        startedAtMillis = try c.decode(Int64.self, forKey: .startedAtMillis)
+        pending = try c.decodeIfPresent(String.self, forKey: .pending) ?? "NONE"
+        peripheralId = try c.decodeIfPresent(String.self, forKey: .peripheralId) ?? ""
+        peripheralName = try c.decodeIfPresent(String.self, forKey: .peripheralName) ?? ""
+        ownerKey = try c.decodeIfPresent(String.self, forKey: .ownerKey) ?? ""
+    }
+}
+
+/// 发现水表正在出水（state=1）但本机无活跃订单时，弹窗征询用户是否强制关阀结算。
+struct QzxyOccupiedBlePrompt: Identifiable, Equatable {
+    let id = UUID()
+    let device: QzxyDevice
+    let peripheralId: UUID
+    let peripheralName: String
 }
 
 enum QzxyError: Error, LocalizedError {
@@ -134,6 +205,7 @@ enum QzxyError: Error, LocalizedError {
 // MARK: - 纯工具
 
 enum QzxyCrypto {
+#if canImport(CryptoKit)
     static func md5Hex(_ input: String) -> String {
         Insecure.MD5.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -149,6 +221,7 @@ enum QzxyCrypto {
         guard clean.count == 11 else { return nil }
         return md5Hex(String(clean.prefix(3)) + String(clean.suffix(4)) + "klcx")
     }
+#endif
 
     static func isValidPhone(_ raw: String) -> Bool {
         let t = raw.trimmed

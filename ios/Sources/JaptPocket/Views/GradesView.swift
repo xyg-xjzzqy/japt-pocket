@@ -32,7 +32,6 @@ struct GradesView: View {
                         } else {
                             singleTermList(filtered)
                         }
-                        footer
                     }
                 }
                 .padding(.horizontal, 16)
@@ -150,7 +149,7 @@ struct GradesView: View {
         VStack(alignment: .leading, spacing: 8) {
             if rows.isEmpty {
                 GlassCard(padding: 16) {
-                    Text("该学期暂无成绩记录").font(.subheadline).foregroundStyle(.secondary)
+                    Text("暂无成绩").font(.subheadline).foregroundStyle(.secondary)
                 }
             } else {
                 gradeCard(rows)
@@ -194,11 +193,7 @@ struct GradesView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "chart.bar.doc.horizontal", color: app.accentColor, size: 48)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("暂无成绩数据").font(.headline)
-                        Text(app.isLoggedIn ? "下拉刷新，或点击下方按钮从教务同步全部学期成绩" : "登录校园账号后即可查看全部学期成绩与绩点统计")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(app.isLoggedIn ? "暂无成绩" : "请先登录").font(.headline)
                 }
                 if app.session.zfConnected {
                     Button {

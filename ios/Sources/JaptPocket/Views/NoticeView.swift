@@ -77,7 +77,7 @@ struct NoticeView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(app.accentColor)
-            TextField("全站搜索官网通知、奖学金、放假安排…", text: $searchQuery)
+            TextField("搜索通知公告", text: $searchQuery)
                 .font(.subheadline)
                 .submitLabel(.search)
                 .onSubmit {

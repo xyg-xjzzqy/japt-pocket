@@ -83,8 +83,6 @@ struct TrainTicketsView: View {
                         loadingCard
                     } else if model.hasSearched {
                         resultsSection
-                    } else if model.errorMessage == nil {
-                        introCard
                     }
                 }
                 .padding(.horizontal, 16)
@@ -138,10 +136,7 @@ struct TrainTicketsView: View {
 
                 HStack(spacing: 12) {
                     IconBadge(icon: "calendar", color: Color(hex: 0x2563EB), size: 34)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("乘车日期").font(.subheadline.weight(.semibold))
-                        Text("可查询今天起 15 天内的车次").font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Text("乘车日期").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 6)
                     DatePicker("", selection: $model.date, in: dateRange, displayedComponents: .date)
                         .labelsHidden()
@@ -153,10 +148,7 @@ struct TrainTicketsView: View {
 
                 HStack(spacing: 12) {
                     IconBadge(icon: "graduationcap.fill", color: Color(hex: 0x7C3AED), size: 34)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("学生票").font(.subheadline.weight(.semibold))
-                        Text("开启后按学生票查询余票（purpose_codes=0X00）").font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Text("学生票").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 6)
                     Toggle("", isOn: $model.studentTicket).labelsHidden().tint(app.accentColor)
                 }
@@ -263,9 +255,7 @@ struct TrainTicketsView: View {
                 GlassCard(padding: 18, cornerRadius: 24) {
                     VStack(spacing: 8) {
                         IconBadge(icon: "tram", color: .secondary, size: 48)
-                        Text("没有找到符合条件的车次").font(.subheadline.weight(.semibold))
-                        Text("可以更换日期、出发站或到达站后再试；部分车次可能已停运或不在预售期内。")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text("暂无车次").font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -273,8 +263,6 @@ struct TrainTicketsView: View {
                 ForEach(model.tickets) { ticket in
                     TrainTicketCard(ticket: ticket, accent: app.accentColor)
                 }
-                Text("余票与票价以铁路12306官方为准；本页仅提供余票查询，不提供购票服务。")
-                    .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4)
             }
         }
     }
@@ -424,8 +412,8 @@ struct StationPickerSheet: View {
                     .padding(.bottom, 6)
 
                     Text(query.trimmed.isEmpty
-                         ? "共 \(allStations.count) 个车站，输入关键字筛选（支持站名、全拼、简拼与电报码）"
-                         : "找到 \(filtered.count) 个车站" + (filtered.count > shown.count ? "，仅显示前 \(shown.count) 个" : ""))
+                         ? "\(allStations.count) 个车站"
+                         : "找到 \(filtered.count) 个车站" + (filtered.count > shown.count ? "，显示前 \(shown.count) 个" : ""))
                         .font(.caption2).foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
@@ -456,8 +444,7 @@ struct StationPickerSheet: View {
                             if filtered.isEmpty {
                                 VStack(spacing: 8) {
                                     IconBadge(icon: "magnifyingglass", color: .secondary, size: 46)
-                                    Text("没有找到匹配的车站").font(.subheadline.weight(.semibold))
-                                    Text("试试输入完整的站名或拼音首字母，例如 jianxi / jax").font(.caption).foregroundStyle(.secondary)
+                                    Text("无匹配车站").font(.subheadline.weight(.semibold))
                                 }
                                 .padding(.top, 40)
                             }

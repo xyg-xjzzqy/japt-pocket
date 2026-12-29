@@ -47,12 +47,16 @@ final class QzxyBleCentral: NSObject, ObservableObject {
 
     private var connectContinuation: CheckedContinuation<QzxyBleConnectOutcome, Never>?
     private var connectTimeout: DispatchWorkItem?
+    private var connectGeneration: UInt64 = 0
     private var writeContinuation: CheckedContinuation<Bool, Never>?
     private var writeTimeout: DispatchWorkItem?
+    private var writeGeneration: UInt64 = 0
     private var isProbing = false
     private var probePeripheral: CBPeripheral?
     private var probeContinuation: CheckedContinuation<[String], Never>?
     private var probeTimeout: DispatchWorkItem?
+    private var probeGeneration: UInt64 = 0
+    private var powerWaiters: [CheckedContinuation<CBManagerState, Never>] = []
 
     private static let systemServiceUUID = CBUUID(string: "180A")
     private static let systemIdUUID = CBUUID(string: "2A23")
@@ -96,9 +100,36 @@ final class QzxyBleCentral: NSObject, ObservableObject {
 
     // MARK: - 连接
 
-    func connect(peripheralId: UUID, timeoutSeconds: Double = 15) async -> QzxyBleConnectOutcome {
+    /// App 重启后首次创建 CBCentralManager 时状态会短暂处于 .unknown/.resetting，最多等待 3 秒就绪。
+    private func waitForPoweredOn(timeoutSeconds: Double = 3.0) async -> CBManagerState {
         activate()
-        guard let c = central, c.state == .poweredOn else {
+        guard let c = central else { return .unknown }
+        if c.state != .unknown && c.state != .resetting { return c.state }
+        return await withCheckedContinuation { cont in
+            powerWaiters.append(cont)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let state = self.central?.state ?? .unknown
+                    let pending = self.powerWaiters
+                    self.powerWaiters.removeAll()
+                    for w in pending { w.resume(returning: state) }
+                }
+            }
+        }
+    }
+
+    /// 若当前已与同一水表保持就绪连接则直接复用，避免关阀前无谓断连重连。
+    func ensureConnected(peripheralId: UUID, timeoutSeconds: Double = 15) async -> QzxyBleConnectOutcome {
+        if ready, let cur = current, cur.identifier == peripheralId, cur.state == .connected, writeChar != nil {
+            return .ready
+        }
+        return await connect(peripheralId: peripheralId, timeoutSeconds: timeoutSeconds)
+    }
+
+    func connect(peripheralId: UUID, timeoutSeconds: Double = 15) async -> QzxyBleConnectOutcome {
+        let state = await waitForPoweredOn()
+        guard let c = central, state == .poweredOn else {
             return .failed("蓝牙未开启，请打开系统蓝牙并允许「吉通」使用蓝牙")
         }
         let found = peripherals[peripheralId] ?? c.retrievePeripherals(withIdentifiers: [peripheralId]).first
@@ -110,14 +141,16 @@ final class QzxyBleCentral: NSObject, ObservableObject {
         stopScan()
         targetId = peripheralId
         ready = false
+        connectGeneration &+= 1
+        let gen = connectGeneration
         return await withCheckedContinuation { (cont: CheckedContinuation<QzxyBleConnectOutcome, Never>) in
             connectContinuation = cont
             current = p
             p.delegate = self
             c.connect(p, options: nil)
             let work = DispatchWorkItem { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+                MainActor.assumeIsolated {
+                    guard let self, self.connectGeneration == gen else { return }
                     if let pending = self.connectContinuation {
                         self.connectContinuation = nil
                         pending.resume(returning: .failed("蓝牙连接超时，请靠近水表后重试"))
@@ -131,6 +164,7 @@ final class QzxyBleCentral: NSObject, ObservableObject {
     }
 
     private func finishConnect(_ outcome: QzxyBleConnectOutcome) {
+        connectGeneration &+= 1
         connectTimeout?.cancel()
         connectTimeout = nil
         if let cont = connectContinuation {
@@ -140,6 +174,7 @@ final class QzxyBleCentral: NSObject, ObservableObject {
     }
 
     private func finishWrite(_ ok: Bool) {
+        writeGeneration &+= 1
         writeTimeout?.cancel()
         writeTimeout = nil
         if let cont = writeContinuation {
@@ -201,12 +236,15 @@ final class QzxyBleCentral: NSObject, ObservableObject {
     }
 
     private func writeChunk(_ chunk: Data, to ch: CBCharacteristic, on p: CBPeripheral) async -> Bool {
-        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+        writeGeneration &+= 1
+        let gen = writeGeneration
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             writeContinuation = cont
             p.writeValue(chunk, for: ch, type: .withResponse)
             let work = DispatchWorkItem { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.finishWrite(false)
+                MainActor.assumeIsolated {
+                    guard let self, self.writeGeneration == gen else { return }
+                    self.finishWrite(false)
                 }
             }
             writeTimeout = work
@@ -258,11 +296,16 @@ final class QzxyBleCentral: NSObject, ObservableObject {
         isProbing = true
         probePeripheral = p
         p.delegate = self
+        probeGeneration &+= 1
+        let gen = probeGeneration
         let candidates: [String] = await withCheckedContinuation { (cont: CheckedContinuation<[String], Never>) in
             probeContinuation = cont
             c.connect(p, options: nil)
             let work = DispatchWorkItem { [weak self] in
-                Task { @MainActor [weak self] in self?.finishProbe([]) }
+                MainActor.assumeIsolated {
+                    guard let self, self.probeGeneration == gen else { return }
+                    self.finishProbe([])
+                }
             }
             probeTimeout = work
             DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
@@ -284,6 +327,7 @@ final class QzxyBleCentral: NSObject, ObservableObject {
     }
 
     private func finishProbe(_ candidates: [String]) {
+        probeGeneration &+= 1
         probeTimeout?.cancel()
         probeTimeout = nil
         isProbing = false
@@ -357,6 +401,11 @@ final class QzxyBleCentral: NSObject, ObservableObject {
 
     private func handleDidUpdateState(_ central: CBCentralManager) {
         bluetoothState = central.state
+        if central.state != .unknown && central.state != .resetting && !powerWaiters.isEmpty {
+            let pending = powerWaiters
+            powerWaiters.removeAll()
+            for w in pending { w.resume(returning: central.state) }
+        }
         if central.state != .poweredOn {
             stopScan()
             finishProbe([])

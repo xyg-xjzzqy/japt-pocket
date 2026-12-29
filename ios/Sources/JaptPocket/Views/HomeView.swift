@@ -27,7 +27,6 @@ struct HomeView: View {
                     } else {
                         featurePreview
                     }
-                    footerNote
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 6)
@@ -145,10 +144,9 @@ struct HomeView: View {
             Text("连接你的校园账号")
                 .font(.system(size: 24, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
-            Text("一次登录，同步课表、成绩与学业档案\n直连学校官方接口，数据只保存在本机")
+            Text("同步课表、成绩与校园服务")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.9))
-                .lineSpacing(3)
 
             Button {
                 app.showLogin = true
@@ -202,10 +200,7 @@ struct HomeView: View {
 
                 if !app.session.zfConnected {
                     HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("统一认证已连接，教务尚未连通").font(.subheadline.weight(.semibold))
-                            Text("点击右侧重试，用当前票据免密建立教务会话").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("教务未连接").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 8)
                         Button {
                             Task { await app.retryZfConnection() }
@@ -258,10 +253,11 @@ struct HomeView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 5) {
-                Text(agenda.finished.isEmpty ? "今天没有课程安排" : "今天的课程已全部结束")
+                Text(agenda.finished.isEmpty ? "今日无课" : "今日课程已结束")
                     .font(.system(size: 20, weight: .heavy, design: .rounded))
-                Text(app.courses.isEmpty ? "下拉刷新，从教务同步本学期课表" : "好好休息，充充电")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if app.courses.isEmpty {
+                    Text("下拉刷新课表").font(.subheadline).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -348,12 +344,8 @@ struct HomeView: View {
                 GlassCard(padding: 16) {
                     HStack(spacing: 12) {
                         IconBadge(icon: "cup.and.saucer.fill", color: app.accentColor, size: 42)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(app.courses.isEmpty ? "课表尚未同步" : "今天没有课程安排")
-                                .font(.subheadline.weight(.semibold))
-                            Text(app.courses.isEmpty ? "下拉刷新，从教务同步本学期课表" : "好好休息，充充电")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text(app.courses.isEmpty ? "暂无课表" : "今日无课")
+                            .font(.subheadline.weight(.semibold))
                         Spacer()
                     }
                 }
@@ -401,20 +393,15 @@ struct HomeView: View {
 
     private var featurePreview: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "登录后可以使用")
+            SectionHeader(title: "登录后可用")
             GlassCard(padding: 16) {
-                VStack(alignment: .leading, spacing: 13) {
-                    PreviewRow(icon: "calendar.badge.clock", title: "今日课表与课程进度", subtitle: "周网格课表、下一节课提醒、官方校历校准")
-                    PreviewRow(icon: "chart.bar.xaxis", title: "成绩查询与绩点统计", subtitle: "全部学期成绩、加权均分、平均绩点与补考重修标记")
-                    PreviewRow(icon: "person.text.rectangle", title: "学业档案", subtitle: "学院、专业、班级等公开学籍信息")
-                    PreviewRow(icon: "timer", title: "考试倒计时", subtitle: "期末考试与 DDL 倒计时，一眼看清剩余天数")
+                VStack(alignment: .leading, spacing: 12) {
+                    PreviewRow(icon: "calendar.badge.clock", title: "课程表与上课提醒", subtitle: "")
+                    PreviewRow(icon: "chart.bar.xaxis", title: "成绩查询与绩点", subtitle: "")
+                    PreviewRow(icon: "person.text.rectangle", title: "学业档案与空教室", subtitle: "")
+                    PreviewRow(icon: "timer", title: "考试安排与倒计时", subtitle: "")
                 }
             }
-            Text("支持课表、成绩、考试安排、图书馆、通知公告、校园卡与吉职码、后勤服务、办事大厅、宿舍水电、趣智热水、胖乖生活、火车票与公共聊天室。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .padding(.top, 2)
         }
     }
 
@@ -533,7 +520,9 @@ struct PreviewRow: View {
             IconBadge(icon: icon, color: Color(hex: 0x7C67D9), size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }

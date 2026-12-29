@@ -14,14 +14,12 @@ struct MessageCenterView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        headerCard
                         countsCard
                         if let err = model.globalError { banner(err, isError: true, showRetry: true) }
                         if let info = model.infoMessage { banner(info, isError: false, showRetry: false) }
                         tabBar
                         if model.tab == 0 { messagesSection } else { todosSection }
                         refreshButton
-                        footnote
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
@@ -57,8 +55,6 @@ struct MessageCenterView: View {
             VStack(spacing: 14) {
                 IconBadge(icon: "envelope.badge.fill", color: .secondary, size: 56)
                 Text("请先登录校园账号").font(.headline)
-                Text("消息待办使用统一身份认证（CAS）会话访问智慧门户，请先登录校园账号。")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 Button("去登录") { app.showLogin = true }
                     .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                     .frame(maxWidth: 180)
@@ -154,10 +150,10 @@ struct MessageCenterView: View {
                 Spacer(minLength: 0)
             }
             if let e = model.messagesError {
-                inlineWarning("消息来源暂时不可用：\(e)（显示上一次成功获取的缓存）")
+                inlineWarning(e)
             }
             if model.snapshot.messages.isEmpty {
-                emptyCard(icon: "envelope.open.fill", title: "暂无消息", subtitle: model.refreshing ? "正在从智慧门户获取消息…" : "下拉或点「刷新」重新获取；若消息服务暂时不可用，不影响待办与事务审批。")
+                emptyCard(icon: "envelope.open.fill", title: "暂无消息", subtitle: model.refreshing ? "加载中…" : "")
             } else {
                 ForEach(model.snapshot.messages) { item in
                     Button {
@@ -229,10 +225,10 @@ struct MessageCenterView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: "统一待办", trailing: model.snapshot.todos.isEmpty ? nil : "共 \(model.snapshot.todos.count) 条 · 未读 \(model.unreadTodoCount)")
             if let e = model.todosError {
-                inlineWarning("待办来源暂时不可用：\(e)（显示上一次成功获取的缓存）")
+                inlineWarning(e)
             }
             if model.snapshot.todos.isEmpty {
-                emptyCard(icon: "checklist", title: "暂无待办", subtitle: model.refreshing ? "正在从智慧门户获取待办…" : "没有待你办理的事项。")
+                emptyCard(icon: "checklist", title: "暂无待办", subtitle: model.refreshing ? "加载中…" : "")
             } else {
                 ForEach(model.snapshot.todos) { todo in
                     Button {
@@ -287,7 +283,7 @@ struct MessageCenterView: View {
         } label: {
             HStack(spacing: 6) {
                 if model.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
-                Text(model.refreshing ? "正在刷新…" : "刷新消息、待办与计数")
+                Text(model.refreshing ? "正在刷新…" : "刷新")
             }
             .font(.footnote.weight(.bold))
             .foregroundStyle(app.accentColor)
@@ -311,7 +307,9 @@ struct MessageCenterView: View {
                 IconBadge(icon: icon, color: .secondary, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.subheadline.weight(.semibold))
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -386,7 +384,7 @@ struct MessageDetailSheet: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("正文").font(.subheadline.weight(.bold))
                                 if item.content.isEmpty {
-                                    Text("该消息没有可展示的正文内容，可能需要在门户网页端查看。").font(.caption).foregroundStyle(.secondary)
+                                    Text("暂无正文内容").font(.caption).foregroundStyle(.secondary)
                                 } else {
                                     Text(item.content).font(.subheadline).lineSpacing(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 }
@@ -403,8 +401,6 @@ struct MessageDetailSheet: View {
                                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(app.accentColor))
                             }
                         }
-                        Text("消息详情以智慧门户返回为准；如果列表缓存与网页不一致，请以网页端为准。")
-                            .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(18)
                 }
@@ -470,13 +466,11 @@ struct TodoDetailSheet: View {
                         } else if !todo.url.isEmpty {
                             GlassCard(padding: 14, cornerRadius: 18) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("待办链接（请复制到浏览器打开）").font(.caption).foregroundStyle(.secondary)
+                                    Text("待办链接").font(.caption).foregroundStyle(.secondary)
                                     Text(todo.url).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
-                        Text("打开未读待办时会调用门户接口将其标记为已读；标记失败不会修改本地未读状态。具体办理请前往对应业务系统。")
-                            .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(18)
                 }

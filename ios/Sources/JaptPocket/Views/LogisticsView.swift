@@ -41,7 +41,6 @@ struct LogisticsView: View {
                     VStack(spacing: 12) {
                         IconBadge(icon: "wrench.and.screwdriver.fill", color: .secondary, size: 54)
                         Text("请先登录校园账号").font(.headline)
-                        Text("后勤报修、失物招领、二手市场与意见通均使用统一身份认证免密接入。").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("去登录") { app.showLogin = true }
                             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                             .frame(maxWidth: 160)
@@ -160,7 +159,7 @@ struct LogisticsView: View {
             if loading && orders.isEmpty {
                 ProgressView("正在加载报修记录…").frame(maxWidth: .infinity).padding(.vertical, 40)
             } else if orders.isEmpty {
-                emptyCard("暂无报修记录", "点击上方按钮发起宿舍水电、木工或宽带报修")
+                emptyCard("暂无报修")
             } else {
                 SectionHeader(title: "我的报修单", trailing: "\(orders.count) 条")
                 ForEach(orders) { o in
@@ -208,7 +207,7 @@ struct LogisticsView: View {
             if loading && lostItems.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
             } else if lostItems.isEmpty {
-                emptyCard("暂无失物招领信息", "点击右上角 + 发布寻物或失物招领")
+                emptyCard("暂无失物招领")
             } else {
                 ForEach(lostItems) { item in
                     let canDel = lostFilter == "__mine__" || (!profile.username.isEmpty && item.linkMan.caseInsensitiveCompare(profile.username) == .orderedSame)
@@ -252,7 +251,7 @@ struct LogisticsView: View {
             if loading && marketItems.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
             } else if marketItems.isEmpty {
-                emptyCard("暂无闲置物品", "点击右上角 + 发布校园闲置")
+                emptyCard("暂无闲置")
             } else {
                 ForEach(marketItems) { item in
                     let canDel = marketCat == "__mine__" || (!profile.username.isEmpty && item.linkMan.caseInsensitiveCompare(profile.username) == .orderedSame)
@@ -299,7 +298,7 @@ struct LogisticsView: View {
             if loading && guestPosts.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
             } else if guestPosts.isEmpty {
-                emptyCard("暂无意见通内容", "点击右上角 + 发布留言或建议")
+                emptyCard("暂无留言")
             } else {
                 ForEach(guestPosts) { post in
                     let canDel = guestFilter == "__mine__" || (!profile.username.isEmpty && post.username.caseInsensitiveCompare(profile.username) == .orderedSame)
@@ -356,13 +355,10 @@ struct LogisticsView: View {
         }
     }
 
-    private func emptyCard(_ title: String, _ desc: String) -> some View {
+    private func emptyCard(_ title: String) -> some View {
         GlassCard(padding: 20, cornerRadius: 22) {
-            VStack(spacing: 6) {
-                Text(title).font(.subheadline.weight(.bold))
-                Text(desc).font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
         }
     }
 

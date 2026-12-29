@@ -179,13 +179,13 @@ struct FirstLaunchDisclaimerSheet: View {
                     .font(.system(size: 24, weight: .heavy, design: .rounded))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        disclaimerItem("非官方开源/个人工具", "「吉通」由在校同学独立开发（作者：笑一个），并非吉安职业技术学院官方出品，仅供校内日常学习与生活辅助使用。")
-                        disclaimerItem("账号与隐私保护", "统一身份认证、教务、图书馆及生活服务均由本机直连对应服务接口，凭据仅加密保存在 iOS 系统钥匙串中，不会上传至任何第三方服务器。")
-                        disclaimerItem("数据以官方为准", "课表、成绩、考试安排、电费与余额等信息可能受学校系统维护或缓存延迟影响，重要教务与资金操作请务必以学校官方平台为准。")
+                        disclaimerItem("非官方工具", "在校同学独立开发（作者：笑一个），仅供校内日常学习生活使用。")
+                        disclaimerItem("隐私说明", "直连对应服务接口，凭据仅加密存于本机钥匙串。")
+                        disclaimerItem("数据免责", "重要教务与资金操作请以学校及对应官方平台为准。")
                     }
                     .padding(.horizontal, 4)
                 }
-                Button("我已阅读并同意继续使用") {
+                Button("同意并继续") {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     onAccept()
                 }

@@ -218,8 +218,13 @@ extension QzxyCrypto {
 
     /// 解密 `/order/upload/bluetooth/data` 返回的 `clData` 明文（`<前缀>-<dataHex>`）。
     static func decryptClDataRaw(_ cipherBase64: String) -> String? {
-        let t = cipherBase64.trimmed
+        var t = cipherBase64
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+            .filter { !$0.isWhitespace && !$0.isNewline }
         if t.isEmpty { return nil }
+        let rem = t.count % 4
+        if rem != 0 { t += String(repeating: "=", count: 4 - rem) }
         guard let decoded = Data(base64Encoded: t, options: [.ignoreUnknownCharacters]), !decoded.isEmpty else { return nil }
         var decrypted: Data
         if decoded.count % 16 == 0, let dec = aesEcbDecryptNoPadding(decoded) {
@@ -273,14 +278,17 @@ extension QzxyCrypto {
         if n == 0 { return "" }
         let last = Int(decrypted[n - 1])
         var effective = decrypted
-        if last >= 1 && last <= n {
+        if last >= 1 && last <= 16 && last <= n {
             let start = n - last
+            var validPkcs7 = true
             var i = n - 1
             while i >= start {
-                if Int(decrypted[i]) != last { return "" }
+                if Int(decrypted[i]) != last { validPkcs7 = false; break }
                 i -= 1
             }
-            effective = Array(decrypted[0..<(n - last)])
+            if validPkcs7 {
+                effective = Array(decrypted[0..<(n - last)])
+            }
         }
         let zeroIndex = effective.firstIndex(of: 0)
         let end = zeroIndex ?? effective.count

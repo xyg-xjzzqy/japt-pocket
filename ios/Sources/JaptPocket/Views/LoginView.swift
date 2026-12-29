@@ -38,7 +38,6 @@ struct LoginView: View {
                             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(hex: 0xD93025).opacity(0.10)))
                         }
                         submitButton
-                        footerNote
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
@@ -69,8 +68,8 @@ struct LoginView: View {
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(LinearGradient(colors: [app.accentColor, app.accentColor.opacity(0.62)], startPoint: .topLeading, endPoint: .bottomTrailing)))
                 .shadow(color: app.accentColor.opacity(0.35), radius: 12, x: 0, y: 6)
             VStack(alignment: .leading, spacing: 4) {
-                Text("吉职口袋").font(.system(size: 24, weight: .heavy, design: .rounded))
-                Text("统一身份认证 · 登录后自动免密连接教务").font(.footnote).foregroundStyle(.secondary)
+                Text(SchoolConfig.appDisplayName).font(.system(size: 24, weight: .heavy, design: .rounded))
+                Text("统一身份认证").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -125,7 +124,7 @@ struct LoginView: View {
             } label: {
                 HStack {
                     Image(systemName: "key.horizontal").foregroundStyle(app.accentColor).frame(width: 22)
-                    Text(showOTP ? "已开启二次验证（收起）" : "已开启二次验证？点此输入动态口令")
+                    Text("动态口令（选填）")
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer()
                     Image(systemName: showOTP ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)

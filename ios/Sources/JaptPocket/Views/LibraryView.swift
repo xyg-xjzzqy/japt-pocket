@@ -190,10 +190,7 @@ struct LibraryView: View {
             GlassCard(padding: 14, cornerRadius: 24) {
                 HStack(spacing: 12) {
                     IconBadge(icon: "sparkles", color: Color(hex: 0x7C3AED), size: 42)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(roamCategory.isEmpty ? "随机发现好书" : "当前分类：\(roamCategory)").font(.subheadline.weight(.bold))
-                        Text("按中图法 12 大类随机抽选有馆藏的馆藏书目").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text(roamCategory.isEmpty ? "随机发现" : roamCategory).font(.subheadline.weight(.bold))
                     Spacer(minLength: 4)
                     Button {
                         Task { await performRoam() }
@@ -228,7 +225,6 @@ struct LibraryView: View {
                     VStack(spacing: 12) {
                         IconBadge(icon: "books.vertical.fill", color: .secondary, size: 52)
                         Text("请先登录校园账号").font(.headline)
-                        Text("查看在借图书与续借需要统一身份认证会话。").font(.caption).foregroundStyle(.secondary)
                         Button("去登录") { app.showLogin = true }
                             .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                             .frame(maxWidth: 160)
@@ -243,10 +239,7 @@ struct LibraryView: View {
                     GlassCard(padding: 20, cornerRadius: 24) {
                         HStack(spacing: 12) {
                             IconBadge(icon: "checkmark.circle.fill", color: Color(hex: 0x16A34A), size: 42)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("当前没有在借图书").font(.subheadline.weight(.bold))
-                                Text("下拉可刷新图书馆借阅记录").font(.caption).foregroundStyle(.secondary)
-                            }
+                            Text("当前无在借图书").font(.subheadline.weight(.bold))
                             Spacer()
                         }
                     }
@@ -478,7 +471,7 @@ private struct LibraryBookDetailSheet: View {
                                 Button {
                                     UIApplication.shared.open(u)
                                 } label: {
-                                    Label("在浏览器中打开 OPAC 原页（预约 / 预借）", systemImage: "safari")
+                                    Label("浏览器打开原页", systemImage: "safari")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(app.accentColor)
                                         .frame(maxWidth: .infinity)

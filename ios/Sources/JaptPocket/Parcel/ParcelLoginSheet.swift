@@ -134,8 +134,7 @@ private struct PddLoginForm: View {
     private var sms2FACard: some View {
         GlassCard(padding: 16, cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("拼多多短信二次验证").font(.headline)
-                Text("请填写拼多多发送到绑定手机的验证码。").font(.caption).foregroundStyle(.secondary)
+                Text("短信验证").font(.headline)
                 TextField("短信验证码", text: $sms2FACode)
                     .keyboardType(.numberPad)
                     .padding(12)
@@ -627,7 +626,7 @@ private struct JdLoginForm: View {
         VStack(alignment: .leading, spacing: 14) {
             GlassCard(padding: 16, cornerRadius: 22) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("京东短信登录（仅用于取件身份码）").font(.headline)
+                    Text("京东短信登录").font(.headline)
                     TextField("11 位手机号", text: $phone)
                         .keyboardType(.phonePad)
                         .padding(12)

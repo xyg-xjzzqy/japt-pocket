@@ -100,3 +100,55 @@ enum JSONUtil {
         return out
     }
 }
+
+// MARK: - JSON 便捷读取
+
+extension Dictionary where Key == String, Value == Any {
+    func zStr(_ key: String) -> String? {
+        guard let v = self[key], !(v is NSNull) else { return nil }
+        if let s = v as? String {
+            let t = s.trimmed
+            return t.isEmpty ? nil : t
+        }
+        if let b = v as? Bool { return b ? "true" : "false" }
+        if let i = v as? Int { return String(i) }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    func zInt(_ key: String) -> Int? {
+        guard let v = self[key], !(v is NSNull) else { return nil }
+        if let i = v as? Int { return i }
+        if let b = v as? Bool { return b ? 1 : 0 }
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s.trimmed) }
+        return nil
+    }
+
+    func zDbl(_ key: String) -> Double? {
+        guard let v = self[key], !(v is NSNull) else { return nil }
+        if let d = v as? Double { return d }
+        if let i = v as? Int { return Double(i) }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let s = v as? String { return Double(s.trimmed) }
+        return nil
+    }
+
+    func zBool(_ key: String) -> Bool? {
+        guard let v = self[key], !(v is NSNull) else { return nil }
+        if let b = v as? Bool { return b }
+        if let i = v as? Int { return i != 0 }
+        if let n = v as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue }
+            return n.intValue != 0
+        }
+        if let s = v as? String {
+            switch s.trimmed.lowercased() {
+            case "true", "1": return true
+            case "false", "0": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+}

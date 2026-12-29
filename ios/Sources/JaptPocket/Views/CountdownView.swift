@@ -9,17 +9,12 @@ struct CountdownView: View {
             AppBackdrop().ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    summaryCard
                     if app.countdowns.isEmpty {
                         emptyCard
                     } else {
                         ForEach(app.countdowns) { item in
                             CountdownRow(item: item)
                         }
-                        Text("长按倒计时卡片可删除")
-                            .font(.caption2).foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 2)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -66,16 +61,11 @@ struct CountdownView: View {
         GlassCard(padding: 22) {
             VStack(spacing: 12) {
                 IconBadge(icon: "calendar.badge.plus", color: app.accentColor, size: 62)
-                Text("还没有倒计时").font(.headline)
-                Text("把期末考试、四六级、证书报名或作业 DDL 加进来\n数据仅保存在本机，卸载应用会一并清除")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
+                Text("暂无倒计时").font(.headline)
                 Button {
                     showAdd = true
                 } label: {
-                    Label("添加第一条倒计时", systemImage: "plus")
+                    Label("添加倒计时", systemImage: "plus")
                 }
                 .buttonStyle(PrimaryButtonStyle(color: app.accentColor))
                 .padding(.top, 2)
@@ -200,8 +190,6 @@ struct AddCountdownSheet: View {
                             }
                         }
                         previewCard
-                        Text("倒计时仅保存在本机，卸载应用会一并清除。")
-                            .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
